@@ -152,6 +152,11 @@ pub(crate) fn invoke(root: &Path, output: &str) -> std::process::Output {
 
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn seal(root: &Path, output: &str, cache: Option<&str>) -> std::process::Output {
+    seal_command(root, output, cache).output().unwrap()
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn seal_command(root: &Path, output: &str, cache: Option<&str>) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"));
     command.args([
         "seal",
@@ -169,10 +174,8 @@ pub(crate) fn seal(root: &Path, output: &str, cache: Option<&str>) -> std::proce
     if let Some(cache) = cache {
         command.args(["--cache", cache]);
     }
+    command.env("CACHE_STEPS", "{\"build\":{\"outcome\":\"success\"}} ");
     command
-        .env("CACHE_STEPS", "{\"build\":{\"outcome\":\"success\"}} ")
-        .output()
-        .unwrap()
 }
 
 #[cfg(not(verus_keep_ghost))]

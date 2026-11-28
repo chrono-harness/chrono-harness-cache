@@ -1,11 +1,60 @@
 //! Immediate last-close retirement requires its own Cargo test process.
+#![allow(unexpected_cfgs)]
+#[cfg(verus_keep_ghost)]
+use crate::policy;
+#[cfg(not(verus_keep_ghost))]
+use chrono_cache::verified_planner as policy;
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::vpanic as panic;
+
+verus! {
+fn expect_cache_true(actual: bool)
+    requires actual,
+{ if !actual { panic!(); } }
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn seal_only_appends_original_flags_after_successful_handoff() {
+    let handoff = |_state: u8| -> (out: (u8, Result<(), u8>))
+        ensures out == (2u8, Ok::<(), u8>(())),
+        { (2, Ok(())) };
+    let broken_handoff = |_state: u8| -> (out: (u8, Result<(), u8>))
+        ensures out == (2u8, Err::<(), u8>(17)),
+        { (2, Err(17)) };
+    let append = |state: u8, writer: u8| -> (out: (u8, Result<(), u8>))
+        ensures out == (writer, if state == 2 { Ok::<(), u8>(()) } else { Err::<(), u8>(19) }),
+        { (writer, if state == 2 { Ok(()) } else { Err(19) }) };
+    let broken_append = |_state: u8, writer: u8| -> (out: (u8, Result<(), u8>))
+        ensures out == (writer, Err::<(), u8>(23)),
+        { (writer, Err(23)) };
+    expect_cache_true(matches!(policy::publish_seal_outputs(1u8, Err(11), true, broken_handoff, append),
+        (1, Err(11))));
+    expect_cache_true(matches!(policy::publish_seal_outputs(1u8, Ok(3u8), true, broken_handoff, append),
+        (2, Err(17))));
+    expect_cache_true(matches!(policy::publish_seal_outputs(1u8, Ok(3u8), true, handoff, broken_append),
+        (3, Err(23))));
+    expect_cache_true(matches!(policy::publish_seal_outputs(1u8, Ok(3u8), true, handoff, append),
+        (3, Ok(()))));
+    expect_cache_true(matches!(policy::publish_seal_outputs(2u8, Ok(3u8), false, broken_handoff, append),
+        (3, Ok(()))));
+}
+
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[path = "support/cache_host.rs"]
 mod cache_host;
 
-use cache_host::{attempt_path, fixture, invoke, mock_git, probe_config, recover, seal};
+#[cfg(not(verus_keep_ghost))]
+use cache_host::{
+    attempt_path, fixture, invoke, mock_git, probe_config, recover, seal, seal_command,
+};
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
 use std::fs;
 
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn recovery_and_seal_keep_probe_custody_until_final_consumer_releases() {
     let (root, mut config) = fixture();
@@ -29,15 +78,17 @@ fn recovery_and_seal_keep_probe_custody_until_final_consumer_releases() {
         .as_str()
         .unwrap();
     let original_bytes = fs::read(root.path().join(original)).unwrap();
-    let recovered = recover(
-        root.path(),
-        &json!({"cache_0_restore":{"outcome":"success","outputs":{"cache-matched-key":plan["caches"]["project"]["key"]}}}),
-    );
+    let artifact = root.path().join("out/project");
+    fs::create_dir_all(&artifact).unwrap();
+    fs::write(artifact.join("corrupt"), b"unusable restore").unwrap();
+    let steps = json!({"cache_0_restore":{"outcome":"success","outputs":{"cache-matched-key":plan["caches"]["project"]["key"]}}});
+    let recovered = recover(root.path(), &steps);
     assert!(
         recovered.status.success(),
         "{}",
         String::from_utf8_lossy(&recovered.stderr)
     );
+    assert!(!artifact.exists(), "{recovered:?}");
     assert_eq!(fs::read(&count).unwrap(), b"x");
     let inventory = cache_host::mock_inventory::Inventory::adopted(root.path())
         .unwrap()
@@ -64,13 +115,81 @@ fn recovery_and_seal_keep_probe_custody_until_final_consumer_releases() {
         attempt.is_dir(),
         "partial seal keeps the plan's whole consumer"
     );
-    let completed = seal(root.path(), output, None);
+    let replay = recover(root.path(), &steps);
+    assert!(replay.status.success(), "{replay:?}");
+    let recovered: Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    let replay: Value = serde_json::from_slice(&replay.stdout).unwrap();
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["report"], recovered["report"]);
+    let built = root.path().join("out/project/object");
+    assert_eq!(fs::read(&built).unwrap(), b"actual mock build bytes");
+
+    let github_output = root.path().join("github-output");
+    let run_seal = || {
+        seal_command(root.path(), output, None)
+            .arg("--github-output")
+            .arg(&github_output)
+            .output()
+            .unwrap()
+    };
+    let inventory_file = root.path().join("mock-custody.json");
+    let saved_inventory = fs::read(&inventory_file).unwrap();
+    let mut records: Value = serde_json::from_slice(&saved_inventory).unwrap();
+    records[output]["producer"] = json!("unavailable-cache-plan-owner");
+    fs::write(&inventory_file, serde_json::to_vec(&records).unwrap()).unwrap();
+    fs::create_dir(&github_output).unwrap();
+    let open_error = fs::OpenOptions::new()
+        .append(true)
+        .open(&github_output)
+        .unwrap_err();
+    let rejected_output = run_seal();
+    assert_eq!(
+        rejected_output.status.code(),
+        Some(2),
+        "{rejected_output:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&rejected_output.stderr).trim_end(),
+        open_error.to_string()
+    );
+    fs::remove_dir(&github_output).unwrap();
+    fs::write(&github_output, b"existing=value\n").unwrap();
+    let failed = run_seal();
+    let error = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(2), "{failed:?}");
+    assert!(
+        error.contains("E_CACHE_ATTEMPT: plan owner missing"),
+        "{failed:?}"
+    );
+    let pointer: Value = serde_json::from_slice(
+        &fs::read(root.path().join(".chrono-harness/state/restore/seal.json")).unwrap(),
+    )
+    .unwrap();
+    let report = fs::read(root.path().join(pointer["path"].as_str().unwrap())).unwrap();
+    assert_eq!(pointer["sha256"], cache_host::mock_inventory::hash(&report));
+    assert_eq!(
+        fs::read(&github_output).unwrap(),
+        b"existing=value\n",
+        "{error}"
+    );
+    fs::write(&inventory_file, &saved_inventory).unwrap();
+    inventory.maintain_at(u64::MAX).unwrap();
+    assert!(
+        attempt.is_dir(),
+        "failed handoff preserves the original attempt"
+    );
+    assert_eq!(fs::read(&built).unwrap(), b"actual mock build bytes");
+    let completed = run_seal();
     assert!(
         completed.status.success(),
         "{}",
         String::from_utf8_lossy(&completed.stderr)
     );
     assert_eq!(fs::read(&count).unwrap(), b"x");
+    assert_eq!(
+        fs::read(&github_output).unwrap(),
+        b"existing=value\ncache_0_sealed=true\n"
+    );
     assert_eq!(
         fs::read(root.path().join(original)).unwrap(),
         original_bytes

@@ -282,6 +282,7 @@ mod native {
             "$tests/keys.rs",
             "$tests/support/probe.rs",
             "$tests/recovery.rs",
+            "$tests/custody.rs",
             "$tests/support/cache_host.rs",
             "$tests/support/mock_inventory.rs",
         ];

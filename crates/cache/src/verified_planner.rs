@@ -89,14 +89,20 @@ mod native_content;
 mod plan_source;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::{
-    content::{ContentEntry, compare_rebuilt_plan, content_entry, include_content_child},
+    content::{
+        ContentEntry, compare_rebuilt_plan, content_entry, include_content_child,
+        publish_seal_outputs,
+    },
     document::{decode_document, duplicate_diagnostic},
     retain_original_bytes, select_plan_input,
 };
 #[cfg(verus_keep_ghost)]
 pub use {
     document::{decode_document, duplicate_diagnostic},
-    native_content::{ContentEntry, compare_rebuilt_plan, content_entry, include_content_child},
+    native_content::{
+        ContentEntry, compare_rebuilt_plan, content_entry, include_content_child,
+        publish_seal_outputs,
+    },
     plan_source::{retain_original_bytes, select_plan_input},
 };
 
