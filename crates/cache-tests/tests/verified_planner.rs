@@ -40,6 +40,91 @@ mod custody;
 mod cache_host;
 
 verus! {
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn registration_checks_choose_the_first_declared_error() {
+    use policy::RegistrationError::*;
+    expect_cache_true(matches!(policy::check_registration(false, true, false, true, true), Some(Empty)));
+    expect_cache_true(matches!(policy::check_registration(true, true, false, true, true), Some(FailedRestore)));
+    expect_cache_true(matches!(policy::check_registration(true, true, true, false, true), Some(UnconfirmedRestore)));
+    expect_cache_true(policy::check_registration(true, true, true, true, true).is_none());
+    expect_cache_true(matches!(policy::check_cache_recovery(true, false, true, false, false), Some(SaveOnFailure)));
+    expect_cache_true(matches!(policy::check_cache_recovery(false, true, true, false, false), Some(RefreshSources)));
+    expect_cache_true(matches!(policy::check_cache_recovery(false, true, true, true, false), Some(VerifyContents)));
+    expect_cache_true(policy::check_cache_recovery(true, true, true, true, true).is_none());
+    expect_cache_true(matches!(policy::check_cache_inputs(true, true, true, false), Some(MissingCacheInputs)));
+    expect_cache_true(policy::check_cache_inputs(true, true, true, true).is_none());
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn registration_relations_distinguish_missing_unused_ambiguous_and_valid_bindings() {
+    use policy::ConsumerContractError::*;
+    expect_cache_true(matches!(policy::check_consumer_contract(true, None), Some(Missing)));
+    expect_cache_true(matches!(policy::check_consumer_contract(false, Some(1)), Some(UnusedOrEmpty)));
+    expect_cache_true(matches!(policy::check_consumer_contract(true, Some(0)), Some(UnusedOrEmpty)));
+    expect_cache_true(policy::check_consumer_contract(true, Some(2)).is_none());
+    expect_cache_true(policy::valid_operation_source(true, true, true));
+    expect_cache_true(!policy::valid_operation_source(true, true, false));
+    expect_cache_true(!policy::valid_operation_source(true, false, true));
+    expect_cache_true(!policy::includes_producer(true, false));
+    expect_cache_true(policy::includes_producer(false, false));
+    expect_cache_true(!policy::unique_known_input(true, false));
+    expect_cache_true(!policy::unique_known_input(false, true));
+    expect_cache_true(policy::unique_known_input(true, true));
+    expect_cache_true(!policy::admit_artifact_binding(None));
+    expect_cache_true(!policy::admit_artifact_binding(Some((true, true, true))));
+    expect_cache_true(!policy::admit_artifact_binding(Some((false, true, false))));
+    expect_cache_true(policy::admit_artifact_binding(Some((true, true, false))));
+    expect_cache_true(policy::conflicting_paths(true, false) && policy::conflicting_paths(false, true));
+    expect_cache_true(!policy::use_primary_checkout(true, true));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn operation_sources_require_text_for_each_operation() {
+    broadcast use vstd::array::group_array_axioms;
+    use policy::OperationError;
+    let empty = policy::admit_operation_ids(&[]);
+    expect_cache_true(matches!(empty, Err(OperationError::Empty)));
+    let malformed = [None, Some("build.project")];
+    let operations = policy::admit_operation_ids(&malformed);
+    expect_cache_true(matches!(operations, Err(OperationError::NotText)));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn inventory_rows_preserve_content_and_reject_unsupported_entries_before_reading() {
+    use policy::{InventoryError, InventoryRow};
+    let path = 7u8;
+    let file = || -> (out: Result<(u8,u64,u32),u8>)
+        ensures out == Ok::<(u8,u64,u32),u8>((9, 18, 0o6754)),
+        { Ok((9, 18, 0o6754)) };
+    let link = || -> (out: Result<u8,u8>) ensures out == Ok::<u8,u8>(13), { Ok(13) };
+    let unused_file = || -> (out: Result<(u8,u64,u32),u8>) requires false, { panic!() };
+    let unused_link = || -> (out: Result<u8,u8>) requires false, { panic!() };
+    assert(0o6754u32 & 0o111u32 == 0o110u32) by(bit_vector);
+    let file_row = policy::inventory_row(&path, (true,false,false), file, unused_link);
+    expect_cache_true(matches!(file_row, Ok(InventoryRow::File { sha256: 9, bytes: 18, executable: 0o110 })));
+    let link_row = policy::inventory_row(&path, (false,true,false), unused_file, link);
+    expect_cache_true(matches!(link_row, Ok(InventoryRow::Symlink { target: 13 })));
+    let directory = policy::inventory_row(&path, (false,false,true), unused_file, unused_link);
+    expect_cache_true(matches!(directory, Ok(InventoryRow::Directory)));
+    let unsupported = policy::inventory_row(&path, (false,false,false), unused_file, unused_link);
+    expect_cache_true(matches!(unsupported, Err(InventoryError::Unsupported(v)) if *v == 7));
+    let failed = || -> (out: Result<u8,u8>) ensures out == Err::<u8,u8>(17), { Err(17) };
+    let failure = policy::inventory_row(&path, (false,true,false), unused_file, failed);
+    expect_cache_true(matches!(failure, Err(InventoryError::Observation(17))));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn inventory_root_rejection_and_metadata_error_precede_the_walk() {
+    use policy::{InventoryError, InventoryRow};
+    let observe = |_path: &u8| -> Result<(u8,InventoryRow<u8,u8>),u8> { Err(98) };
+    let open = |_path: &u8| -> Result<u8,u8> { Err(97) };
+    let next = |_directory: u8| -> (u8,Result<Option<(u8,bool)>,u8>) { (0,Err(96)) };
+    let bad_root = policy::walk_inventory(0,Ok(false),observe,open,next);
+    expect_cache_true(matches!(bad_root,Err(InventoryError::RootType)));
+    let failed_root = policy::walk_inventory(0,Err(21),observe,open,next);
+    expect_cache_true(matches!(failed_root,Err(InventoryError::Observation(21))));
+}
+
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn inventory_uses_the_observed_entry_and_excludes_only_its_own_marker() {

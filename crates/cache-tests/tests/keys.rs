@@ -351,12 +351,22 @@ fn consumer_operation_references_reject_missing_ambiguous_and_nonoperation_value
         "check.other":[{"registry":".chrono-harness/operations.json","pointer":"/other"}]
     });
     let source = root.path().join(".chrono-harness/operations.json");
-    for value in [
-        json!(null),
-        json!([]),
-        json!(["build.project", "build.project"]),
-        json!({"operation":"build.project"}),
-        json!(["build.project", 1]),
+    for (value, diagnostic) in [
+        (json!(null), "expected operation IDs"),
+        (json!([]), "operation source is empty"),
+        (
+            json!(["build.project", "build.project", 1]),
+            "duplicate operation build.project",
+        ),
+        (
+            json!({"operation":"build.project"}),
+            "expected operation IDs",
+        ),
+        (
+            json!(["build.project", 1, "build.project"]),
+            "operation ID must be a string",
+        ),
+        (json!(["invalid/name", 1]), "invalid registered name"),
     ] {
         fs::write(
             &source,
@@ -364,18 +374,32 @@ fn consumer_operation_references_reject_missing_ambiguous_and_nonoperation_value
         )
         .unwrap();
         let error = plan(root.path(), &config, "check.one").unwrap_err();
-        assert!(error.contains("E_CACHE_CONSUMER"), "{value}: {error}");
+        assert!(error.contains(diagnostic), "{value}: {error}");
     }
     fs::write(&source, br#"{"build":"build.project"}"#).unwrap();
     assert!(plan(root.path(), &config, "check.one").is_ok());
+    let bad_source = json!({"registry":".chrono-harness/operations.json","pointer":"/build"});
+    config["consumer_operations"]["check.one"] = json!([bad_source, bad_source]);
+    config["consumer_operations"]["unused"] = json!([]);
+    let error = plan(root.path(), &config, "check.one").unwrap_err();
+    assert_eq!(
+        error,
+        "E_CACHE_CONSUMER: invalid operation source for check.one"
+    );
+    config["consumer_operations"]["check.one"] = json!([bad_source]);
+    let error = plan(root.path(), &config, "check.one").unwrap_err();
+    assert_eq!(
+        error,
+        "E_CACHE_CONSUMER: unused or empty operation contract for unused"
+    );
     config["consumer_operations"]
         .as_object_mut()
         .unwrap()
         .remove("check.two");
-    assert!(
-        plan(root.path(), &config, "check.one")
-            .unwrap_err()
-            .contains("check.two")
+    let error = plan(root.path(), &config, "check.one").unwrap_err();
+    assert_eq!(
+        error,
+        "E_CACHE_CONSUMER: missing operation contract for check.two"
     );
 }
 

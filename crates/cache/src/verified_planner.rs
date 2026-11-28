@@ -89,21 +89,31 @@ mod native_content;
 mod plan_source;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::{
+    ConsumerContractError, OperationError, OperationValues, RegistrationError,
+    admit_artifact_binding, admit_operation_ids, check_cache_inputs, check_cache_recovery,
+    check_consumer_contract, check_registration, conflicting_paths,
     content::{
-        ContentEntry, compare_rebuilt_plan, content_entry, include_content_child,
-        publish_seal_outputs,
+        ContentEntry, InventoryError, InventoryRow, compare_rebuilt_plan, content_entry,
+        include_content_child, inventory_row, publish_seal_outputs, walk_inventory,
     },
     document::{decode_document, duplicate_diagnostic},
-    retain_original_bytes, select_plan_input,
+    includes_producer, operation_values, registered_name, retain_original_bytes, select_plan_input,
+    unique_known_input, use_primary_checkout, valid_operation_source,
 };
 #[cfg(verus_keep_ghost)]
 pub use {
     document::{decode_document, duplicate_diagnostic},
     native_content::{
-        ContentEntry, compare_rebuilt_plan, content_entry, include_content_child,
-        publish_seal_outputs,
+        ContentEntry, InventoryError, InventoryRow, compare_rebuilt_plan, content_entry,
+        include_content_child, inventory_row, publish_seal_outputs, walk_inventory,
     },
-    plan_source::{retain_original_bytes, select_plan_input},
+    plan_source::{
+        ConsumerContractError, OperationError, OperationValues, RegistrationError,
+        admit_artifact_binding, admit_operation_ids, check_cache_inputs, check_cache_recovery,
+        check_consumer_contract, check_registration, conflicting_paths, includes_producer,
+        operation_values, registered_name, retain_original_bytes, select_plan_input,
+        unique_known_input, use_primary_checkout, valid_operation_source,
+    },
 };
 
 verus! {

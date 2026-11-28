@@ -16,6 +16,8 @@
 
 本仓的 macOS 原生检查通过 `.chrono-harness/ci/check.json` 登记唯一保存作业。宿主安装的 `chrono-ci generate` 和 `verify` 生成、核对 `.github/actions/native-check/action.yml`。本机和 Ubuntu 的按变更检查依据 `.chrono-harness/FILEMAP.json` 选择两条 Verus 根及 Rust 消费者，汇总读取单元原件。GitHub 调用该脚本的 `build` 阶段编译产品与全部测试并封存输出，之后调用 `verify` 执行本轮测试和证明。计划按 `.chrono-harness/cache.json` 绑定本仓锁文件、清单、源文件、编译器、平台、链接器、SDK 和生效的增量设置。相同编译配置下可以恢复旧源码的 Cargo 产物，然后重跑构建、测试和证明。
 
+缓存登记证明从 JSON 适配器取得字段和注册表查找结果，从标准库取得路径比较与集合运算。清单证明从文件系统适配器取得按系统顺序返回的目录项、文件类型、权限、摘要、符号链接目标及原始错误。成功返回的清单按相对路径组装为 JSON 对象。两条证明根记录在 [.chrono-harness/FILEMAP.json](.chrono-harness/FILEMAP.json)，分别检查生产决策和独立预期。
+
 依赖包和索引在 `target/cargo-home/registry`，编译产物在 `target/native-cargo`，本轮检查原件在 `.chrono-harness/state/cache`，分别由恢复步骤、Cargo 和本轮诊断消费。托管作业使用 GitHub Actions 原生缓存恢复与保存；缓存保留和回收由 GitHub 平台管理。每个托管 job 使用独立检出。成功作业的计划和恢复报告随本轮检出回收；失败作业把诊断原件上传至 GitHub，保留 1 天。遇到非零或校验错误，GitHub 作业日志保存本次处理结果。
 
 本地分单元检查把报告原件写入准备目录，固定报告路径保存含路径和 SHA-256 的引用。需要保留某次检查时，在 24 小时窗口内把报告、引用以及报告登记的所有原件转存到检出外，保留相对路径，并在接收端读回。runner 的 `retention` 接口可以按原报告和槽位身份释放已转存的一代。正在读取、仍有外部交付义务或尚未完成归档的原件继续由其使用方保护。

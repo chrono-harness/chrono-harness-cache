@@ -7,13 +7,281 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+#[cfg_attr(not(verus_keep_ghost), derive(serde::Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(tag = "kind", rename_all = "lowercase"))]
+pub enum InventoryRow<H, L> {
+    File { sha256: H, bytes: u64, executable: u32 },
+    Symlink { target: L },
+    Directory,
+}
+
+pub enum InventoryError<E, P> {
+    Observation(E),
+    RootType,
+    Unsupported(P),
+}
+
+pub open spec fn entry_kind(file: bool, symlink: bool, directory: bool) -> ContentEntry {
+    if file { ContentEntry::File }
+    else if symlink { ContentEntry::Symlink }
+    else if directory { ContentEntry::Directory }
+    else { ContentEntry::Unsupported }
+}
+
+pub open spec fn inventory_row_result<P, H, L, E, F, S>(
+    path: &P, kind: ContentEntry, file: F, link: S, out: Result<InventoryRow<H,L>, InventoryError<E,&P>>,
+) -> bool
+    where F: FnOnce() -> Result<(H, u64, u32), E>, S: FnOnce() -> Result<L, E>,
+{
+    match kind {
+        ContentEntry::Directory => out == Ok::<InventoryRow<H,L>,InventoryError<E,&P>>(
+            InventoryRow::Directory),
+        ContentEntry::Unsupported => out == Err::<InventoryRow<H,L>,InventoryError<E,&P>>(
+            InventoryError::Unsupported(path)),
+        ContentEntry::File => exists|observed: Result<(H,u64,u32),E>|
+            #[trigger] file.ensures((), observed) && match observed {
+                Ok((sha256,bytes,mode)) => out == Ok::<InventoryRow<H,L>,InventoryError<E,&P>>(
+                    InventoryRow::File { sha256, bytes, executable: mode & 0o111 }),
+                Err(error) => out == Err::<InventoryRow<H,L>,InventoryError<E,&P>>(
+                    InventoryError::Observation(error)),
+            },
+        ContentEntry::Symlink => exists|observed: Result<L,E>|
+            #[trigger] link.ensures((), observed) && match observed {
+                Ok(target) => out == Ok::<InventoryRow<H,L>,InventoryError<E,&P>>(
+                    InventoryRow::Symlink { target }),
+                Err(error) => out == Err::<InventoryRow<H,L>,InventoryError<E,&P>>(
+                    InventoryError::Observation(error)),
+            },
+    }
+}
+
+pub fn inventory_row<P, H, L, E, F, S>(
+    path: &P, file_type: (bool, bool, bool), file: F, link: S,
+) -> (out: Result<InventoryRow<H,L>, InventoryError<E,&P>>)
+    where F: FnOnce() -> Result<(H, u64, u32), E>, S: FnOnce() -> Result<L, E>,
+    requires
+        entry_kind(file_type.0, file_type.1, file_type.2) == ContentEntry::File ==> file.requires(()),
+        entry_kind(file_type.0, file_type.1, file_type.2) == ContentEntry::Symlink ==> link.requires(()),
+    ensures inventory_row_result(path, entry_kind(file_type.0, file_type.1, file_type.2), file, link, out),
+{
+    match content_entry(file_type.0, file_type.1, file_type.2) {
+        ContentEntry::File => {
+            let observed = file();
+            assert(file.ensures((), observed));
+            match observed {
+                Ok((sha256, bytes, mode)) => Ok(InventoryRow::File { sha256, bytes, executable: mode & 0o111 }),
+                Err(error) => Err(InventoryError::Observation(error)),
+            }
+        },
+        ContentEntry::Symlink => {
+            let observed = link();
+            assert(link.ensures((), observed));
+            match observed {
+                Ok(target) => Ok(InventoryRow::Symlink { target }),
+                Err(error) => Err(InventoryError::Observation(error)),
+            }
+        },
+        ContentEntry::Directory => Ok(InventoryRow::Directory),
+        ContentEntry::Unsupported => Err(InventoryError::Unsupported(path)),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+pub ghost struct InventorySnapshot<P, D, K, H, L> {
+    pub pending: Option<(bool, P)>,
+    pub directories: Seq<(bool,D)>,
+    pub rows: Seq<(K,InventoryRow<H,L>)>,
+}
+
+pub open spec fn inventory_step<P,D,K,H,L,E,O,W,N>(
+    before: InventorySnapshot<P,D,K,H,L>, after: Result<InventorySnapshot<P,D,K,H,L>,E>,
+    observe: O, open: W, next: N,
+) -> bool
+    where O: Fn(&P) -> Result<(K,InventoryRow<H,L>),E>, W: Fn(&P) -> Result<D,E>,
+        N: Fn(D) -> (D,Result<Option<(P,bool)>,E>),
+{
+    match before.pending {
+        Some((at_root,path)) => exists|observed: Result<(K,InventoryRow<H,L>),E>|
+            #[trigger] observe.ensures((&path,), observed) && match observed {
+                Err(error) => after == Err::<InventorySnapshot<P,D,K,H,L>,E>(error),
+                Ok(row) => {
+                    let rows = before.rows.push(row);
+                    if matches!(row.1, InventoryRow::Directory) {
+                        exists|opened: Result<D,E>| #[trigger] open.ensures((&path,), opened)
+                            && match opened {
+                                Err(error) => after == Err::<InventorySnapshot<P,D,K,H,L>,E>(error),
+                                Ok(directory) => after == Ok::<InventorySnapshot<P,D,K,H,L>,E>(
+                                    InventorySnapshot { pending: None, rows,
+                                        directories: before.directories.push((at_root,directory)) },
+                                ),
+                            }
+                    } else {
+                        after == Ok::<InventorySnapshot<P,D,K,H,L>,E>(
+                            InventorySnapshot { pending: None, rows, directories: before.directories },
+                        )
+                    }
+                },
+            },
+        None => before.directories.len() > 0 && {
+            let (at_root, current) = before.directories.last();
+            let remaining = before.directories.drop_last();
+            exists|advanced: (D,Result<Option<(P,bool)>,E>)|
+                #[trigger] next.ensures((current,),advanced) && match advanced.1 {
+                    Err(error) => after == Err::<InventorySnapshot<P,D,K,H,L>,E>(error),
+                    Ok(child) => after == Ok::<InventorySnapshot<P,D,K,H,L>,E>(
+                        InventorySnapshot {
+                            pending: match child {
+                                Some((path,marker)) if !(at_root && marker) => Some((false,path)),
+                                _ => None,
+                            },
+                            directories: if child.is_some() {
+                                remaining.push((at_root,advanced.0))
+                            } else { remaining },
+                            rows: before.rows,
+                        },
+                    ),
+                }
+        },
+    }
+}
+
+pub open spec fn inventory_trace<P,D,K,H,L,E,O,W,N>(
+    root: P, states: Seq<InventorySnapshot<P,D,K,H,L>>, observe: O, open: W, next: N,
+) -> bool
+    where O: Fn(&P) -> Result<(K,InventoryRow<H,L>),E>, W: Fn(&P) -> Result<D,E>,
+        N: Fn(D) -> (D,Result<Option<(P,bool)>,E>),
+{
+    states.len() > 0 && states[0] == (InventorySnapshot::<P,D,K,H,L> {
+        pending: Some((true,root)), directories: Seq::empty(), rows: Seq::empty(),
+    }) && forall|i: int| 0 <= i < states.len() - 1 ==>
+        #[trigger] inventory_step(states[i], Ok::<InventorySnapshot<P,D,K,H,L>,E>(states[i+1]), observe, open, next)
+}
+
+pub open spec fn complete_inventory<P,D,K,H,L,E,O,W,N>(
+    root: P, physical: Result<bool,E>, observe: O, open: W, next: N,
+    out: Result<Vec<(K,InventoryRow<H,L>)>,InventoryError<E,P>>,
+) -> bool
+    where O: Fn(&P) -> Result<(K,InventoryRow<H,L>),E>, W: Fn(&P) -> Result<D,E>,
+        N: Fn(D) -> (D,Result<Option<(P,bool)>,E>),
+{
+    match physical {
+        Err(error) => out == Err::<Vec<(K,InventoryRow<H,L>)>,InventoryError<E,P>>(
+            InventoryError::Observation(error)),
+        Ok(false) => out == Err::<Vec<(K,InventoryRow<H,L>)>,InventoryError<E,P>>(
+            InventoryError::RootType),
+        Ok(true) => exists|states: Seq<InventorySnapshot<P,D,K,H,L>>|
+            #[trigger] inventory_trace(root,states,observe,open,next) && match out {
+                Ok(rows) => states.last().pending.is_none() && states.last().directories.len() == 0
+                    && rows@ == states.last().rows,
+                Err(InventoryError::Observation(error)) => inventory_step(
+                    states.last(), Err::<InventorySnapshot<P,D,K,H,L>,E>(error), observe,open,next,
+                ),
+                _ => false,
+            },
+    }
+}
+
+/// Depth-first inventory in the directory stream's observation order.
+/// The external iterator supplies completion. No later child is read after an error.
+#[verifier::exec_allows_no_decreases_clause]
+pub fn walk_inventory<P,D,K,H,L,E,O,W,N>(
+    root: P, physical: Result<bool,E>, observe: O, open: W, next: N,
+) -> (out: Result<Vec<(K,InventoryRow<H,L>)>,InventoryError<E,P>>)
+    where O: Fn(&P) -> Result<(K,InventoryRow<H,L>),E>, W: Fn(&P) -> Result<D,E>,
+        N: Fn(D) -> (D,Result<Option<(P,bool)>,E>),
+    requires forall|path: &P| observe.requires((path,)),
+        forall|path: &P| open.requires((path,)),
+        forall|directory: D| next.requires((directory,)),
+    ensures complete_inventory(root,physical,observe,open,next,out),
+{
+    match physical {
+        Err(error) => return Err(InventoryError::Observation(error)),
+        Ok(false) => return Err(InventoryError::RootType),
+        Ok(true) => {},
+    }
+    let ghost original_root = root;
+    let mut pending = Some((true, root));
+    let mut directories: Vec<(bool,D)> = Vec::new();
+    let mut rows: Vec<(K,InventoryRow<H,L>)> = Vec::new();
+    let ghost mut states = seq![InventorySnapshot { pending, directories: directories@, rows: rows@ }];
+    while pending.is_some() || directories.len() != 0
+        invariant inventory_trace(original_root,states,observe,open,next),
+            states.last() == (InventorySnapshot { pending, directories: directories@, rows: rows@ }),
+            physical == Ok::<bool,E>(true), root == original_root,
+            forall|path: &P| observe.requires((path,)),
+            forall|path: &P| open.requires((path,)),
+            forall|directory: D| next.requires((directory,)),
+    {
+        let ghost before = states.last();
+        match pending {
+            Some((at_root,path)) => {
+                let observed = observe(&path);
+                let ghost actual = observed;
+                let row = match observed {
+                    Ok(row) => row,
+                    Err(error) => {
+                        assert(inventory_step(before, Err::<InventorySnapshot<P,D,K,H,L>,E>(error), observe,open,next));
+                        return Err(InventoryError::Observation(error));
+                    },
+                };
+                assert(observe.ensures((&path,),actual));
+                let directory = matches!(row.1, InventoryRow::Directory);
+                rows.push(row);
+                if directory {
+                    let opened = open(&path);
+                    assert(open.ensures((&path,),opened));
+                    match opened {
+                        Ok(contents) => directories.push((at_root,contents)),
+                        Err(error) => {
+                            assert(inventory_step(before, Err::<InventorySnapshot<P,D,K,H,L>,E>(error), observe,open,next));
+                            return Err(InventoryError::Observation(error));
+                        },
+                    }
+                }
+                pending = None;
+            },
+            None => {
+                let (at_root, directory) = directories.pop().unwrap();
+                assert(before.directories.last() == (at_root, directory));
+                assert(before.directories.len() > 0);
+                let (advanced, child) = next(directory);
+                assert(next.ensures((directory,),(advanced,child)));
+                pending = match child {
+                    Err(error) => {
+                        assert(inventory_step(before, Err::<InventorySnapshot<P,D,K,H,L>,E>(error), observe,open,next));
+                        return Err(InventoryError::Observation(error));
+                    },
+                    Ok(None) => None,
+                    Ok(Some((path,marker))) => {
+                        directories.push((at_root,advanced));
+                        if include_content_child(at_root,marker) { Some((false,path)) } else { None }
+                    },
+                };
+            },
+        }
+        let ghost after = InventorySnapshot { pending, directories: directories@, rows: rows@ };
+        assert(inventory_step(before,Ok::<InventorySnapshot<P,D,K,H,L>,E>(after),observe,open,next));
+        proof {
+            let extended = states.push(after);
+            assert forall|i: int| 0 <= i < extended.len() - 1 implies
+                #[trigger] inventory_step(extended[i], Ok::<InventorySnapshot<P,D,K,H,L>,E>(extended[i+1]), observe,open,next)
+            by {
+                if i < states.len() - 1 {
+                    assert(inventory_step(states[i], Ok::<InventorySnapshot<P,D,K,H,L>,E>(states[i+1]), observe,open,next));
+                } else {
+                    assert(extended[i] == before);
+                }
+            }
+            states = extended;
+        }
+    }
+    Ok(rows)
+}
+
 pub enum ContentEntry { File, Symlink, Directory, Unsupported }
 
 pub fn content_entry(file: bool, symlink: bool, directory: bool) -> (entry: ContentEntry)
-    ensures entry == if file { ContentEntry::File }
-        else if symlink { ContentEntry::Symlink }
-        else if directory { ContentEntry::Directory }
-        else { ContentEntry::Unsupported },
+    ensures entry == entry_kind(file, symlink, directory),
 {
     if file { ContentEntry::File }
     else if symlink { ContentEntry::Symlink }
@@ -97,7 +365,13 @@ use crate::{decode, file_identity, no_symlink_parents};
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
-use std::{collections::BTreeMap, fs, io::Write, path::Path, time::Instant};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 #[cfg(not(verus_keep_ghost))]
 pub(crate) const MARKER: &str = ".chrono-cache-content-v1.json";
@@ -119,65 +393,75 @@ fn content_manifest(
 
 #[cfg(not(verus_keep_ghost))]
 fn inventory(root: &Path) -> Result<Value, String> {
-    fn visit(
-        root: &Path,
-        relative: &Path,
-        files: &mut BTreeMap<String, Value>,
-    ) -> Result<(), String> {
-        let path = root.join(relative);
-        let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        let key = relative
-            .to_str()
-            .ok_or("non-UTF8 cache content path")?
-            .to_owned();
-        let entry = content_entry(metadata.is_file(), metadata.is_symlink(), metadata.is_dir());
-        let value = match entry {
-            ContentEntry::File => {
-                let (sha256, bytes) = file_identity(&path)?;
-                #[cfg(unix)]
-                let executable = {
-                    use std::os::unix::fs::PermissionsExt;
-                    metadata.permissions().mode() & 0o111
-                };
-                #[cfg(not(unix))]
-                let executable = 0;
-                json!({"kind":"file","sha256":sha256,"bytes":bytes,"executable":executable})
-            }
-            ContentEntry::Symlink => {
-                let target = fs::read_link(&path).map_err(|e| e.to_string())?;
-                json!({"kind":"symlink","target":target.to_str().ok_or("non-UTF8 cache symlink")?})
-            }
-            ContentEntry::Directory => json!({"kind":"directory"}),
-            ContentEntry::Unsupported => {
-                return Err(format!(
-                    "unsupported cache content type: {}",
-                    path.display()
-                ));
-            }
-        };
-        files.insert(key, value);
-        if matches!(entry, ContentEntry::Directory) {
-            for child in fs::read_dir(path).map_err(|e| e.to_string())? {
-                let child = child.map_err(|e| e.to_string())?;
-                if !include_content_child(
-                    relative.as_os_str().is_empty(),
-                    child.file_name() == MARKER,
-                ) {
-                    continue;
+    let physical = fs::symlink_metadata(root)
+        .map(|metadata| metadata.is_dir())
+        .map_err(|error| error.to_string());
+    let rows = walk_inventory(
+        PathBuf::new(),
+        physical,
+        |relative: &PathBuf| {
+            let path = root.join(relative);
+            let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+            let key = relative
+                .to_str()
+                .ok_or("non-UTF8 cache content path")?
+                .to_owned();
+            let row = inventory_row(
+                &path,
+                (metadata.is_file(), metadata.is_symlink(), metadata.is_dir()),
+                || {
+                    let (sha256, bytes) = file_identity(&path)?;
+                    #[cfg(unix)]
+                    let mode = {
+                        use std::os::unix::fs::PermissionsExt;
+                        metadata.permissions().mode()
+                    };
+                    #[cfg(not(unix))]
+                    let mode = 0;
+                    Ok((sha256, bytes, mode))
+                },
+                || {
+                    let target = fs::read_link(&path).map_err(|error| error.to_string())?;
+                    target
+                        .to_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| "non-UTF8 cache symlink".into())
+                },
+            )
+            .map_err(|error| match error {
+                InventoryError::Observation(error) => error,
+                InventoryError::Unsupported(path) => {
+                    format!("unsupported cache content type: {}", path.display())
                 }
-                visit(root, &relative.join(child.file_name()), files)?;
-            }
-        }
-        Ok(())
-    }
-    if !fs::symlink_metadata(root)
-        .map_err(|e| e.to_string())?
-        .is_dir()
-    {
-        return Err("cache artifact must be a physical directory".into());
-    }
-    let mut files = BTreeMap::new();
-    visit(root, Path::new(""), &mut files)?;
+                InventoryError::RootType => unreachable!("row has no root admission"),
+            })?;
+            Ok((key, row))
+        },
+        |relative: &PathBuf| {
+            fs::read_dir(root.join(relative))
+                .map(|children| (relative.clone(), children))
+                .map_err(|error| error.to_string())
+        },
+        |(relative, mut children): (PathBuf, fs::ReadDir)| {
+            let child = children
+                .next()
+                .transpose()
+                .map(|child| {
+                    child.map(|child| {
+                        let name = child.file_name();
+                        (relative.join(&name), name == MARKER)
+                    })
+                })
+                .map_err(|error| error.to_string());
+            ((relative, children), child)
+        },
+    )
+    .map_err(|error| match error {
+        InventoryError::Observation(error) => error,
+        InventoryError::RootType => "cache artifact must be a physical directory".into(),
+        InventoryError::Unsupported(_) => unreachable!("walk delegates entry observations"),
+    })?;
+    let files: BTreeMap<_, _> = rows.into_iter().collect();
     Ok(json!(files))
 }
 

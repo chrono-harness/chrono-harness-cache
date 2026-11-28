@@ -5,7 +5,312 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+use vstd::hash_set::StringHashSet;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
+
 verus! {
+#[derive(Debug, PartialEq, Eq)]
+pub enum RegistrationError {
+    Empty,
+    FailedRestore,
+    UnconfirmedRestore,
+    SaveOnFailure,
+    RefreshSources,
+    VerifyContents,
+    MissingCacheInputs,
+}
+
+pub open spec fn registration_error(current: bool, has_caches: bool, primary: bool,
+    failed: bool, unconfirmed: bool) -> Option<RegistrationError>
+{
+    if !current || !has_caches { Some(RegistrationError::Empty) }
+    else if failed && !primary { Some(RegistrationError::FailedRestore) }
+    else if unconfirmed && !failed { Some(RegistrationError::UnconfirmedRestore) }
+    else { None }
+}
+
+pub fn check_registration(current: bool, has_caches: bool, primary: bool,
+    failed: bool, unconfirmed: bool) -> (error: Option<RegistrationError>)
+    ensures error == registration_error(current, has_caches, primary, failed, unconfirmed),
+{
+    if !current || !has_caches { Some(RegistrationError::Empty) }
+    else if failed && !primary { Some(RegistrationError::FailedRestore) }
+    else if unconfirmed && !failed { Some(RegistrationError::UnconfirmedRestore) }
+    else { None }
+}
+
+pub open spec fn cache_recovery_error(save: bool, verify: bool, refresh: bool,
+    failed: bool, unconfirmed: bool) -> Option<RegistrationError>
+{
+    if save && !verify { Some(RegistrationError::SaveOnFailure) }
+    else if refresh && !failed { Some(RegistrationError::RefreshSources) }
+    else if verify && !unconfirmed { Some(RegistrationError::VerifyContents) }
+    else { None }
+}
+
+pub fn check_cache_recovery(save: bool, verify: bool, refresh: bool,
+    failed: bool, unconfirmed: bool) -> (error: Option<RegistrationError>)
+    ensures error == cache_recovery_error(save, verify, refresh, failed, unconfirmed),
+{
+    if save && !verify { Some(RegistrationError::SaveOnFailure) }
+    else if refresh && !failed { Some(RegistrationError::RefreshSources) }
+    else if verify && !unconfirmed { Some(RegistrationError::VerifyContents) }
+    else { None }
+}
+
+pub fn check_cache_inputs(consumers: bool, artifacts: bool, compatibility: bool,
+    source: bool) -> (error: Option<RegistrationError>)
+    ensures error.is_none() == (consumers && artifacts && compatibility && source),
+        error.is_some() ==> error == Some(RegistrationError::MissingCacheInputs),
+{
+    if consumers && artifacts && compatibility && source { None }
+    else { Some(RegistrationError::MissingCacheInputs) }
+}
+
+pub open spec fn registered_name_byte(byte: u8) -> bool {
+    (48 <= byte <= 57) || (65 <= byte <= 90) || (97 <= byte <= 122)
+        || byte == 45 || byte == 95 || byte == 46 || byte == 58
+}
+
+pub fn registered_name(raw: &[u8]) -> (valid: bool)
+    ensures valid == valid_registered_name(raw@),
+{
+    if raw.len() == 0 || raw.len() > 128 { return false; }
+    let mut index = 0;
+    while index < raw.len()
+        invariant index <= raw@.len(),
+            forall|i: int| 0 <= i < index ==> registered_name_byte(raw@[i]),
+        decreases raw.len() - index,
+    {
+        let byte = raw[index];
+        if !((48 <= byte && byte <= 57) || (65 <= byte && byte <= 90)
+            || (97 <= byte && byte <= 122) || byte == 45 || byte == 95 || byte == 46 || byte == 58)
+        {
+            assert(!registered_name_byte(raw@[index as int]));
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConsumerContractError {
+    Missing,
+    UnusedOrEmpty,
+}
+
+pub fn check_consumer_contract(referenced: bool, source_count: Option<usize>)
+    -> (error: Option<ConsumerContractError>)
+    ensures error == match source_count {
+        None if referenced => Some(ConsumerContractError::Missing),
+        Some(count) if !referenced || count == 0 => Some(ConsumerContractError::UnusedOrEmpty),
+        _ => None,
+    },
+{
+    match source_count {
+        None if referenced => Some(ConsumerContractError::Missing),
+        Some(count) if !referenced || count == 0 => Some(ConsumerContractError::UnusedOrEmpty),
+        _ => None,
+    }
+}
+
+pub fn valid_operation_source(host_path: bool, has_pointer: bool, first: bool) -> (valid: bool)
+    ensures valid == (host_path && has_pointer && first),
+{
+    host_path && has_pointer && first
+}
+
+pub fn operation_values<'a, T>(scalar: Option<&'a T>, array: Option<&'a [T]>)
+    -> (selected: Option<OperationValues<'a, T>>)
+    ensures match scalar {
+        Some(v) => selected == Some(OperationValues::Scalar(v)),
+        None => match array {
+            Some(values) => selected == Some(OperationValues::Array(values)),
+            None => selected.is_none(),
+        },
+    },
+{
+    match scalar {
+        Some(v) => Some(OperationValues::Scalar(v)),
+        None => match array { Some(values) => Some(OperationValues::Array(values)), None => None },
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum OperationError<'a> {
+    Empty,
+    NotText,
+    InvalidName(&'a str),
+    Duplicate(&'a str),
+}
+
+pub open spec fn valid_registered_name(raw: Seq<u8>) -> bool {
+    0 < raw.len() <= 128
+        && forall|i: int| 0 <= i < raw.len() ==> registered_name_byte(raw[i])
+}
+
+pub open spec fn operation_name_valid(name: &str) -> bool {
+    valid_registered_name(name.spec_bytes())
+}
+
+pub open spec fn operation_rows(input: Seq<Option<&str>>, selected: Seq<&str>) -> bool {
+    input.len() == selected.len()
+        && (forall|i: int| 0 <= i < input.len() ==> input[i] == Some(selected[i])
+            && operation_name_valid(selected[i]))
+        && (forall|i: int, j: int| 0 <= i < j < selected.len() ==> selected[i]@ != selected[j]@)
+}
+
+pub open spec fn operation_prefix(input: Seq<Option<&str>>, selected: Seq<&str>,
+    seen: Set<Seq<char>>) -> bool
+{
+    operation_rows(input,selected)
+        && seen == Set::new(|text: Seq<char>| exists|i: int| 0 <= i < selected.len()
+            && selected[i]@ == text)
+}
+
+pub open spec fn operation_projection<'a>(values: Seq<Option<&'a str>>,
+    out: Result<Vec<&'a str>, OperationError<'a>>) -> bool
+{
+    if values.len() == 0 {
+        out == Err::<Vec<&str>, OperationError>(OperationError::Empty)
+    } else if values[0].is_none() {
+        out == Err::<Vec<&str>, OperationError>(OperationError::NotText)
+    } else {
+        match out {
+            Ok(selected) => operation_rows(values, selected@),
+            Err(error) => exists|i: int, prefix: Seq<&str>, seen: Set<Seq<char>>|
+                0 <= i < values.len() && operation_prefix(values.take(i), prefix, seen)
+                && match values[i] {
+                    None => error == OperationError::NotText,
+                    Some(name) => if !operation_name_valid(name) { error == OperationError::InvalidName(name) }
+                        else { seen.contains(name@) && error == OperationError::Duplicate(name) },
+                },
+        }
+    }
+}
+
+/// Compare names within one source. The same operation occurring in different
+/// sources remains valid and is deduplicated by the consumer's union.
+pub fn admit_operation_ids<'a>(values: &[Option<&'a str>])
+    -> (out: Result<Vec<&'a str>, OperationError<'a>>)
+    ensures operation_projection(values@,out),
+{
+    if values.len() == 0 { return Err(OperationError::Empty); }
+    if values[0].is_none() { return Err(OperationError::NotText); }
+    let mut selected: Vec<&str> = Vec::new();
+    let mut seen = StringHashSet::new();
+    let mut index = 0;
+    proof {
+        assert(seen@ =~= Set::new(|text: Seq<char>| exists|i: int|
+            0 <= i < selected@.len() && selected@[i]@ == text));
+    }
+    while index < values.len()
+        invariant 0 < values@.len(), index <= values@.len(),
+            values@[0].is_some(),
+            operation_prefix(values@.take(index as int), selected@, seen@),
+        decreases values.len() - index,
+    {
+        let ghost prefix = selected@;
+        let ghost previous = seen@;
+        let name = match values[index] {
+            Some(name) => name,
+            None => {
+                assert(operation_prefix(values@.take(index as int), prefix, previous));
+                return Err(OperationError::NotText);
+            },
+        };
+        if !registered_name(name.as_bytes()) {
+            assert(!operation_name_valid(name));
+            return Err(OperationError::InvalidName(name));
+        }
+        assert(operation_name_valid(name));
+        if !seen.insert(name.to_string()) {
+            assert(previous.contains(name@));
+            return Err(OperationError::Duplicate(name));
+        }
+        assert(!previous.contains(name@));
+        selected.push(name);
+        proof {
+            assert(values@.take(index + 1) =~= values@.take(index as int).push(Some(name)));
+            assert forall|i: int| 0 <= i < prefix.len() implies prefix[i]@ != name@ by {
+                if prefix[i]@ == name@ { assert(previous.contains(name@)); }
+            }
+            let entries = Set::new(|text: Seq<char>| exists|i: int|
+                0 <= i < selected@.len() && selected@[i]@ == text);
+            assert forall|text: Seq<char>| #[trigger] seen@.contains(text) implies
+                entries.contains(text) by {
+                if text == name@ {
+                    assert(selected@[index as int]@ == text);
+                    assert(exists|i: int| 0 <= i < selected@.len() && selected@[i]@ == text);
+                } else {
+                    assert(previous.contains(text));
+                    let i = choose|i: int| 0 <= i < prefix.len() && prefix[i]@ == text;
+                    assert(selected@[i]@ == text);
+                }
+            }
+            assert forall|text: Seq<char>| #[trigger] entries.contains(text) implies
+                seen@.contains(text) by {
+                let i = choose|i: int| 0 <= i < selected@.len() && selected@[i]@ == text;
+                if i < index {
+                    assert(prefix[i]@ == text);
+                    assert(previous.contains(text));
+                } else {
+                    assert(text == name@);
+                }
+            }
+            assert(seen@ =~= entries);
+            assert(operation_prefix(values@.take(index + 1),selected@,seen@));
+        }
+        index += 1;
+    }
+    assert(values@.take(index as int) =~= values@);
+    assert(operation_prefix(values@,selected@,seen@));
+    Ok(selected)
+}
+
+pub enum OperationValues<'a, T> {
+    Scalar(&'a T),
+    Array(&'a [T]),
+}
+
+pub fn includes_producer(selected: bool, registered: bool) -> (admit: bool)
+    ensures admit == (!selected || registered),
+{
+    !selected || registered
+}
+
+pub fn unique_known_input(registered: bool, first: bool) -> (admit: bool)
+    ensures admit == (registered && first),
+{
+    registered && first
+}
+
+pub fn admit_artifact_binding(row: Option<(bool, bool, bool)>) -> (admit: bool)
+    ensures admit == match row {
+        Some((owner, untracked, execution_evidence)) => owner && untracked && !execution_evidence,
+        None => false,
+    },
+{
+    match row {
+        Some((owner, untracked, execution_evidence)) => owner && untracked && !execution_evidence,
+        None => false,
+    }
+}
+
+pub fn conflicting_paths(first_inside_second: bool, second_inside_first: bool) -> (overlap: bool)
+    ensures overlap == (first_inside_second || second_inside_first),
+{
+    first_inside_second || second_inside_first
+}
+
+pub fn use_primary_checkout(physical_git: bool, shared: bool) -> (primary: bool)
+    ensures primary == (physical_git && !shared),
+{
+    physical_git && !shared
+}
+
 /// Only an existing name permits a readback. A failed write or read keeps its original error.
 pub fn retain_original_bytes<F, E, W, R, T>(
     opened: Result<F, (u32, E)>, already_exists: u32, write: W, identical: R, render: T,
@@ -267,12 +572,7 @@ pub enum Restore {
 
 #[cfg(not(verus_keep_ghost))]
 fn name(value: &str) -> Result<(), String> {
-    if value.is_empty()
-        || value.len() > 128
-        || !value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c))
-    {
+    if !registered_name(value.as_bytes()) {
         return Err(format!("E_CACHE_CONFIG: invalid registered name {value:?}"));
     }
     Ok(())
@@ -318,23 +618,20 @@ fn path(root: &Path, value: &str) -> Result<PathBuf, String> {
 
 #[cfg(not(verus_keep_ghost))]
 pub fn validate(c: &Config) -> Result<(), String> {
-    if !verified_planner::current_registration(&c.schema) || c.caches.is_empty() {
-        return Err("E_CACHE_CONFIG: expected nonempty chrono-cache/v2 registration".into());
-    }
-    if c.recover_failed_restores && !c.require_primary_checkout {
-        return Err(
-            "E_CACHE_RECOVERY: failed-restore recovery requires primary-checkout protection".into(),
-        );
-    }
-    if c.recover_unconfirmed_restores && !c.recover_failed_restores {
-        return Err(
-            "E_CACHE_RECOVERY: unconfirmed-restore recovery requires adopted failed-restore recovery"
-                .into(),
-        );
+    if let Some(error) = check_registration(
+        verified_planner::current_registration(&c.schema),
+        !c.caches.is_empty(),
+        c.require_primary_checkout,
+        c.recover_failed_restores,
+        c.recover_unconfirmed_restores,
+    ) {
+        return Err(registration_diagnostic(error, ""));
     }
     let consumers: BTreeSet<_> = c.caches.values().flat_map(|c| &c.consumers).collect();
     for consumer in &consumers {
-        if !c.consumer_operations.contains_key(*consumer) {
+        if let Some(ConsumerContractError::Missing) =
+            check_consumer_contract(true, c.consumer_operations.get(*consumer).map(Vec::len))
+        {
             return Err(format!(
                 "E_CACHE_CONSUMER: missing operation contract for {consumer}"
             ));
@@ -342,7 +639,9 @@ pub fn validate(c: &Config) -> Result<(), String> {
     }
     for (consumer, sources) in &c.consumer_operations {
         name(consumer)?;
-        if !consumers.contains(consumer) || sources.is_empty() {
+        if let Some(ConsumerContractError::UnusedOrEmpty) =
+            check_consumer_contract(consumers.contains(consumer), Some(sources.len()))
+        {
             return Err(format!(
                 "E_CACHE_CONSUMER: unused or empty operation contract for {consumer}"
             ));
@@ -350,10 +649,11 @@ pub fn validate(c: &Config) -> Result<(), String> {
         let mut seen = BTreeSet::new();
         for source in sources {
             files::relative_path(&source.registry)?;
-            if !source.registry.starts_with(".chrono-harness/")
-                || !source.pointer.starts_with('/')
-                || !seen.insert((&source.registry, &source.pointer))
-            {
+            if !valid_operation_source(
+                source.registry.starts_with(".chrono-harness/"),
+                source.pointer.starts_with('/'),
+                seen.insert((&source.registry, &source.pointer)),
+            ) {
                 return Err(format!(
                     "E_CACHE_CONSUMER: invalid operation source for {consumer}"
                 ));
@@ -414,32 +714,25 @@ pub fn validate(c: &Config) -> Result<(), String> {
         })?;
     }
     for (id, cache) in &c.caches {
-        if cache.save_on_failure && !cache.verify_contents {
-            return Err("E_CACHE_CONTENT: save_on_failure requires content verification".into());
-        }
-        if cache.refresh_sources && !c.recover_failed_restores {
-            return Err(
-                "E_CACHE_FRESHNESS: source refresh requires primary-checkout restore recovery"
-                    .into(),
-            );
-        }
-        if cache.verify_contents && !c.recover_unconfirmed_restores {
-            return Err(
-                "E_CACHE_CONTENT: content verification requires primary-checkout restore recovery"
-                    .into(),
-            );
+        if let Some(error) = check_cache_recovery(
+            cache.save_on_failure,
+            cache.verify_contents,
+            cache.refresh_sources,
+            c.recover_failed_restores,
+            c.recover_unconfirmed_restores,
+        ) {
+            return Err(registration_diagnostic(error, id));
         }
         name(id)?;
         name(&cache.owner)?;
         name(&cache.producer)?;
-        if cache.consumers.is_empty()
-            || cache.artifacts.is_empty()
-            || cache.compatibility_inputs.is_empty()
-            || cache.source_inputs.is_empty()
-        {
-            return Err(format!(
-                "E_CACHE_CONFIG: cache {id} requires consumers, artifacts and both input classes"
-            ));
+        if let Some(error) = check_cache_inputs(
+            !cache.consumers.is_empty(),
+            !cache.artifacts.is_empty(),
+            !cache.compatibility_inputs.is_empty(),
+            !cache.source_inputs.is_empty(),
+        ) {
+            return Err(registration_diagnostic(error, id));
         }
         unique(&cache.consumers)?;
         unique(&cache.artifacts)?;
@@ -451,7 +744,7 @@ pub fn validate(c: &Config) -> Result<(), String> {
             .iter()
             .chain(&cache.source_inputs)
         {
-            if !c.inputs.contains_key(input) || !inputs.insert(input) {
+            if !unique_known_input(c.inputs.contains_key(input), inputs.insert(input)) {
                 return Err(format!(
                     "E_CACHE_CONFIG: missing or repeated input {input} in {id}"
                 ));
@@ -473,6 +766,41 @@ pub fn validate(c: &Config) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn registration_diagnostic(error: RegistrationError, id: &str) -> String {
+    match error {
+        RegistrationError::Empty =>
+            "E_CACHE_CONFIG: expected nonempty chrono-cache/v2 registration",
+        RegistrationError::FailedRestore =>
+            "E_CACHE_RECOVERY: failed-restore recovery requires primary-checkout protection",
+        RegistrationError::UnconfirmedRestore =>
+            "E_CACHE_RECOVERY: unconfirmed-restore recovery requires adopted failed-restore recovery",
+        RegistrationError::SaveOnFailure =>
+            "E_CACHE_CONTENT: save_on_failure requires content verification",
+        RegistrationError::RefreshSources =>
+            "E_CACHE_FRESHNESS: source refresh requires primary-checkout restore recovery",
+        RegistrationError::VerifyContents =>
+            "E_CACHE_CONTENT: content verification requires primary-checkout restore recovery",
+        RegistrationError::MissingCacheInputs => return format!(
+            "E_CACHE_CONFIG: cache {id} requires consumers, artifacts and both input classes"
+        ),
+    }.into()
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn operation_diagnostic(error: OperationError<'_>) -> String {
+    match error {
+        OperationError::NotText => "E_CACHE_CONSUMER: operation ID must be a string".into(),
+        OperationError::Empty => "E_CACHE_CONSUMER: operation source is empty".into(),
+        OperationError::InvalidName(name) => {
+            format!("E_CACHE_CONSUMER: E_CACHE_CONFIG: invalid registered name {name:?}")
+        }
+        OperationError::Duplicate(operation) => {
+            format!("E_CACHE_CONSUMER: duplicate operation {operation}")
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value, String> {
     let mut operations = BTreeSet::new();
     let mut sources = Vec::new();
@@ -491,39 +819,34 @@ fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value,
                 source.registry, source.pointer
             )
         })?;
-        let values = if value.is_string() {
-            vec![value]
-        } else {
-            value
-                .as_array()
-                .ok_or_else(|| {
-                    format!(
-                        "E_CACHE_CONSUMER: expected operation IDs at {}#{}",
-                        source.registry, source.pointer
-                    )
-                })?
-                .iter()
-                .collect()
-        };
-        let mut selected = BTreeSet::new();
-        for value in values {
-            let operation = value
-                .as_str()
-                .ok_or("E_CACHE_CONSUMER: operation ID must be a string")?;
-            name(operation).map_err(|e| format!("E_CACHE_CONSUMER: {e}"))?;
-            if !selected.insert(operation.to_owned()) {
-                return Err(format!("E_CACHE_CONSUMER: duplicate operation {operation}"));
+        let values = match operation_values(
+            value.is_string().then_some(value),
+            value.as_array().map(Vec::as_slice),
+        ) {
+            Some(OperationValues::Scalar(operation)) => std::slice::from_ref(operation),
+            Some(OperationValues::Array(operations)) => operations,
+            None => {
+                return Err(format!(
+                    "E_CACHE_CONSUMER: expected operation IDs at {}#{}",
+                    source.registry, source.pointer
+                ));
             }
-        }
-        if selected.is_empty() {
-            return Err("E_CACHE_CONSUMER: operation source is empty".into());
-        }
+        };
+        let observed: Vec<_> = values.iter().map(Value::as_str).collect();
+        let selected: BTreeSet<_> = admit_operation_ids(&observed)
+            .map_err(operation_diagnostic)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         operations.extend(selected.iter().cloned());
         sources.push(json!({"registry":source.registry,"pointer":source.pointer,
             "sha256":digest,"operations":selected}));
     }
     for (id, cache) in &c.caches {
-        if cache.consumers.iter().any(|v| v == consumer) && !operations.contains(&cache.producer) {
+        if !includes_producer(
+            cache.consumers.iter().any(|v| v == consumer),
+            operations.contains(&cache.producer),
+        ) {
             return Err(format!(
                 "E_CACHE_CONSUMER: {consumer} does not register producer {} for cache {id}",
                 cache.producer
@@ -738,7 +1061,7 @@ fn prepare_inputs(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(format!("E_CACHE_OWNERSHIP: {error}")),
         };
-        if !metadata.is_dir() || shared {
+        if !use_primary_checkout(metadata.is_dir(), shared) {
             return Err(
                 "E_CACHE_OWNERSHIP: this cache transport requires a primary Git checkout".into(),
             );
@@ -771,11 +1094,15 @@ fn prepare_inputs(
                 .iter()
                 .filter(|row| row["path"] == artifact.path)
                 .collect();
-            if found.len() != 1
-                || found[0]["owner"] != artifact.owner
-                || found[0]["tracked"] != false
-                || found[0]["kind"] == "execution-evidence"
-            {
+            let binding = match found.as_slice() {
+                [row] => Some((
+                    row["owner"] == artifact.owner,
+                    row["tracked"] == false,
+                    row["kind"] == "execution-evidence",
+                )),
+                _ => None,
+            };
+            if !admit_artifact_binding(binding) {
                 return Err(format!(
                     "E_CACHE_ARTIFACT: {artifact_id} requires one matching untracked, nonevidence artifact registration"
                 ));
@@ -786,16 +1113,18 @@ fn prepare_inputs(
                 return Err("E_CACHE_PATH: host artifact escaped its root".into());
             }
             for protected in [root.join(".git"), root.join(".chrono-harness/state")] {
-                if absolute.starts_with(&protected) || protected.starts_with(&absolute) {
+                if conflicting_paths(
+                    absolute.starts_with(&protected),
+                    protected.starts_with(&absolute),
+                ) {
                     return Err(
                         "E_CACHE_PATH: Git metadata and execution state cannot be cached".into(),
                     );
                 }
             }
-            if paths
-                .iter()
-                .any(|p: &PathBuf| p.starts_with(&absolute) || absolute.starts_with(p))
-            {
+            if paths.iter().any(|p: &PathBuf| {
+                conflicting_paths(p.starts_with(&absolute), absolute.starts_with(p))
+            }) {
                 return Err("E_CACHE_PATH: selected cache artifacts overlap".into());
             }
             paths.insert(absolute);
