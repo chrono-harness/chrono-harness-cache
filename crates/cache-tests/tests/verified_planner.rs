@@ -32,6 +32,10 @@ mod probe;
 mod recovery_boundaries;
 
 #[cfg(verus_keep_ghost)]
+#[path = "custody.rs"]
+mod custody;
+
+#[cfg(verus_keep_ghost)]
 #[path = "support/cache_host.rs"]
 mod cache_host;
 

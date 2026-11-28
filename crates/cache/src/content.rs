@@ -49,6 +49,47 @@ pub fn compare_rebuilt_plan<T, P, E, B, C>(
         }
     }
 }
+
+pub open spec fn seal_output_result<S, W, E, H, P>(
+    initial: S, opened: Result<W, E>, complete: bool, handoff: H, publish: P,
+    out: (S, Result<(), E>),
+) -> bool
+    where H: FnOnce(S) -> (S, Result<(), E>), P: FnOnce(S, W) -> (S, Result<(), E>),
+{
+    match opened {
+        Err(error) => out == (initial, Err::<(), E>(error)),
+        Ok(writer) if !complete => publish.ensures((initial, writer), out),
+        Ok(writer) => exists|state: S, result: Result<(), E>|
+            #[trigger] handoff.ensures((initial,), (state, result))
+            && match result {
+                Err(error) => out == (state, Err::<(), E>(error)),
+                Ok(()) => publish.ensures((state, writer), out),
+            },
+    }
+}
+
+/// An open error still precedes custody, and no save flags precede custody.
+pub fn publish_seal_outputs<S, W, E, H, P>(
+    state: S, opened: Result<W, E>, complete: bool, handoff: H, publish: P,
+) -> (out: (S, Result<(), E>))
+    where H: FnOnce(S) -> (S, Result<(), E>), P: FnOnce(S, W) -> (S, Result<(), E>),
+    requires opened.is_ok() && complete ==> handoff.requires((state,)),
+        forall|s: S, w: W| publish.requires((s, w)),
+    ensures seal_output_result(state, opened, complete, handoff, publish, out),
+{
+    let writer = match opened {
+        Err(error) => return (state, Err(error)),
+        Ok(writer) => writer,
+    };
+    if !complete { return publish(state, writer); }
+    let ghost initial = state;
+    let (state, result) = handoff(state);
+    assert(handoff.ensures((initial,), (state, result)));
+    match result {
+        Err(error) => (state, Err(error)),
+        Ok(()) => publish(state, writer),
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -56,7 +97,7 @@ use crate::{decode, file_identity, no_symlink_parents};
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
-use std::{collections::BTreeMap, fs, path::Path, time::Instant};
+use std::{collections::BTreeMap, fs, io::Write, path::Path, time::Instant};
 
 #[cfg(not(verus_keep_ghost))]
 pub(crate) const MARKER: &str = ".chrono-cache-content-v1.json";
@@ -455,22 +496,37 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         serde_json::to_vec(&original).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    if let Some(output) = options.get("--github-output") {
-        use std::io::Write;
-        fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(output)
-            .and_then(|mut f| f.write_all(outputs.as_bytes()))
-            .map_err(|e| e.to_string())?;
-    }
-    if !options.contains_key("--cache") {
-        // Qualify and release the enrolled plan first. A caller's unregistered
-        // handoff must fail while its attempt recovery root still protects it.
-        // The enclosing read scope keeps both actual inputs live throughout.
-        super::attempt::release_plan(&root, plan_path, &plan_raw)?;
-        super::attempt::validate(&root, &plan, true)?;
-    }
+    let opened = options
+        .get("--github-output")
+        .map(|output| {
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(output)
+        })
+        .transpose()
+        .map_err(|e| e.to_string());
+    publish_seal_outputs(
+        (),
+        opened,
+        !options.contains_key("--cache"),
+        |()| {
+            // Validate the enrolled plan before releasing its attempt reference.
+            // The enclosing read scope keeps both originals live throughout.
+            let result = super::attempt::release_plan(&root, plan_path, &plan_raw)
+                .and_then(|()| super::attempt::validate(&root, &plan, true));
+            ((), result)
+        },
+        |(), writer| {
+            let result = writer
+                .map(|mut file| file.write_all(outputs.as_bytes()))
+                .transpose()
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            ((), result)
+        },
+    )
+    .1?;
     Ok(
         serde_json::to_string(&json!({"report":original,"observation":report}))
             .map_err(|e| e.to_string())?

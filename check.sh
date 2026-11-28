@@ -89,4 +89,4 @@ admit_proof verify.cache-planner "$src/verified_planner.rs" "$src/files.rs" "$sr
 admit_proof verify.cache-planner-tests "$tests/verified_planner.rs" "$included/verified_planner.rs" \
   "$included/files.rs" "$included/cli.rs" "$included/retention.rs" "$included/verified_cli.rs" "$included/verified_content.rs" "$included/attempt.rs" \
   "$included/recovery.rs" "$included/probe.rs" "$included/verified_text.rs" "$included/document.rs" "$included/content.rs" "$included/lib.rs" "$tests/continuity.rs" \
-  "$tests/keys.rs" "$tests/support/probe.rs" "$tests/recovery.rs" "$tests/support/cache_host.rs" "$tests/support/mock_inventory.rs"
+  "$tests/keys.rs" "$tests/support/probe.rs" "$tests/recovery.rs" "$tests/custody.rs" "$tests/support/cache_host.rs" "$tests/support/mock_inventory.rs"
