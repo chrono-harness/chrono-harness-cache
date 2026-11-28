@@ -767,6 +767,84 @@ fn producer_seal_refuses_present_invalid_artifact_roots() {
 }
 
 #[test]
+#[cfg(all(unix, not(verus_keep_ghost)))]
+fn seal_and_recover_share_the_nested_inventory_and_reject_a_socket() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (root, _, prepared) = verified_host();
+    let artifact = root.path().join("out/project");
+    let nested = artifact.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let marker_name = ".chrono-cache-content-v1.json";
+    fs::write(artifact.join(marker_name), b"old root manifest").unwrap();
+    let nested_marker = nested.join(marker_name);
+    fs::write(&nested_marker, b"nested marker").unwrap();
+    fs::set_permissions(&nested_marker, fs::Permissions::from_mode(0o754)).unwrap();
+    symlink("../absent", nested.join("link")).unwrap();
+    let steps = json!({"work":{"outcome":"success"}});
+    let create_socket = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-probe"))
+            .current_dir(&artifact)
+            .args(["socket", "socket"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    create_socket();
+    let refused = seal(root.path(), &steps);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("unsupported cache content type"));
+    assert_eq!(
+        fs::read(artifact.join(marker_name)).unwrap(),
+        b"old root manifest"
+    );
+    fs::remove_file(artifact.join("socket")).unwrap();
+
+    let sealed = seal(root.path(), &steps);
+    assert!(
+        sealed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sealed.stderr)
+    );
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(artifact.join(marker_name)).unwrap()).unwrap();
+    let files = manifest["files"].as_object().unwrap();
+    assert!(!files.contains_key(marker_name));
+    assert_eq!(files[""], json!({"kind":"directory"}));
+    assert_eq!(files["nested"], json!({"kind":"directory"}));
+    assert_eq!(
+        files["nested/link"],
+        json!({"kind":"symlink","target":"../absent"})
+    );
+    assert_eq!(
+        files[&format!("nested/{marker_name}")],
+        json!({
+            "kind":"file","bytes":13,"executable":0o110,
+            "sha256":hex::encode(Sha256::digest(b"nested marker"))
+        })
+    );
+
+    create_socket();
+    let restore = json!({"cache_0_restore":{"outcome":"success","outputs":{
+        "cache-matched-key":prepared["caches"]["project"]["key"]
+    }}});
+    let recovered = recover(root.path(), &restore);
+    assert!(
+        recovered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+    assert_eq!(
+        result(root.path())["caches"]["project"]["verification"]["status"],
+        "unusable"
+    );
+    assert!(!artifact.exists());
+}
+
+#[test]
 #[cfg(not(verus_keep_ghost))]
 fn verified_hit_requires_producer_seal_and_retains_mismatched_content_before_recovery() {
     for mutation in [
