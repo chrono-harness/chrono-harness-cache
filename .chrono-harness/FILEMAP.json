@@ -4,6 +4,17 @@
   "status": "proposed",
   "files": [
     {
+      "path": "spec/catalog.json",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".chrono-harness/.gitignore",
       "owner": "host",
       "surface": "product",
