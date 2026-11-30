@@ -27,7 +27,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 tracing-tunnel = { version = "=0.1.0", default-features = false, features = ["sender"] }
 serde_yaml_ng = "=0.10.0"
-litrs = "=1.0.1"
+litrs = "=1.1.0"
 
 [profile.dev]
 opt-level = 1
