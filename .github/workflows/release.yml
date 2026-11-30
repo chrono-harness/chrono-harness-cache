@@ -2,6 +2,9 @@ name: Release chrono-cache
 on:
   push:
     tags: ['v*']
+  pull_request:
+    branches: [dev]
+    paths: ['.github/workflows/release.yml']
 permissions:
   contents: read
 jobs:
@@ -15,6 +18,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Verify release branch
+        if: github.event_name == 'push'
         id: tag
         shell: bash
         run: |
@@ -37,16 +41,30 @@ jobs:
             platform: macos-aarch64
           - runner: ubuntu-24.04
             platform: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux-aarch64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+        if: matrix.platform != 'linux-aarch64'
         with:
           version: 2026.11.12
           cache: false
           install_args: http:chrono-harness http:chrono-diagnostics
+      - name: Build the pinned probe and diagnostics commands on Linux ARM64
+        if: matrix.platform == 'linux-aarch64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/release-tools"
+          cargo install --locked --root "$prefix" --git https://github.com/chrono-harness/chrono-harness-runner.git \
+            --rev 31f6a9be35890a78de01c5a30385049689317226 chrono-harness
+          cargo install --locked --root "$prefix" --git https://github.com/chrono-harness/chrono-harness-diagnostics.git \
+            --rev 21998fec4feac3ea7dee07a16d3dd9365043c46e chrono-diagnostics
+          echo "$prefix/bin" >> "$GITHUB_PATH"
       - name: Build and exercise the release binary
         shell: bash
         env:
@@ -61,7 +79,11 @@ jobs:
           cp .github/fixtures/cache-plan/*.json "$host/.chrono-harness/"
           cp crates/cache/Cargo.lock crates/cache/Cargo.toml "$host/"
           "$binary" plan --host-root "$host" --config .chrono-harness/cache.json --consumer build > "$host/plan.json"
-          product_version=${GITHUB_REF_NAME#v}
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            product_version=${GITHUB_REF_NAME#v}
+          else
+            product_version=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path crates/cache/Cargo.toml | jq -er '.packages[] | select(.name == "chrono-cache") | .version')
+          fi
           code=0
           "$binary" plan --host-root "$host" --config .chrono-harness/cache.json --consumer unknown 2>"$host/error" || code=$?
           cp crates/cache-tests/tests/fixtures/retention.json "$host/.chrono-harness/retention.json"
@@ -86,6 +108,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   publish:
+    if: github.event_name == 'push'
     needs: [source, build]
     runs-on: ubuntu-24.04
     permissions:
@@ -103,7 +126,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sha256sum chrono-cache-macos-aarch64 chrono-cache-linux-x86_64 > SHA256SUMS
+          sha256sum chrono-cache-macos-aarch64 chrono-cache-linux-x86_64 chrono-cache-linux-aarch64 > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "$GITHUB_REF_NAME" --generate-notes --prerelease="$PRERELEASE" \
-            chrono-cache-macos-aarch64 chrono-cache-linux-x86_64 SHA256SUMS
+            chrono-cache-macos-aarch64 chrono-cache-linux-x86_64 chrono-cache-linux-aarch64 SHA256SUMS
