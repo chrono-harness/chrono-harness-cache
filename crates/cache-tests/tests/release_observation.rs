@@ -328,7 +328,9 @@ mod native {
                 "jdx/mise-action"
             ]
         ));
-        assert!(commands[3].contains(".chrono-harness/ci/prepare-cargo \"$CHRONO_CACHE_EXECUTABLE\""));
+        assert!(
+            commands[3].contains(".chrono-harness/ci/prepare-cargo \"$CHRONO_CACHE_EXECUTABLE\"")
+        );
         assert!(native_cargo_setup().contains(r#"ln -s "$1" .chrono-harness/bin/chrono-cache"#));
         assert_eq!(build, 4);
         assert_eq!(commands.get(build + 1), Some(&"./check.sh verify"));
