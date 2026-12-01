@@ -61,6 +61,10 @@ pub fn deployed_tool_installer() -> (source: &'static str) {
     include_str!("../install-tools.sh")
 }
 
+pub fn deployed_ci_installer() -> (source: &'static str) {
+    include_str!("install.sh")
+}
+
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
     ensures accepted == (digest@ == "0a79a172801d92e96212034f0accaf3b4af3e4ec0f056cb3250e267bd64ecc5e"@),
 {
@@ -84,6 +88,22 @@ mod native {
             installer_digest_matches(&digest),
             "install-tools.sh differs from the selected template"
         );
+    }
+
+    #[test]
+    fn hosted_scoped_installer_uses_action_outputs_and_a_fresh_mise_recipe() {
+        let source = deployed_ci_installer();
+        for binding in [
+            "1:chrono-ci) executable=$CHRONO_CI_EXECUTABLE",
+            "1:chrono-host-bootstrap) executable=$CHRONO_HOST_BOOTSTRAP_EXECUTABLE",
+            "1:chrono-harness) executable=$CHRONO_RUNNER_EXECUTABLE",
+        ] {
+            assert!(source.contains(binding));
+        }
+        assert!(
+            source.contains(r#".config/mise/conf.d/chrono-harness.toml > "$mise_dir/mise.toml""#)
+        );
+        assert!(source.contains("?request=$request"));
     }
 
     fn when_selected(condition: &str, installed: &str, pinned: &str) -> String {

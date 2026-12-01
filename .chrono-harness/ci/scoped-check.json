@@ -23,6 +23,7 @@
       ".chrono-harness/config.json",
       ".config/mise/conf.d/chrono-harness.toml",
       ".chrono-harness/ci/install.sh",
+      ".chrono-harness/ci/fixed-components/action.yml",
       ".github/workflows/scoped.yml",
       ".github/workflows/actions.lock"
     ],

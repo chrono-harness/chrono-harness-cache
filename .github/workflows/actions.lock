@@ -6,6 +6,9 @@ workflows:
     '.github/workflows/scoped.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
+        - 'chrono-harness/chrono-harness-ci@0a739c4b74da1980a0ca202d5671a13e35ecac2e'
+        - 'chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2'
+        - 'chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
@@ -17,3 +20,18 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
+    'chrono-harness/chrono-harness-ci@0a739c4b74da1980a0ca202d5671a13e35ecac2e':
+        ref: 'component-actions/stable'
+        commit: 'sha1-0a739c4b74da1980a0ca202d5671a13e35ecac2e'
+        owner_id: 359866493
+        repo_id: 1467653019
+    'chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2':
+        ref: 'component-actions/stable'
+        commit: 'sha1-e9b3c998553a2095503a1a9d560fc40eeba578f2'
+        owner_id: 359866493
+        repo_id: 1467654234
+    'chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c':
+        ref: 'component-actions/stable'
+        commit: 'sha1-ca94246e719366e904547b6938dbf4e7ba0c569c'
+        owner_id: 359866493
+        repo_id: 1467619463

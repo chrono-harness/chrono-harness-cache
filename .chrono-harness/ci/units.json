@@ -58,6 +58,11 @@
   },
   "job_gating": {
     "schema": "chrono-job-gating/v1",
+    "component_actions": {
+      "detect": "$/.chrono-harness/ci/fixed-components",
+      "unit_cache": "$/.chrono-harness/ci/fixed-components",
+      "aggregate": "$/.chrono-harness/ci/fixed-components"
+    },
     "detector": {
       "runs_on": "macos-15",
       "timeout_minutes": 45,
