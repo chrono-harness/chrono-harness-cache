@@ -5,10 +5,17 @@ on:
   pull_request:
     branches: [dev]
     paths: ['.github/workflows/release.yml']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing public stable tag
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
   source:
+    if: github.event_name != 'workflow_dispatch'
     outputs:
       prerelease: ${{ steps.tag.outputs.prerelease }}
     runs-on: ubuntu-24.04
@@ -130,3 +137,15 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "$GITHUB_REF_NAME" --generate-notes --prerelease="$PRERELEASE" \
             chrono-cache-macos-aarch64 chrono-cache-linux-x86_64 chrono-cache-linux-aarch64 SHA256SUMS
+  publish-install-action:
+    needs: [source, publish]
+    if: >-
+      always() && ((github.event_name == 'push' && needs.publish.result == 'success' &&
+      needs.source.outputs.prerelease == 'false') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'))
+    permissions:
+      contents: write
+    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@764cab3cf82ddf010119792beaf3797573236ca2
+    with:
+      binary: chrono-cache
+      tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
