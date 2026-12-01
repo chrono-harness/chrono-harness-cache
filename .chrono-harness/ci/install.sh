@@ -17,6 +17,23 @@ ci_install_choice() {
 if command -v mise >/dev/null 2>&1; then manager_available=1; else manager_available=0; fi
 if [ "${GITHUB_ACTIONS:-}" = true ]; then hosted=1; else hosted=0; fi
 ci_install_choice "manager-$manager_available$hosted"
+mise_dir=$PWD
+if [ "$hosted" = 1 ]; then
+    stage=$(mktemp -d "$RUNNER_TEMP/cache-mise.XXXXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    mise_dir=$stage
+    # Keep the pinned asset and checksum, but request a fresh release redirect.
+    request=${stage##*/}
+    awk '
+        /^\[tools\."http:verus"\]$/ { selected = 1 }
+        selected && /^\[/ && !/^\[tools\."http:verus"(\]|\.)/ { exit }
+        selected { print }
+    ' .config/mise/conf.d/chrono-harness.toml |
+        sed "s|url = \"\(https://github\.com/[^\"?#]*\)\"|url = \"\1?request=$request\"|" \
+        > "$stage/mise.toml"
+    export MISE_TRUSTED_CONFIG_PATHS="$mise_dir"
+fi
+
 case $choice in
 existing)
     manager=mise
@@ -25,8 +42,6 @@ platform)
     ci_install_choice "platform-$(uname -s)/$(uname -m)"
     case $choice in unsupported) echo 'Unsupported runner platform' >&2; exit 1;; esac
     asset=$choice
-    stage=$(mktemp -d "$RUNNER_TEMP/cache-mise.XXXXXXXX")
-    trap 'rm -rf -- "$stage"' EXIT
     manager=$stage/mise
     curl --fail --silent --show-error --location "https://github.com/jdx/mise/releases/download/v2026.11.12/mise-v2026.11.12-$asset?request=${stage##*/}" --output "$manager"
     (cd "$stage" && echo "$digest  mise" | shasum -a 256 -c -)
@@ -38,44 +53,32 @@ unavailable)
     ;;
 esac
 
-mise_dir=$PWD
-if [ "$hosted" = 1 ]; then
-    : "${CHRONO_CI_EXECUTABLE:?missing fixed chrono-ci from the installation Action}"
-    : "${CHRONO_HOST_BOOTSTRAP_EXECUTABLE:?missing fixed chrono-host-bootstrap from the installation Action}"
-    : "${CHRONO_RUNNER_EXECUTABLE:?missing fixed chrono-harness from the installation Action}"
-    if [ -z "${stage:-}" ]; then
-        stage=$(mktemp -d "$RUNNER_TEMP/cache-mise.XXXXXXXX")
-        trap 'rm -rf -- "$stage"' EXIT
-    fi
-    mise_dir=$stage
-    # Request fresh GitHub asset redirects while verifying the tracked checksums.
-    request=${stage##*/}
-    sed "s|url = \"\(https://github\.com/chrono-harness/[^\"]*/releases/download/[^?\"#]*\)\(\?[^\"]*\)\{0,1\}\"|url = \"\1?request=$request\"|" \
-        .config/mise/conf.d/chrono-harness.toml > "$mise_dir/mise.toml"
-    export MISE_TRUSTED_CONFIG_PATHS="$PWD:$mise_dir"
-fi
-
-mise_tools() {
-    (cd "$mise_dir" && "$manager" "$@")
-}
-
 set -- chrono-harness chrono-worktree chrono-diagnostics chrono-ci chrono-judge-ci chrono-judge-routes chrono-judge-registration chrono-judge-projects chrono-judge-filemap chrono-host-bootstrap verus
 mkdir -p .chrono-harness/bin
 for tool do
-    case "$hosted:$tool" in
-        1:chrono-ci) executable=$CHRONO_CI_EXECUTABLE ;;
-        1:chrono-host-bootstrap) executable=$CHRONO_HOST_BOOTSTRAP_EXECUTABLE ;;
-        1:chrono-harness) executable=$CHRONO_RUNNER_EXECUTABLE ;;
-        *)
-            if ! executable=$(mise_tools which "$tool" 2>/dev/null); then
-                mise_tools install "http:$tool"
-                executable=$(mise_tools which "$tool")
-            fi
-            ;;
-    esac
-    if [ ! -x "$executable" ]; then
-        printf 'Executable for %s is not available at %s\n' "$tool" "$executable" >&2
-        exit 1
+    executable=
+    if [ "$hosted" = 1 ]; then
+        case $tool in
+            chrono-harness) executable=${CHRONO_CI_HARNESS_EXECUTABLE:?missing fixed chrono-harness from the installation Action} ;;
+            chrono-worktree) executable=${CHRONO_CI_WORKTREE_EXECUTABLE:?missing fixed chrono-worktree from the installation Action} ;;
+            chrono-diagnostics) executable=${CHRONO_CI_DIAGNOSTICS_EXECUTABLE:?missing fixed chrono-diagnostics from the installation Action} ;;
+            chrono-judge-ci) executable=${CHRONO_CI_JUDGE_CI_EXECUTABLE:?missing fixed chrono-judge-ci from the installation Action} ;;
+            chrono-judge-routes) executable=${CHRONO_CI_JUDGE_ROUTES_EXECUTABLE:?missing fixed chrono-judge-routes from the installation Action} ;;
+            chrono-judge-registration) executable=${CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE:?missing fixed chrono-judge-registration from the installation Action} ;;
+            chrono-judge-projects) executable=${CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE:?missing fixed chrono-judge-projects from the installation Action} ;;
+            chrono-judge-filemap) executable=${CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE:?missing fixed chrono-judge-filemap from the installation Action} ;;
+            chrono-ci) executable=${CHRONO_CI_EXECUTABLE:?missing fixed chrono-ci from the installation Action} ;;
+            chrono-host-bootstrap) executable=${CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?missing fixed chrono-host-bootstrap from the installation Action} ;;
+        esac
+    fi
+    if [ -n "$executable" ]; then
+        case $executable in
+            "$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable" ;;
+            *) echo "Invalid verified executable path for $tool" >&2; exit 1 ;;
+        esac
+    elif ! executable=$("$manager" -C "$mise_dir" which "$tool" 2>/dev/null); then
+        "$manager" -C "$mise_dir" install "http:$tool"
+        executable=$("$manager" -C "$mise_dir" which "$tool")
     fi
     ln -sfn "$executable" ".chrono-harness/bin/$tool"
     if [ -n "${GITHUB_PATH:-}" ]; then
