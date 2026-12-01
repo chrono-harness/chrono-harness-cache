@@ -10,6 +10,13 @@ pub fn complete_member(expected: u64, unread: u64, final_size: u64, same_file: b
     unread == 0 && expected == final_size && same_file
 }
 
+/// Count a group as restorable only when each observed existing file matches.
+pub fn group_compatible(compatible: bool, missing: bool, matches: bool) -> (ok: bool)
+    ensures ok == (compatible && (missing || matches)),
+{
+    compatible && (missing || matches)
+}
+
 /// Only the designated regular manifest may open a staged archive.
 pub fn accepts_manifest(named: bool, regular: bool, bytes: u64, limit: u64) -> (ok: bool)
     ensures ok == (named && regular && 0 < bytes <= limit),
@@ -36,7 +43,7 @@ pub fn publish_archive<A, V, E, P: FnOnce(A) -> Result<V, E>>(
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use super::{accepts_manifest, complete_member, publish_archive};
+    use super::{accepts_manifest, complete_member, group_compatible, publish_archive};
     use crate::files::{file_identity, relative_path};
     use flate2::{Compression, GzBuilder};
     use rustix::fs::{Mode, OFlags, open, openat};
@@ -322,6 +329,238 @@ mod native {
         })
     }
 
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct InstallRequest {
+        groups: Vec<Group>,
+    }
+
+    fn directory_flags() -> OFlags {
+        OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW
+    }
+
+    struct Created {
+        path: String,
+        device: u64,
+        inode: u64,
+        directory: bool,
+    }
+
+    fn rollback(target: &File, created: &[Created]) -> Result<()> {
+        use rustix::fs::{AtFlags, statat, unlinkat};
+        for entry in created.iter().rev() {
+            let (parent, name) = split_name(&entry.path);
+            let Some(dir) = open_parents(target, parent, None)? else {
+                continue;
+            };
+            let live = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(live) => live,
+                Err(rustix::io::Errno::NOENT) => continue,
+                Err(err) => return Err(err.into()),
+            };
+            if live.st_dev as u64 != entry.device || live.st_ino as u64 != entry.inode {
+                continue;
+            }
+            let flag = if entry.directory {
+                AtFlags::REMOVEDIR
+            } else {
+                AtFlags::empty()
+            };
+            match unlinkat(&dir, name, flag) {
+                Ok(()) => (),
+                Err(err)
+                    if err == rustix::io::Errno::NOENT
+                        || (entry.directory && err == rustix::io::Errno::NOTEMPTY) =>
+                {
+                    ()
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn open_parents(
+        root: &File,
+        parent: &str,
+        mut create: Option<&mut Vec<Created>>,
+    ) -> Result<Option<File>> {
+        let mut dir = root.try_clone()?;
+        let mut prefix = String::new();
+        for name in parent.split('/').filter(|name| !name.is_empty()) {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(name);
+            let next = match openat(&dir, name, directory_flags(), Mode::empty()) {
+                Ok(fd) => File::from(fd),
+                Err(rustix::io::Errno::NOENT) => {
+                    let Some(entries) = create.as_deref_mut() else {
+                        return Ok(None);
+                    };
+                    let ours =
+                        match rustix::fs::mkdirat(&dir, name, Mode::from_bits_truncate(0o755)) {
+                            Ok(()) => true,
+                            Err(rustix::io::Errno::EXIST) => false,
+                            Err(err) => return Err(err.into()),
+                        };
+                    let fd = File::from(openat(&dir, name, directory_flags(), Mode::empty())?);
+                    if ours {
+                        let meta = fd.metadata()?;
+                        entries.push(Created {
+                            path: prefix.clone(),
+                            device: meta.dev(),
+                            inode: meta.ino(),
+                            directory: true,
+                        });
+                    }
+                    fd
+                }
+                Err(err) => return Err(err.into()),
+            };
+            dir = next;
+        }
+        Ok(Some(dir))
+    }
+
+    fn same_bytes(left: &mut File, right: &mut File) -> Result<bool> {
+        use sha2::{Digest, Sha256};
+        if left.metadata()?.len() != right.metadata()?.len() {
+            return Ok(false);
+        }
+        let mut local = digest_io::IoWrapper(Sha256::new());
+        let mut staged = digest_io::IoWrapper(Sha256::new());
+        io::copy(left, &mut local)?;
+        io::copy(right, &mut staged)?;
+        Ok(local.0.finalize() == staged.0.finalize())
+    }
+
+    fn split_name(path: &str) -> (&str, &str) {
+        path.rsplit_once('/').unwrap_or(("", path))
+    }
+
+    enum Existing {
+        Missing,
+        Equal,
+        Conflict,
+    }
+
+    fn observe(target: &File, path: &str, source: &mut File) -> Result<Existing> {
+        use rustix::fs::{AtFlags, FileType, statat};
+        let (parent, name) = split_name(path);
+        let Some(dir) = open_parents(target, parent, None)? else {
+            return Ok(Existing::Missing);
+        };
+        let st = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => st,
+            Err(rustix::io::Errno::NOENT) => return Ok(Existing::Missing),
+            Err(err) => return Err(err.into()),
+        };
+        match FileType::from_raw_mode(st.st_mode) {
+            FileType::RegularFile => {
+                let mut live = open_member(&dir, name)?;
+                if !live.metadata()?.is_file() {
+                    return Err("live cache entry changed type".into());
+                }
+                Ok(if same_bytes(&mut live, source)? {
+                    Existing::Equal
+                } else {
+                    Existing::Conflict
+                })
+            }
+            FileType::Symlink => Err(format!("linked cache entry: {path}").into()),
+            _ => Ok(Existing::Conflict),
+        }
+    }
+
+    fn install_missing(
+        stage: &File,
+        target: &File,
+        paths: &[String],
+        created: &mut Vec<Created>,
+    ) -> Result<()> {
+        for path in paths {
+            let (parent, name) = split_name(path);
+            let source_dir =
+                open_parents(stage, parent, None)?.ok_or("missing staged directory")?;
+            let source = open_member(&source_dir, name)?;
+            if !source.metadata()?.is_file() {
+                return Err("staged cache member is not regular".into());
+            }
+            let dest =
+                open_parents(target, parent, Some(created))?.ok_or("missing cache directory")?;
+            let meta = source.metadata()?;
+            rustix::fs::linkat(&source_dir, name, &dest, name, rustix::fs::AtFlags::empty())?;
+            created.push(Created {
+                path: path.clone(),
+                device: meta.dev(),
+                inode: meta.ino(),
+                directory: false,
+            });
+        }
+        Ok(())
+    }
+
+    fn install_groups(stage: &Path, target: &Path, request: InstallRequest) -> Result<String> {
+        let stage = File::from(open(stage, directory_flags(), Mode::empty())?);
+        let target = File::from(open(target, directory_flags(), Mode::empty())?);
+        rustix::fs::flock(&target, rustix::fs::FlockOperation::LockExclusive)?;
+        let mut names = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        let mut accepted = Vec::new();
+        let mut missing = Vec::new();
+        for group in request.groups {
+            if group.id.is_empty() || group.paths.is_empty() || !ids.insert(group.id.clone()) {
+                return Err("empty group or duplicate group id".into());
+            }
+            let mut compatible = true;
+            let mut absent = Vec::new();
+            for path in group.paths {
+                admit_name(&path)?;
+                if !names.insert(path.clone()) {
+                    return Err(format!("duplicate staged file: {path}").into());
+                }
+                let mut source = open_member(&stage, &path)?;
+                if !source.metadata()?.is_file() {
+                    return Err(format!("invalid staged file: {path}").into());
+                }
+                let state = observe(&target, &path, &mut source)?;
+                let absent_file = matches!(state, Existing::Missing);
+                compatible =
+                    group_compatible(compatible, absent_file, matches!(state, Existing::Equal));
+                if absent_file {
+                    absent.push(path);
+                }
+            }
+            if compatible {
+                accepted.push(group.id);
+                missing.extend(absent);
+            }
+        }
+        let mut created = Vec::new();
+        if let Err(err) = install_missing(&stage, &target, &missing, &mut created) {
+            rollback(&target, &created)
+                .map_err(|failure| format!("{err}; cache installation rollback: {failure}"))?;
+            return Err(err);
+        }
+        let result = serde_json::json!({"restored":accepted,"installed":missing.len()});
+        Ok(format!("{result}\n"))
+    }
+
+    pub(super) fn install_command(args: &[String]) -> Result<String> {
+        let [staged, stage, host, target] = args else {
+            return Err("expected install-groups --stage DIRECTORY --host-root DIRECTORY".into());
+        };
+        if staged != "--stage" || host != "--host-root" {
+            return Err("expected install-groups --stage DIRECTORY --host-root DIRECTORY".into());
+        }
+        install_groups(
+            Path::new(stage),
+            Path::new(target),
+            serde_json::from_reader(io::stdin().lock())?,
+        )
+    }
+
     pub(super) fn unpack_command(args: &[String]) -> Result<String> {
         let [archive, source, dest, output] = args else {
             return Err("expected unpack-files --archive ARCHIVE --output DIRECTORY".into());
@@ -359,4 +598,9 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn unpack(args: &[String]) -> Result<String, String> {
     native::unpack_command(args).map_err(|e| e.to_string())
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn install(args: &[String]) -> Result<String, String> {
+    native::install_command(args).map_err(|e| e.to_string())
 }
