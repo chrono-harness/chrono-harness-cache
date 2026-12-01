@@ -32,17 +32,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: chrono-harness/chrono-harness-cache@d8cd2d2c6eb15baa23bcdd3a2f59266dcf45d986
         id: cache
+      - uses: chrono-harness/chrono-harness-ci@0a739c4b74da1980a0ca202d5671a13e35ecac2e
+        id: ci
+      - uses: chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c
+        id: runner
+      - uses: chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2
+        with:
+          add-to-path: 'true'
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
         with:
           version: 2026.11.12
           cache: false
-          install_args: http:chrono-ci http:chrono-harness http:chrono-host-bootstrap http:verus
+          install_args: http:verus
       - name: Verify cache registration and select the installed tools
         env:
           CHRONO_CACHE_EXECUTABLE: ${{ steps.cache.outputs.executable }}
+          CHRONO_CI_EXECUTABLE: ${{ steps.ci.outputs.executable }}
+          CHRONO_RUNNER_EXECUTABLE: ${{ steps.runner.outputs.executable }}
         run: |
-          "$(mise which chrono-ci)" verify --host-root . --config .chrono-harness/ci/check.json
-          .chrono-harness/ci/prepare-cargo "$CHRONO_CACHE_EXECUTABLE"
+          "$CHRONO_CI_EXECUTABLE" verify --host-root . --config .chrono-harness/ci/check.json
+          .chrono-harness/ci/prepare-cargo "$CHRONO_CACHE_EXECUTABLE" "$CHRONO_RUNNER_EXECUTABLE"
           printf 'VERUS=%s\n' "$(mise which verus)" >> "$GITHUB_ENV"
       - uses: ./.github/actions/native-check
       - name: Run native tests and Verus proofs

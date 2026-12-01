@@ -321,18 +321,21 @@ mod native {
             .position(|step| *step == "./.github/actions/native-check")
             .unwrap();
         assert!(source_arguments(
-            &commands[..3],
+            &commands[..6],
             &[
                 "actions/checkout",
                 "chrono-harness/chrono-harness-cache",
+                "chrono-harness/chrono-harness-ci",
+                "chrono-harness/chrono-harness-runner",
+                "chrono-harness/chrono-harness-host-bootstrap",
                 "jdx/mise-action"
             ]
         ));
         assert!(
-            commands[3].contains(".chrono-harness/ci/prepare-cargo \"$CHRONO_CACHE_EXECUTABLE\"")
+            commands[6].contains(".chrono-harness/ci/prepare-cargo \"$CHRONO_CACHE_EXECUTABLE\" \"$CHRONO_RUNNER_EXECUTABLE\"")
         );
         assert!(native_cargo_setup().contains(r#"ln -s "$1" .chrono-harness/bin/chrono-cache"#));
-        assert_eq!(build, 4);
+        assert_eq!(build, 7);
         assert_eq!(commands.get(build + 1), Some(&"./check.sh verify"));
         assert_eq!(commands.get(build + 2), Some(&"actions/upload-artifact"));
         assert!(commands.last().unwrap().contains("debug/incremental"));

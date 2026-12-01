@@ -19,6 +19,27 @@ updates:
       chrono-runner:
         patterns:
         - chrono-harness/chrono-harness-runner
+      chrono-diagnostics:
+        patterns:
+        - chrono-harness/chrono-harness-diagnostics
+      chrono-judge-ci:
+        patterns:
+        - chrono-harness/chrono-harness-judge-ci
+      chrono-judge-filemap:
+        patterns:
+        - chrono-harness/chrono-harness-judge-filemap
+      chrono-judge-projects:
+        patterns:
+        - chrono-harness/chrono-harness-judge-projects
+      chrono-judge-registration:
+        patterns:
+        - chrono-harness/chrono-harness-judge-registration
+      chrono-judge-routes:
+        patterns:
+        - chrono-harness/chrono-harness-judge-routes
+      chrono-worktree:
+        patterns:
+        - chrono-harness/chrono-harness-worktree
       github-actions:
         patterns:
         - '*'
