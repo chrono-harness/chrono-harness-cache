@@ -35,3 +35,5 @@
 `chrono-cache stage-records --host-root DIR --stage-parent DIRECTORY` reads ordered JSON `records` with a relative `path` and optional lowercase `sha256` per record, plus `max_record_bytes`, `max_bytes` and `max_records`. Records are grouped by filename. Identical copies contribute once. Different contents under the same name exclude that name for the rest of the batch. Excluded names still count towards the name limit. Success returns the private stage path, selected count and byte count. An empty selection returns a null path. A failed validation removes the incomplete stage. A completed stage contains snapshots of the selected files.
 
 用 `chrono-cache unpack-zip-records --archive FILE --stage-parent DIR` 读取扁平 ZIP 记录。标准输入提供 `max_archive_bytes`、`max_records`、`max_record_bytes` 和 `max_bytes`。返回私有暂存路径、中央目录顺序的文件名和解压字节数。支持 stored 与 deflate 普通文件。
+
+`chrono-cache combine-record-batches --host-root DIR --stage-parent DIR` 接收有序的 `batches`，每批由 `stage-records` 的记录项组成。按批检查剩余名称和字节容量，坏批整体略过，返回其索引与原因。不同批的重名内容相同则合并，不同则持续排除。收据的 `first_seen` 保留首次入选顺序及各名称最终是否保留。

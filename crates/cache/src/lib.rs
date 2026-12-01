@@ -1279,6 +1279,9 @@ pub fn dispatch(args: &[String]) -> Result<String, String> {
     if args.first().map(String::as_str) == Some("unpack-zip-records") {
         return zip_records::dispatch(&args[1..]).map_err(|e| e.to_string());
     }
+    if args.first().map(String::as_str) == Some("combine-record-batches") {
+        return record_stage::combine(&args[1..]).map_err(|e| e.to_string());
+    }
     if args.first().map(String::as_str) == Some("stage-records") {
         return record_stage::dispatch(&args[1..]).map_err(|e| e.to_string());
     }
