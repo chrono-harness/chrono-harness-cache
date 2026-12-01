@@ -104,6 +104,9 @@ jobs:
           mkdir "$RUNNER_TEMP/dist"
           packaged="$RUNNER_TEMP/dist/chrono-cache-$PLATFORM"
           cp "$binary" "$packaged"
+          CHRONO_CACHE_RELEASE_BINARY="$packaged" cargo test --quiet --release --locked \
+            --manifest-path crates/cache-tests/Cargo.toml --test keys \
+            file_key_uses_the_raw_file_bytes_and_namespace -- --exact
           cargo run --quiet --release --locked --manifest-path crates/cache-tests/Cargo.toml \
             --example release_observation -- "${product_version%%-*}" "$host" "$code" "$packaged" "$(git rev-parse HEAD)" "$GITHUB_SHA"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
