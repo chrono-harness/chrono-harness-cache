@@ -71,7 +71,7 @@ admit_proof() {
 stem=$(chrono-host-bootstrap select-native-cargo-library "$(pwd -P)/$product" "$scratch/build.jsonl") ||
   coverage_failure "native library was not identified"
 chrono-host-bootstrap check-compiler-sources native "$stem" src/cli.rs src/retention.rs src/verified_cli.rs src/verified_planner.rs src/verified_content.rs src/verified_text.rs src/attempt.rs \
-  src/recovery.rs src/content.rs src/probe.rs src/files.rs \
+  src/recovery.rs src/content.rs src/probe.rs src/files.rs src/archive.rs \
   src/lib.rs ||
   coverage_failure "native library differs from required sources"
 
@@ -84,9 +84,9 @@ included="$tests/../../cache/src"
 prove verify.cache-planner "$src/verified_planner.rs"
 prove verify.cache-planner-tests "$tests/verified_planner.rs"
 
-admit_proof verify.cache-planner "$src/verified_planner.rs" "$src/files.rs" "$src/cli.rs" "$src/retention.rs" "$src/verified_cli.rs" "$src/verified_content.rs" \
+admit_proof verify.cache-planner "$src/verified_planner.rs" "$src/archive.rs" "$src/files.rs" "$src/cli.rs" "$src/retention.rs" "$src/verified_cli.rs" "$src/verified_content.rs" \
   "$src/attempt.rs" "$src/recovery.rs" "$src/probe.rs" "$src/verified_text.rs" "$src/document.rs" "$src/content.rs" "$src/lib.rs"
 admit_proof verify.cache-planner-tests "$tests/verified_planner.rs" "$included/verified_planner.rs" \
-  "$included/files.rs" "$included/cli.rs" "$included/retention.rs" "$included/verified_cli.rs" "$included/verified_content.rs" "$included/attempt.rs" \
+  "$included/archive.rs" "$included/files.rs" "$included/cli.rs" "$included/retention.rs" "$included/verified_cli.rs" "$included/verified_content.rs" "$included/attempt.rs" \
   "$included/recovery.rs" "$included/probe.rs" "$included/verified_text.rs" "$included/document.rs" "$included/content.rs" "$included/lib.rs" "$tests/continuity.rs" \
   "$tests/keys.rs" "$tests/support/probe.rs" "$tests/recovery.rs" "$tests/custody.rs" "$tests/support/cache_host.rs" "$tests/support/mock_inventory.rs"

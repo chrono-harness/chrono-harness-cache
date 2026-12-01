@@ -251,6 +251,7 @@ mod native {
         let product = [
             "verify.cache-planner",
             "$src/verified_planner.rs",
+            "$src/archive.rs",
             "$src/files.rs",
             "$src/cli.rs",
             "$src/retention.rs",
@@ -268,6 +269,7 @@ mod native {
             "verify.cache-planner-tests",
             "$tests/verified_planner.rs",
             "$included/verified_planner.rs",
+            "$included/archive.rs",
             "$included/files.rs",
             "$included/cli.rs",
             "$included/retention.rs",

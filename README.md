@@ -4,6 +4,8 @@
 
 兼容已有单文件缓存键时，运行 `chrono-cache file-key --host-root DIR PREFIX FILE`。它读取宿主下的相对文件，输出由前缀、连字符和原始文件字节的 SHA-256 组成的一行。
 
+用 `chrono-cache pack-files --host-root DIR --output ARCHIVE` 传送已经选定的缓存文件。标准输入为 JSON，`fingerprint` 是写入 gzip 文件名的 64 位小写十六进制摘要，`manifest_path` 和 `manifest` 指定 tar 的首个条目及其 UTF-8 正文。`groups` 按顺序提供 `{"id":"group","paths":["relative/file"]}`。成员保留正文与权限。成功后 stdout 返回归档 `bytes`、`sha256` 和各组刷新压缩流后的 `group_sizes`。归档写入已存在的输出目录，输入或封装失败时保留旧归档。
+
 缓存计划的 `planner.version` 给出规划程序的产品版本，`planner.sha256` 标识生成计划的可执行文件。发行的预览后缀表示通道，同一候选晋升正式版时沿用相同的产品版本。
 
 使用 `cargo build --locked --manifest-path crates/cache/Cargo.toml` 构建。运行 `mise trust` 后执行 `mise exec -- ./check.sh`，根据 Git 变更选择已登记的格式、构建、测试及证明。

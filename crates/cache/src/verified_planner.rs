@@ -8,6 +8,9 @@ use vstd::prelude::*;
 use vstd::string::StringSliceAdditionalSpecFns;
 
 #[cfg(verus_keep_ghost)]
+#[path = "archive.rs"]
+mod archive;
+#[cfg(verus_keep_ghost)]
 #[path = "files.rs"]
 mod files;
 #[cfg(not(verus_keep_ghost))]
