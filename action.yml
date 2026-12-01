@@ -1,0 +1,52 @@
+name: Install the pinned Chrono component
+description: Download the platform release recorded in this commit and verify its SHA-256.
+inputs:
+  add-to-path:
+    description: Make the verified command available on PATH in subsequent steps
+    default: 'false'
+outputs:
+  executable:
+    description: Verified binary path
+    value: ${{ steps.install.outputs.executable }}
+  pin:
+    description: Fixed mise recipe used for the installation
+    value: ${{ steps.install.outputs.pin }}
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        COMPONENT_RECIPE: ${{ github.action_path }}/mise.toml
+        ADD_TO_PATH: ${{ inputs.add-to-path }}
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64) platform=linux-x64 ;;
+          macOS/ARM64) platform=macos-arm64 ;;
+          *) echo "Unsupported platform $RUNNER_OS/$RUNNER_ARCH" >&2; exit 2 ;;
+        esac
+        values=$(python3 - "$COMPONENT_RECIPE" "$platform" <<'PYTHON'
+        import sys
+        import tomllib
+
+        with open(sys.argv[1], "rb") as recipe:
+            tool = tomllib.load(recipe)["tools"]["http:chrono-cache"]
+        asset = tool["platforms"][sys.argv[2]]
+        print(asset["url"])
+        print(asset["checksum"])
+        PYTHON
+        )
+        url=${values%$'\n'*}
+        checksum=${values##*$'\n'}
+        install_dir=$(mktemp -d "$RUNNER_TEMP/chrono-component.XXXXXXXX")
+        binary=$install_dir/chrono-cache
+        curl --disable --fail --silent --show-error --location --header 'Cache-Control: no-cache' \
+          "$url?request=${install_dir##*/}" --output "$binary"
+        actual=$(shasum -a 256 < "$binary")
+        test "sha256:${actual%% *}" = "$checksum"
+        chmod 755 "$binary"
+        if [[ "$ADD_TO_PATH" == true ]]; then
+          printf '%s\n' "${binary%/*}" >> "$GITHUB_PATH"
+        fi
+        printf 'executable=%s\npin=%s\n' "$binary" "$COMPONENT_RECIPE" >> "$GITHUB_OUTPUT"
