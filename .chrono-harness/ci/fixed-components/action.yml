@@ -8,7 +8,7 @@ runs:
     - id: host-bootstrap
       uses: chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2
     - id: runner
-      uses: chrono-harness/chrono-harness-runner@d1909ebe0b06154b874f38e6f8813dd0f3ea2247
+      uses: chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c
     - shell: bash
       env:
         CI_EXECUTABLE: ${{ steps.ci.outputs.executable }}

@@ -8,7 +8,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'chrono-harness/chrono-harness-ci@0a739c4b74da1980a0ca202d5671a13e35ecac2e'
         - 'chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2'
-        - 'chrono-harness/chrono-harness-runner@d1909ebe0b06154b874f38e6f8813dd0f3ea2247'
+        - 'chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
@@ -30,8 +30,8 @@ dependencies:
         commit: 'sha1-e9b3c998553a2095503a1a9d560fc40eeba578f2'
         owner_id: 359866493
         repo_id: 1467654234
-    'chrono-harness/chrono-harness-runner@d1909ebe0b06154b874f38e6f8813dd0f3ea2247':
+    'chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c':
         ref: 'component-actions/stable'
-        commit: 'sha1-d1909ebe0b06154b874f38e6f8813dd0f3ea2247'
+        commit: 'sha1-ca94246e719366e904547b6938dbf4e7ba0c569c'
         owner_id: 359866493
         repo_id: 1467619463
