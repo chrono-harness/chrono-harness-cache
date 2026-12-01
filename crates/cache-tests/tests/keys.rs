@@ -1645,3 +1645,68 @@ fn grouped_archive_is_readable_and_failed_updates_preserve_it() {
         assert_eq!(fs::read(&dest).unwrap(), first);
     }
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn installing_groups_keeps_conflicts_and_completes_compatible_siblings() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let temp = tempfile::tempdir().unwrap();
+    let stage = temp.path().join("staged");
+    let live = temp.path().join("live");
+    fs::create_dir_all(stage.join("nested")).unwrap();
+    fs::create_dir(&live).unwrap();
+    for name in ["a", "a.hash", "b", "nested/b.hash", "c"] {
+        fs::write(stage.join(name), name).unwrap();
+    }
+    fs::write(live.join("a"), "local artifact").unwrap();
+    fs::write(live.join("b"), "b").unwrap();
+    let request = json!({"groups":[
+        {"id":"A","paths":["a","a.hash"]},
+        {"id":"B","paths":["b","nested/b.hash"]},
+        {"id":"C","paths":["c"]}
+    ]});
+    let run = |request: &Value| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .arg("install-groups")
+            .arg("--stage")
+            .arg(&stage)
+            .arg("--host-root")
+            .arg(&live)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(request).unwrap())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for invalid in [
+        json!({"id":"missing","paths":["absent"]}),
+        json!({"id":"duplicate","paths":["b"]}),
+    ] {
+        let mut bad = request.clone();
+        bad["groups"].as_array_mut().unwrap().push(invalid);
+        assert_eq!(run(&bad).status.code(), Some(2));
+        assert!(!live.join("nested").exists() && !live.join("c").exists());
+    }
+    for count in [2, 0] {
+        let output = run(&request);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            json!({"restored":["B","C"],"installed":count})
+        );
+        assert_eq!(fs::read(live.join("a")).unwrap(), b"local artifact");
+        assert_eq!(
+            fs::read(live.join("nested/b.hash")).unwrap(),
+            b"nested/b.hash"
+        );
+        assert!(!live.join("a.hash").exists());
+    }
+}

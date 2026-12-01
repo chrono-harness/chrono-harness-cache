@@ -29,3 +29,5 @@
 在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list cache` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
 
 用 `chrono-cache unpack-files --archive ARCHIVE --output DIRECTORY` 将已核对的归档展开到新的暂存目录。标准输入 JSON 的 `bytes` 和 `sha256` 指定压缩包身份，`manifest_path` 和 `manifest_max_bytes` 指定首个常规成员及其大小上限。其余常规成员保留相对路径、字节和权限。成功后返回包含清单在内的 `members` 数量、压缩字节数和摘要。调用方提供已存在的父目录。提交整个暂存目录时保全同名的已有目的地。
+
+用 `chrono-cache install-groups --stage STAGED --host-root LIVE` 将私有暂存目录中已验证的普通文件安装到已有缓存目录。标准输入形如 `{"groups":[{"id":"module","paths":["out/a","out/a.hash"]}]}`。两处目录须在同一文件系统上。每组已存在的文件逐一比较内容，相容的组安装所缺成员，冲突的组保留本地内容。程序在目标目录的排他锁内选择和链接文件，失败时按文件身份回收本次创建的链接和空目录。输出给出可用组的 `restored` 列表及本次新增的文件数 `installed`。
