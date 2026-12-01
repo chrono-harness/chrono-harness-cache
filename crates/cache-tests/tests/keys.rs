@@ -1490,3 +1490,107 @@ fn invalid_native_argument_in_an_unadopted_host_retains_its_original_bytes() {
         serde_json::json!([201, 255])
     );
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn grouped_archive_is_readable_and_failed_updates_preserve_it() {
+    use std::io::Write;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::process::Stdio;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("nested")).unwrap();
+    let contents: Vec<u8> = (0..1_000_003).map(|n| (n % 251) as u8).collect();
+    fs::write(root.join("nested/alpha"), &contents).unwrap();
+    fs::set_permissions(root.join("nested/alpha"), fs::Permissions::from_mode(0o751)).unwrap();
+    fs::write(root.join("beta"), b"small").unwrap();
+    let dest = root.join("archive.tgz");
+    let request = json!({
+        "fingerprint": "a".repeat(64), "manifest_path": "index.json", "manifest": "{\"v\":1}",
+        "groups": [{"id":"first","paths":["nested/alpha"]},{"id":"second","paths":["beta"]}]
+    });
+    let pack = |value: &Value| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .arg("pack-files")
+            .arg("--host-root")
+            .arg(root)
+            .arg("--output")
+            .arg(&dest)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(value).unwrap())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let result = pack(&request);
+    assert!(result.status.success(), "{result:?}");
+    let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let first = fs::read(&dest).unwrap();
+    assert_eq!(receipt["bytes"], first.len());
+    assert_eq!(receipt["sha256"], hex::encode(Sha256::digest(&first)));
+    assert!(receipt["group_sizes"]["first"].as_u64().unwrap() > 0);
+    assert!(receipt["group_sizes"]["second"].as_u64().unwrap() > 0);
+    let listing = Command::new("tar").arg("-tzf").arg(&dest).output().unwrap();
+    assert!(listing.status.success(), "{listing:?}");
+    assert_eq!(listing.stdout, b"index.json\nnested/alpha\nbeta\n");
+    let extracted = temp.path().join("unpacked");
+    fs::create_dir(&extracted).unwrap();
+    assert!(
+        Command::new("tar")
+            .args(["-xzpf"])
+            .arg(&dest)
+            .arg("-C")
+            .arg(&extracted)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(fs::read(extracted.join("nested/alpha")).unwrap(), contents);
+    assert_eq!(
+        fs::metadata(extracted.join("nested/alpha"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o751
+    );
+    assert_eq!(
+        fs::read(extracted.join("index.json")).unwrap(),
+        b"{\"v\":1}"
+    );
+    assert_eq!(pack(&request).stdout, result.stdout);
+    assert_eq!(fs::read(&dest).unwrap(), first);
+
+    let mut conflicting = request.clone();
+    conflicting["manifest_path"] = json!("nested");
+    assert!(!pack(&conflicting).status.success());
+    assert_eq!(fs::read(&dest).unwrap(), first);
+    symlink(root.join("nested"), root.join("linked")).unwrap();
+    symlink(root.join("beta"), root.join("linked-file")).unwrap();
+    for invalid in [
+        "missing",
+        "../beta",
+        "nested/alpha",
+        "index.json",
+        "linked/alpha",
+        "linked-file",
+        "nested",
+    ] {
+        let mut bad = request.clone();
+        bad["groups"][1]["paths"] = json!([invalid]);
+        let failed = pack(&bad);
+        assert!(
+            !failed.status.success() && failed.stdout.is_empty(),
+            "{invalid}: {failed:?}"
+        );
+        assert_eq!(fs::read(&dest).unwrap(), first);
+    }
+}

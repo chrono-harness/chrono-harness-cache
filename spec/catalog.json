@@ -126,6 +126,19 @@
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-cache/issues/9"
       ]
+    },
+    {
+      "id": "cache/grouped-file-archive",
+      "title": "按组封装同一运行的缓存文件",
+      "behavior": "按调用方顺序将清单和普通文件写入 gzip 压缩 tar，成功后原子发布归档及其字节数、SHA-256 和分组压缩字节数。",
+      "acceptance": [
+        "跨工具读取成员顺序、正文、权限和清单；相同输入可重复封装。",
+        "输入路径、成员身份或复制失败时拒绝并保留原有归档。"
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-cache/issues/126"
+      ]
     }
   ],
   "deliveries": [

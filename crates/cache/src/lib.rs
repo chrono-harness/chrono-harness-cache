@@ -406,6 +406,8 @@ pub fn select_plan_input<P, V, C, A, O>(
 }
 
 #[cfg(not(verus_keep_ghost))]
+mod archive;
+#[cfg(not(verus_keep_ghost))]
 mod attempt;
 #[cfg(not(verus_keep_ghost))]
 pub mod cli;
@@ -1270,6 +1272,9 @@ fn prepare_inputs(
 
 #[cfg(not(verus_keep_ghost))]
 pub fn dispatch(args: &[String]) -> Result<String, String> {
+    if args.first().map(String::as_str) == Some("pack-files") {
+        return archive::dispatch(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("file-key") {
         let [_, host, root, prefix, file] = args else {
             return Err("expected file-key --host-root DIR PREFIX FILE".into());
