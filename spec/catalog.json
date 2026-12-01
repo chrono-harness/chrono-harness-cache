@@ -59,6 +59,16 @@
       ]
     },
     {
+      "id": "cache/file-key",
+      "title": "从单个文件生成带前缀的缓存键",
+      "behavior": "file-key --host-root DIR PREFIX FILE 读取宿主内的普通文件，输出前缀、连字符、文件原始字节的小写 SHA-256 和换行。",
+      "acceptance": [
+        "已知文件和修改后的文件分别得到对应字节的精确摘要。",
+        "前缀含换行、文件缺失或相对路径越过宿主时，退出 2，标准输出为空。"
+      ],
+      "requires": []
+    },
+    {
       "id": "cache/failed-restore",
       "title": "不可用或损坏缓存的恢复",
       "behavior": "缓存未命中、不可用或损坏时保留原生结果和实际处理动作，沿同一构建入口重建；宿主选用清理策略时仅处理明确登记及具备排除条件的输出。",
@@ -118,5 +128,16 @@
       ]
     }
   ],
-  "deliveries": []
+  "deliveries": [
+    {
+      "requirement": "cache/file-key",
+      "tag": "v0.1.11",
+      "change": "added",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-cache/pull/122",
+        "https://github.com/chrono-harness/chrono-harness-cache/actions/runs/46647683133"
+      ]
+    }
+  ]
 }

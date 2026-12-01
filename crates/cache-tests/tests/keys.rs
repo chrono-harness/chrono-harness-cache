@@ -855,8 +855,10 @@ fn restore_policy_is_bound_without_consumer_list_order() {
 fn file_key_uses_the_raw_file_bytes_and_namespace() {
     let root = tempfile::tempdir().unwrap();
     let input = root.path().join("lock");
+    let binary = std::env::var_os("CHRONO_CACHE_RELEASE_BINARY")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_chrono-cache-test-cli").into());
     let invoke = |prefix: &str, file: &str| {
-        Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+        Command::new(&binary)
             .args(["file-key", "--host-root"])
             .arg(root.path())
             .args([prefix, file])
@@ -873,7 +875,10 @@ fn file_key_uses_the_raw_file_bytes_and_namespace() {
     std::fs::write(&input, b"abc\n").unwrap();
     let changed = invoke("pinned-linux-arm64", "lock");
     assert!(changed.status.success());
-    assert_ne!(output.stdout, changed.stdout);
+    assert_eq!(
+        changed.stdout,
+        b"pinned-linux-arm64-edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb\n"
+    );
     for (prefix, file) in [
         ("bad\nname", "lock"),
         ("valid", "missing"),
