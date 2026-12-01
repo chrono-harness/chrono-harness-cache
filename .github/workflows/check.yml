@@ -36,6 +36,8 @@ jobs:
         id: ci
       - uses: chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c
         id: runner
+        with:
+          add-to-path: 'true'
       - uses: chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2
         with:
           add-to-path: 'true'
