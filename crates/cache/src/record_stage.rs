@@ -118,6 +118,36 @@ mod native {
         Ok(true)
     }
 
+    fn merge_record(
+        name: &str,
+        mut candidate: tempfile::NamedTempFile,
+        size: u64,
+        target: &Path,
+        names: &mut BTreeMap<String, Option<u64>>,
+        total: &mut u64,
+        max_records: usize,
+        max_bytes: u64,
+    ) -> Result<()> {
+        let prior = names.get(name).copied();
+        let identical = matches!(prior,Some(Some(len)) if len==size)
+            && equal_bytes(target, candidate.as_file_mut(), size)?;
+        match record_action(prior == Some(None), prior.is_some(), identical) {
+            RecordAction::Keep => (),
+            RecordAction::Conflict => {
+                *total -= prior.flatten().ok_or("missing conflicting record")?;
+                fs::remove_file(target)?;
+                names.insert(name.to_owned(), None);
+            }
+            RecordAction::Insert => {
+                *total = record_total(*total, size, max_bytes, names.len(), max_records)
+                    .ok_or("record stage exceeds capacity")?;
+                candidate.persist_noclobber(target)?;
+                names.insert(name.to_owned(), Some(size));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn stage(args: &[String]) -> Result<String> {
         let [host, root, parent_flag, parent] = args else {
             return Err("expected stage-records --host-root DIR --stage-parent DIR".into());
@@ -149,33 +179,130 @@ mod native {
                 .next()
                 .ok_or("missing record name")?;
             let target = dir.path().join(name);
-            let (mut candidate, size) =
-                snapshot(&root, &record, dir.path(), spec.max_record_bytes)?;
-            let prior = names.get(name).copied();
-            let identical = matches!(prior,Some(Some(len)) if len==size)
-                && equal_bytes(&target, candidate.as_file_mut(), size)?;
-            match record_action(prior == Some(None), prior.is_some(), identical) {
-                RecordAction::Keep => (),
-                RecordAction::Conflict => {
-                    total -= prior.flatten().ok_or("missing conflicting record")?;
-                    fs::remove_file(&target)?;
-                    names.insert(name.to_owned(), None);
-                }
-                RecordAction::Insert => {
-                    total =
-                        record_total(total, size, spec.max_bytes, names.len(), spec.max_records)
-                            .ok_or("record stage exceeds capacity")?;
-                    candidate.persist_noclobber(&target)?;
-                    names.insert(name.to_owned(), Some(size));
-                }
-            }
+            let (candidate, size) = snapshot(&root, &record, dir.path(), spec.max_record_bytes)?;
+            merge_record(
+                name,
+                candidate,
+                size,
+                &target,
+                &mut names,
+                &mut total,
+                spec.max_records,
+                spec.max_bytes,
+            )?;
         }
         if total == 0 {
             return Ok(empty());
         }
         let kept = names.values().filter(|x| x.is_some()).count();
         let receipt = json!({"path":dir.path(),"records":kept,"bytes":total}).to_string() + "\n";
-        dir.keep();
+        let _ = dir.keep();
+        Ok(receipt)
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Batches {
+        batches: Vec<Vec<Record>>,
+        max_records: usize,
+        max_record_bytes: u64,
+        max_bytes: u64,
+    }
+
+    pub(super) fn combine(args: &[String]) -> Result<String> {
+        let [host, root, parent_flag, parent] = args else {
+            return Err(
+                "expected combine-record-batches --host-root DIR --stage-parent DIR".into(),
+            );
+        };
+        if host != "--host-root" || parent_flag != "--stage-parent" {
+            return Err("invalid combine-record-batches options".into());
+        }
+        let spec: Batches = serde_json::from_reader(io::stdin().lock())?;
+        let root = File::from(open(
+            root.as_str(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )?);
+        let dir = tempfile::Builder::new()
+            .prefix("records-")
+            .tempdir_in(parent)?;
+        let mut names = BTreeMap::new();
+        let mut order = Vec::new();
+        let mut rejected = Vec::new();
+        let mut total = 0u64;
+        let mut live = 0usize;
+        for (index, batch) in spec.batches.into_iter().enumerate() {
+            // New batch totals are checked before deduplication against earlier batches.
+            let pending = (|| -> Result<Vec<_>> {
+                if batch.len() > spec.max_records - live {
+                    return Err("batch exceeds remaining record count".into());
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                let mut files = Vec::new();
+                let mut bytes_left = spec.max_bytes - total;
+                for record in batch {
+                    admit_name(&record.path)?;
+                    let name = record
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .ok_or("missing record name")?
+                        .to_owned();
+                    if !seen.insert(name.clone()) {
+                        return Err("duplicate record in one batch".into());
+                    }
+                    let (file, size) = snapshot(
+                        &root,
+                        &record,
+                        dir.path(),
+                        spec.max_record_bytes.min(bytes_left),
+                    )?;
+                    bytes_left -= size;
+                    files.push((name, file, size));
+                }
+                Ok(files)
+            })();
+            let pending = match pending {
+                Ok(files) => files,
+                Err(err) => {
+                    rejected.push(json!({"batch":index,"error":err.to_string()}));
+                    continue;
+                }
+            };
+            for (name, file, size) in pending {
+                let before = names.get(&name).copied();
+                if before.is_none() {
+                    order.push(name.clone());
+                }
+                let target = dir.path().join(&name);
+                // The batch preflight admitted its entire count and size. Tombstones do
+                // not consume the next batch's live-record quota.
+                merge_record(
+                    &name,
+                    file,
+                    size,
+                    &target,
+                    &mut names,
+                    &mut total,
+                    usize::MAX,
+                    spec.max_bytes,
+                )?;
+                match (before, names.get(&name)) {
+                    (None, Some(Some(_))) => live += 1,
+                    (Some(Some(_)), Some(None)) => live -= 1,
+                    _ => (),
+                }
+            }
+        }
+        let first_seen = order
+            .into_iter()
+            .map(|name| {
+                let kept = names[&name].is_some();
+                json!({"name":name,"kept":kept})
+            })
+            .collect::<Vec<_>>();
+        let receipt=json!({"path":dir.path(),"records":live,"bytes":total,"conflicts":names.len()-live,"first_seen":first_seen,"rejected":rejected}).to_string()+"\n";
+        let _ = dir.keep();
         Ok(receipt)
     }
 }
@@ -183,4 +310,9 @@ mod native {
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn dispatch(args: &[String]) -> std::result::Result<String, Box<dyn std::error::Error>> {
     native::stage(args)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn combine(args: &[String]) -> std::result::Result<String, Box<dyn std::error::Error>> {
+    native::combine(args)
 }

@@ -1872,3 +1872,61 @@ fn reads_bounded_flat_zip_records_and_discards_incomplete_output() {
         assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
     }
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn combines_only_whole_record_batches_that_fit_remaining_live_capacity() {
+    use std::process::{Command, Stdio};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (file, bytes) in [
+        ("a/first", "one"),
+        ("a/peer", "p"),
+        ("b/first", "two"),
+        ("c/first", "one"),
+        ("d/extra", "more"),
+        ("d/oversize", "this record does not fit"),
+    ] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let request = json!({
+        "batches":[[{"path":"a/first"},{"path":"a/peer"}],
+            [{"path":"d/extra"},{"path":"d/oversize"}], [{"path":"b/first"}],
+            [{"path":"c/first"}], [{"path":"d/extra"}]],
+        "max_records":3, "max_record_bytes":8, "max_bytes":9
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+        .arg("combine-record-batches")
+        .arg("--host-root")
+        .arg(root)
+        .arg("--stage-parent")
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &request).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let r: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(r["records"], 2);
+    assert_eq!(r["bytes"], 5);
+    assert_eq!(r["conflicts"], 1);
+    assert_eq!(r["rejected"].as_array().unwrap().len(), 1);
+    assert_eq!(r["rejected"][0]["batch"], 1);
+    assert_eq!(
+        r["first_seen"],
+        json!([{"name":"first","kept":false},{"name":"peer","kept":true},{"name":"extra","kept":true}])
+    );
+    let stage = Path::new(r["path"].as_str().unwrap());
+    assert_eq!(fs::read(stage.join("peer")).unwrap(), b"p");
+    assert_eq!(fs::read(stage.join("extra")).unwrap(), b"more");
+    assert_eq!(fs::read_dir(stage).unwrap().count(), 2);
+}
