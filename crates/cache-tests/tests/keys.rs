@@ -1804,3 +1804,71 @@ fn staged_records_remember_conflicts_and_enforce_snapshot_limits() {
         assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
     }
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn reads_bounded_flat_zip_records_and_discards_incomplete_output() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let archive = root.join("input.zip");
+    let parent = root.join("output");
+    fs::create_dir(&parent).unwrap();
+    let fixture = |items: &[(&str, &[u8])]| {
+        let mut bytes = Vec::new();
+        let mut zip = rawzip::ZipArchiveWriter::new(&mut bytes);
+        for (name, contents) in items {
+            let (mut entry, config) = zip.new_file(*name).start().unwrap();
+            let mut writer = config.wrap(&mut entry);
+            writer.write_all(contents).unwrap();
+            let (_, descriptor) = writer.finish().unwrap();
+            entry.finish(descriptor).unwrap();
+        }
+        zip.finish().unwrap();
+        fs::write(&archive, bytes).unwrap();
+    };
+    let run = |byte_limit: u64, count: usize| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .args(["unpack-zip-records", "--archive"])
+            .arg(&archive)
+            .arg("--stage-parent")
+            .arg(&parent)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let spec = json!({
+            "max_archive_bytes": 2048, "max_record_bytes": 5,
+            "max_bytes": byte_limit, "max_records": count
+        });
+        serde_json::to_writer(child.stdin.take().unwrap(), &spec).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    fixture(&[("first", b"one"), ("second", b"two")]);
+    let output = run(6, 2);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["names"], json!(["first", "second"]));
+    assert_eq!(result["bytes"], 6);
+    let stage = Path::new(result["path"].as_str().unwrap());
+    assert_eq!(fs::read(stage.join("second")).unwrap(), b"two");
+    fs::remove_dir_all(stage).unwrap();
+    for (names, limit, count) in [
+        (["a", "b"], 5, 2),
+        (["a", "b"], 6, 1),
+        (["a", "a"], 6, 2),
+        (["a", "nested/file"], 6, 2),
+    ] {
+        fixture(&[(names[0], b"one"), (names[1], b"two")]);
+        let refused = run(limit, count);
+        assert!(!refused.status.success());
+        assert!(refused.stdout.is_empty());
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    }
+}

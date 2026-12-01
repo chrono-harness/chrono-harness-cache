@@ -33,3 +33,5 @@
 用 `chrono-cache install-groups --stage STAGED --host-root LIVE` 将私有暂存目录中已验证的普通文件安装到已有缓存目录。标准输入形如 `{"groups":[{"id":"module","paths":["out/a","out/a.hash"]}]}`。两处目录须在同一文件系统上。每组已存在的文件逐一比较内容，相容的组安装所缺成员，冲突的组保留本地内容。程序在目标目录的排他锁内选择和链接文件，失败时按文件身份回收本次创建的链接和空目录。输出给出可用组的 `restored` 列表及本次新增的文件数 `installed`。
 
 `chrono-cache stage-records --host-root DIR --stage-parent DIRECTORY` reads ordered JSON `records` with a relative `path` and optional lowercase `sha256` per record, plus `max_record_bytes`, `max_bytes` and `max_records`. Records are grouped by filename. Identical copies contribute once. Different contents under the same name exclude that name for the rest of the batch. Excluded names still count towards the name limit. Success returns the private stage path, selected count and byte count. An empty selection returns a null path. A failed validation removes the incomplete stage. A completed stage contains snapshots of the selected files.
+
+用 `chrono-cache unpack-zip-records --archive FILE --stage-parent DIR` 读取扁平 ZIP 记录。标准输入提供 `max_archive_bytes`、`max_records`、`max_record_bytes` 和 `max_bytes`。返回私有暂存路径、中央目录顺序的文件名和解压字节数。支持 stored 与 deflate 普通文件。
