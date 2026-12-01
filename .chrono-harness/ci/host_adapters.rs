@@ -95,19 +95,30 @@ mod native {
         let source = deployed_ci_installer();
         for (command, variable) in [
             ("chrono-ci", "CHRONO_CI_EXECUTABLE"),
-            ("chrono-host-bootstrap", "CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE"),
+            (
+                "chrono-host-bootstrap",
+                "CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE",
+            ),
             ("chrono-harness", "CHRONO_CI_HARNESS_EXECUTABLE"),
             ("chrono-worktree", "CHRONO_CI_WORKTREE_EXECUTABLE"),
             ("chrono-diagnostics", "CHRONO_CI_DIAGNOSTICS_EXECUTABLE"),
             ("chrono-judge-ci", "CHRONO_CI_JUDGE_CI_EXECUTABLE"),
             ("chrono-judge-routes", "CHRONO_CI_JUDGE_ROUTES_EXECUTABLE"),
-            ("chrono-judge-registration", "CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE"),
-            ("chrono-judge-projects", "CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE"),
+            (
+                "chrono-judge-registration",
+                "CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE",
+            ),
+            (
+                "chrono-judge-projects",
+                "CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE",
+            ),
             ("chrono-judge-filemap", "CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE"),
         ] {
             assert!(source.contains(&format!("{command}) executable=${{{variable}:?")));
         }
-        assert!(source.contains(r#""$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable""#));
+        assert!(
+            source.contains(r#""$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable""#)
+        );
         assert!(source.contains(r#""$stage/mise.toml""#));
         assert!(source.contains("http:verus"));
         assert!(source.contains("?request="));
