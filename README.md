@@ -2,6 +2,8 @@
 
 计算、恢复和封存构建缓存。
 
+兼容已有单文件缓存键时，运行 `chrono-cache file-key --host-root DIR PREFIX FILE`。它读取宿主下的相对文件，输出由前缀、连字符和原始文件字节的 SHA-256 组成的一行。
+
 缓存计划的 `planner.version` 给出规划程序的产品版本，`planner.sha256` 标识生成计划的可执行文件。发行的预览后缀表示通道，同一候选晋升正式版时沿用相同的产品版本。
 
 使用 `cargo build --locked --manifest-path crates/cache/Cargo.toml` 构建。运行 `mise trust` 后执行 `mise exec -- ./check.sh`，根据 Git 变更选择已登记的格式、构建、测试及证明。

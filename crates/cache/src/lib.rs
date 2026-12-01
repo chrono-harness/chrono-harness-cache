@@ -6,6 +6,7 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 use vstd::hash_set::StringHashSet;
+use vstd::string::StringExecFns;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
 
@@ -93,6 +94,24 @@ pub fn registered_name(raw: &[u8]) -> (valid: bool)
         index += 1;
     }
     true
+}
+
+/// Preserve an existing cache namespace when the input is identified by its raw digest.
+pub fn raw_file_key(prefix: &str, digest: &str) -> (key: Option<String>)
+    ensures
+        key.is_some() == valid_registered_name(prefix.spec_bytes()),
+        match key {
+            Some(value) => value@ == prefix@ + "-"@ + digest@,
+            None => true,
+        },
+{
+    if !registered_name(prefix.as_bytes()) {
+        return None;
+    }
+    let mut key = prefix.to_string();
+    key.append("-");
+    key.append(digest);
+    Some(key)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1251,6 +1270,18 @@ fn prepare_inputs(
 
 #[cfg(not(verus_keep_ghost))]
 pub fn dispatch(args: &[String]) -> Result<String, String> {
+    if args.first().map(String::as_str) == Some("file-key") {
+        let [_, host, root, prefix, file] = args else {
+            return Err("expected file-key --host-root DIR PREFIX FILE".into());
+        };
+        if host != "--host-root" {
+            return Err("expected file-key --host-root DIR PREFIX FILE".into());
+        }
+        let path = no_symlink_parents(Path::new(root), file)?;
+        let (digest, _) = file_identity(&path)?;
+        let key = raw_file_key(prefix, &digest).ok_or("invalid file-key prefix")?;
+        return Ok(format!("{key}\n"));
+    }
     if args.first().map(String::as_str) == Some("seal") {
         return content::dispatch(&args[1..]);
     }
