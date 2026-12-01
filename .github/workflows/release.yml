@@ -28,18 +28,15 @@ jobs:
         id: release-verifier
         uses: chrono-harness/chrono-harness-host-release@60cf65e4486e02c95835dfc3183f6e6ff406e07f
       - name: Verify release branch
+        if: github.event_name == 'push'
         id: tag
         shell: bash
         env:
           RELEASE_VERIFIER: ${{ steps.release-verifier.outputs.executable }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            prerelease=$("$RELEASE_VERIFIER" check-pushed-tag "$GITHUB_REF_NAME" --prerelease)
-            printf 'prerelease=%s\n' "$prerelease" >> "$GITHUB_OUTPUT"
-          else
-            "$RELEASE_VERIFIER" --version
-          fi
+          prerelease=$("$RELEASE_VERIFIER" check-pushed-tag "$GITHUB_REF_NAME" --prerelease)
+          printf 'prerelease=%s\n' "$prerelease" >> "$GITHUB_OUTPUT"
   build:
     needs: source
     strategy:
