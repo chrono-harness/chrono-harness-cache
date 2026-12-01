@@ -852,6 +852,41 @@ fn restore_policy_is_bound_without_consumer_list_order() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn file_key_uses_the_raw_file_bytes_and_namespace() {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("lock");
+    let invoke = |prefix: &str, file: &str| {
+        Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .args(["file-key", "--host-root"])
+            .arg(root.path())
+            .args([prefix, file])
+            .output()
+            .unwrap()
+    };
+    std::fs::write(&input, b"abc").unwrap();
+    let output = invoke("pinned-linux-arm64", "lock");
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        b"pinned-linux-arm64-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n"
+    );
+    std::fs::write(&input, b"abc\n").unwrap();
+    let changed = invoke("pinned-linux-arm64", "lock");
+    assert!(changed.status.success());
+    assert_ne!(output.stdout, changed.stdout);
+    for (prefix, file) in [
+        ("bad\nname", "lock"),
+        ("valid", "missing"),
+        ("valid", "../lock"),
+    ] {
+        let rejected = invoke(prefix, file);
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(rejected.stdout.is_empty());
+    }
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn cli_rejects_unknown_actions_and_ambiguous_options() {
     for args in [
         vec![],
