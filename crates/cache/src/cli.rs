@@ -105,13 +105,23 @@ fn drive(args: &[OsString], sink: &mut Option<Sink>) -> io::Result<u8> {
         }
     }
     let run = || {
-        decision::output(
-            (),
+        let (written, result) = decision::output(
+            Ok(()),
             crate::dispatch(&decoded),
-            |(), output| print!("{output}"),
-            |(), error| eprintln!("{error}"),
-        )
-        .1
+            |_, output| {
+                let mut stdout = io::stdout().lock();
+                stdout
+                    .write_all(output.as_bytes())
+                    .and_then(|()| stdout.flush())
+                    .map_err(|error| format!("E_CACHE_OUTPUT: {error}"))
+                    .inspect_err(|error| eprintln!("{error}"))
+            },
+            |written, error| {
+                eprintln!("{error}");
+                written
+            },
+        );
+        written.and(result)
     };
     let Some(writer) = sink.as_mut() else {
         return decision::finish_business(run(), |_| Ok(()));

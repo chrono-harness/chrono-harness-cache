@@ -691,6 +691,100 @@ fn file_and_cache_aliases_do_not_silently_expand_registered_paths() {
     );
 }
 
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn cli_reports_closed_plan_stdout_with_and_without_diagnostics() {
+    use std::{io, os::unix::fs::symlink};
+
+    let host = Host::new();
+    let root = host.path();
+    let registration = root.join(".chrono-harness");
+    fs::create_dir(&registration).unwrap();
+    let config = json!({
+        "schema":"chrono-cache/v2","namespace":"fixture","artifact_registry":".chrono-harness/artifacts.json",
+        "inputs":{
+            "profile":{"kind":"literal","value":"debug"},
+            "source":{"kind":"literal","value":"source-one"}},
+        "artifacts":{"target":{"owner":"project","path":"out/project"}},
+        "caches":{"project":{"owner":"project","producer":"build.project","consumers":["check.one"],
+            "artifacts":["target"],"compatibility_inputs":["profile"],"source_inputs":["source"],"restore":"exact"}},
+        "consumer_operations":{"check.one":[{"registry":".chrono-harness/operations.json","pointer":"/build"}]}
+    });
+    register_artifacts(root, &config);
+    fs::write(
+        registration.join("operations.json"),
+        br#"{"build":"build.project"}"#,
+    )
+    .unwrap();
+    fs::write(
+        registration.join("cache.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"));
+    command.env_clear().args([
+        "plan",
+        "--host-root",
+        root.to_str().unwrap(),
+        "--config",
+        ".chrono-harness/cache.json",
+        "--consumer",
+        "check.one",
+    ]);
+    let normal = command.output().unwrap();
+    assert_eq!(normal.status.code(), Some(0), "{normal:?}");
+    assert!(normal.stderr.is_empty(), "{normal:?}");
+    let plan: Value = serde_json::from_slice(&normal.stdout).unwrap();
+    assert_eq!(plan["schema"], "chrono-cache-plan/v2");
+    assert_eq!(plan["consumer"], "check.one");
+    assert_eq!(plan["caches"]["project"]["status"], "prepared-unrestored");
+
+    let error = format!(
+        "E_CACHE_OUTPUT: {}",
+        io::Error::from_raw_os_error(libc::EPIPE)
+    );
+    let check_closed_stdout = |command: &mut Command| {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let closed = command.stdout(writer).output().unwrap();
+        let stderr = String::from_utf8(closed.stderr).unwrap();
+        assert_eq!(closed.status.code(), Some(2), "{stderr}");
+        assert_eq!(stderr, format!("{error}\n"));
+    };
+    check_closed_stdout(&mut command);
+
+    let log_dir = ".chrono-harness/state/diagnostics/";
+    fs::write(
+        registration.join("logging.json"),
+        serde_json::to_vec(&json!({
+            "schema":"chrono-runtime-logging/v1","level":"warn","directory":log_dir,
+            "max_bytes":8192,"max_files":2,"stderr":false
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    symlink(
+        env!("CARGO_BIN_EXE_chrono-cache-mock-owner"),
+        root.join("chrono-diagnostics"),
+    )
+    .unwrap();
+    check_closed_stdout(command.env("PATH", root));
+    let log_path = fs::read_dir(root.join(log_dir))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let log = fs::read_to_string(log_path).unwrap();
+    let mut records = log
+        .lines()
+        .rev()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    assert_eq!(records.next(), Some(json!({"exit_code":2})));
+    assert_eq!(records.next(), Some(json!({"diagnostic":error})));
+}
+
 #[test]
 #[cfg(not(verus_keep_ghost))]
 fn cli_observes_only_explicit_child_environment_without_exposing_values() {
