@@ -2,6 +2,9 @@ version: 2
 updates:
   - directory: /
     groups:
+      chrono-cache:
+        patterns:
+        - chrono-harness/chrono-harness-cache
       github-actions:
         patterns:
         - '*'
