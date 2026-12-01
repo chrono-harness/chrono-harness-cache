@@ -1710,3 +1710,97 @@ fn installing_groups_keeps_conflicts_and_completes_compatible_siblings() {
         assert!(!live.join("a.hash").exists());
     }
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn staged_records_remember_conflicts_and_enforce_snapshot_limits() {
+    use std::os::unix::fs::symlink;
+    use std::process::{Command, Stdio};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let parent = root.join("uploads");
+    fs::create_dir(&parent).unwrap();
+    for dir in ["first", "second", "third"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    for (path, data) in [
+        ("first/a", "one"),
+        ("second/a", "other"),
+        ("third/a", "one"),
+        ("first/b", "ok"),
+        ("second/b", "ok"),
+    ] {
+        fs::write(root.join(path), data).unwrap();
+    }
+    symlink(root.join("first/b"), root.join("bad-link")).unwrap();
+    let run = |records: Vec<Value>, max: u64, count: u64| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"));
+        let mut child = cmd
+            .args(["stage-records", "--host-root"])
+            .arg(root)
+            .arg("--stage-parent")
+            .arg(&parent)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = json!({
+            "records": records, "max_records": count, "max_bytes": max, "max_record_bytes": 6
+        });
+        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let record = |path: &str| json!({"path":path});
+    let outcome = run(
+        vec![
+            record("first/a"),
+            record("second/a"),
+            record("third/a"),
+            record("first/b"),
+            record("second/b"),
+        ],
+        3,
+        2,
+    );
+    assert!(
+        outcome.status.success(),
+        "{}",
+        String::from_utf8_lossy(&outcome.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&outcome.stdout).unwrap();
+    assert_eq!(receipt["records"], 1);
+    assert_eq!(receipt["bytes"], 2);
+    let staged = Path::new(receipt["path"].as_str().unwrap());
+    assert_eq!(fs::read_dir(staged).unwrap().count(), 1);
+    fs::write(root.join("first/b"), "no").unwrap();
+    assert_eq!(fs::read(staged.join("b")).unwrap(), b"ok");
+    fs::remove_dir_all(staged).unwrap();
+    let empty = run(
+        vec![record("first/a"), record("second/a"), record("third/a")],
+        3,
+        1,
+    );
+    assert!(empty.status.success());
+    assert!(serde_json::from_slice::<Value>(&empty.stdout).unwrap()["path"].is_null());
+    for invalid in [
+        (vec![record("first/a"), record("second/b")], 4, 2),
+        (
+            vec![record("first/a"), record("second/a"), record("second/b")],
+            6,
+            1,
+        ),
+        (vec![record("first/a"), record("bad-link")], 6, 2),
+        (
+            vec![json!({"path":"first/a","sha256":"0".repeat(64)})],
+            6,
+            2,
+        ),
+        (vec![record("../bad")], 6, 2),
+    ] {
+        let out = run(invalid.0, invalid.1, invalid.2);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    }
+}

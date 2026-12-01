@@ -74,7 +74,7 @@ mod native {
 
     type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-    fn admit_name(path: &str) -> Result<()> {
+    pub(crate) fn admit_name(path: &str) -> Result<()> {
         relative_path(path)?;
         if path.split('/').any(|part| part.is_empty() || part == ".") {
             return Err(format!("non-canonical archive path: {path:?}").into());
@@ -118,7 +118,7 @@ mod native {
         Ok(())
     }
 
-    fn open_member(root: &File, name: &str) -> Result<File> {
+    pub(crate) fn open_member(root: &File, name: &str) -> Result<File> {
         let mut dir = root.try_clone()?;
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
         let mut parts = name.split('/').peekable();
@@ -133,7 +133,7 @@ mod native {
         Ok(dir)
     }
 
-    fn identity(file: &Metadata) -> (u64, u64, i64, i64, i64, i64) {
+    pub(crate) fn identity(file: &Metadata) -> (u64, u64, i64, i64, i64, i64) {
         (
             file.dev(),
             file.ino(),
@@ -604,3 +604,6 @@ pub(crate) fn unpack(args: &[String]) -> Result<String, String> {
 pub(crate) fn install(args: &[String]) -> Result<String, String> {
     native::install_command(args).map_err(|e| e.to_string())
 }
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) use native::{admit_name, identity, open_member};
