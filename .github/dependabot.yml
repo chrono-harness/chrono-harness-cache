@@ -1,10 +1,21 @@
 version: 2
 updates:
-  - directory: /
+  - directories:
+    - /
+    - /.chrono-harness/ci/fixed-components
     groups:
       chrono-cache:
         patterns:
         - chrono-harness/chrono-harness-cache
+      chrono-ci:
+        patterns:
+        - chrono-harness/chrono-harness-ci
+      chrono-host-bootstrap:
+        patterns:
+        - chrono-harness/chrono-harness-host-bootstrap
+      chrono-runner:
+        patterns:
+        - chrono-harness/chrono-harness-runner
       github-actions:
         patterns:
         - '*'
