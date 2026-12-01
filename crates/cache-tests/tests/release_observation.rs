@@ -123,6 +123,8 @@ fn source_arguments(actual: &[&str], expected: &[&str]) -> (matches: bool)
     true
 }
 
+fn native_cargo_setup() -> &'static str { include_str!("../../../.chrono-harness/ci/prepare-cargo") }
+
 fn native_workflow() -> (source: &'static str) { include_str!("../../../.github/workflows/check.yml") }
 
 fn deployed_workflow() -> (source: &'static str) { include_str!("../../../.github/workflows/release.yml") }
@@ -319,11 +321,16 @@ mod native {
             .position(|step| *step == "./.github/actions/native-check")
             .unwrap();
         assert!(source_arguments(
-            &commands[..2],
-            &["actions/checkout", "jdx/mise-action"]
+            &commands[..3],
+            &[
+                "actions/checkout",
+                "chrono-harness/chrono-harness-cache",
+                "jdx/mise-action"
+            ]
         ));
-        assert!(commands[2].contains(".chrono-harness/ci/prepare-cargo"));
-        assert_eq!(build, 3);
+        assert!(commands[3].contains(".chrono-harness/ci/prepare-cargo \"$CHRONO_CACHE_EXECUTABLE\""));
+        assert!(native_cargo_setup().contains(r#"ln -s "$1" .chrono-harness/bin/chrono-cache"#));
+        assert_eq!(build, 4);
         assert_eq!(commands.get(build + 1), Some(&"./check.sh verify"));
         assert_eq!(commands.get(build + 2), Some(&"actions/upload-artifact"));
         assert!(commands.last().unwrap().contains("debug/incremental"));
