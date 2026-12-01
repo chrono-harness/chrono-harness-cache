@@ -13,6 +13,9 @@ updates:
       chrono-host-bootstrap:
         patterns:
         - chrono-harness/chrono-harness-host-bootstrap
+      chrono-host-release:
+        patterns:
+        - chrono-harness/chrono-harness-host-release
       chrono-runner:
         patterns:
         - chrono-harness/chrono-harness-runner
