@@ -1538,6 +1538,57 @@ fn grouped_archive_is_readable_and_failed_updates_preserve_it() {
     assert_eq!(receipt["sha256"], hex::encode(Sha256::digest(&first)));
     assert!(receipt["group_sizes"]["first"].as_u64().unwrap() > 0);
     assert!(receipt["group_sizes"]["second"].as_u64().unwrap() > 0);
+    let staged = root.join("reader-output");
+    let unpack = |value: &Value| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .arg("unpack-files")
+            .arg("--archive")
+            .arg(&dest)
+            .arg("--output")
+            .arg(&staged)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(value).unwrap())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let identity = json!({"bytes": receipt["bytes"], "sha256": receipt["sha256"],
+        "manifest_path":"index.json", "manifest_max_bytes":7});
+    for (key, wrong) in [
+        ("bytes", json!(0)),
+        ("sha256", json!("0".repeat(64))),
+        ("manifest_path", json!("missing.json")),
+        ("manifest_max_bytes", json!(6)),
+    ] {
+        let mut bad = identity.clone();
+        bad[key] = wrong;
+        assert_eq!(unpack(&bad).status.code(), Some(2));
+        assert!(!staged.exists());
+    }
+    let accepted = unpack(&identity);
+    assert!(accepted.status.success(), "{accepted:?}");
+    let restored: Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    assert_eq!(restored["members"], 3);
+    assert_eq!(fs::read(staged.join("nested/alpha")).unwrap(), contents);
+    assert_eq!(
+        fs::metadata(staged.join("nested/alpha"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o751
+    );
+    assert_eq!(fs::read(staged.join("index.json")).unwrap(), br#"{"v":1}"#);
+    fs::write(staged.join("beta"), b"already installed").unwrap();
+    assert_eq!(unpack(&identity).status.code(), Some(2));
+    assert_eq!(fs::read(staged.join("beta")).unwrap(), b"already installed");
     let listing = Command::new("tar").arg("-tzf").arg(&dest).output().unwrap();
     assert!(listing.status.success(), "{listing:?}");
     assert_eq!(listing.stdout, b"index.json\nnested/alpha\nbeta\n");

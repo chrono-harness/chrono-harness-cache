@@ -27,3 +27,5 @@
 运行 `mise run harness-maintain-checks` 会核对固定汇总报告。报告创建已满 24 小时，且所有读者、交付和诊断义务都已结束时，维护释放当前引用，随后的有界轮次回收原件。
 
 在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list cache` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+
+用 `chrono-cache unpack-files --archive ARCHIVE --output DIRECTORY` 将已核对的归档展开到新的暂存目录。标准输入 JSON 的 `bytes` 和 `sha256` 指定压缩包身份，`manifest_path` 和 `manifest_max_bytes` 指定首个常规成员及其大小上限。其余常规成员保留相对路径、字节和权限。成功后返回包含清单在内的 `members` 数量、压缩字节数和摘要。调用方提供已存在的父目录。提交整个暂存目录时保全同名的已有目的地。

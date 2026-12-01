@@ -1272,6 +1272,9 @@ fn prepare_inputs(
 
 #[cfg(not(verus_keep_ghost))]
 pub fn dispatch(args: &[String]) -> Result<String, String> {
+    if args.first().map(String::as_str) == Some("unpack-files") {
+        return archive::unpack(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("pack-files") {
         return archive::dispatch(&args[1..]);
     }
