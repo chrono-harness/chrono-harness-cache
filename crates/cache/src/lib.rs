@@ -422,6 +422,8 @@ mod freshness;
 #[cfg(not(verus_keep_ghost))]
 mod probe;
 #[cfg(not(verus_keep_ghost))]
+mod record_stage;
+#[cfg(not(verus_keep_ghost))]
 mod recovery;
 #[cfg(not(verus_keep_ghost))]
 mod retention;
@@ -1272,6 +1274,9 @@ fn prepare_inputs(
 
 #[cfg(not(verus_keep_ghost))]
 pub fn dispatch(args: &[String]) -> Result<String, String> {
+    if args.first().map(String::as_str) == Some("stage-records") {
+        return record_stage::dispatch(&args[1..]).map_err(|e| e.to_string());
+    }
     if args.first().map(String::as_str) == Some("install-groups") {
         return archive::install(&args[1..]);
     }
