@@ -19,6 +19,7 @@ serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 libc = "0.2"
 tempfile = "3"
+rawzip = "0.5.3"
 
 [[bin]]
 name = "chrono-cache-test-cli"

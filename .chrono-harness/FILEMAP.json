@@ -4,6 +4,31 @@
   "status": "proposed",
   "files": [
     {
+      "path": "crates/cache/src/zip_records.rs",
+      "owner": "cache",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:cache-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/cache/src/verified_planner.rs",
+            "operation": "verify.cache-planner"
+          },
+          {
+            "path": "crates/cache-tests/tests/verified_planner.rs",
+            "operation": "verify.cache-planner-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/cache/src/record_stage.rs",
       "owner": "cache",
       "surface": "product",

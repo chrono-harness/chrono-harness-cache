@@ -16,6 +16,9 @@ mod files;
 #[cfg(verus_keep_ghost)]
 #[path = "record_stage.rs"]
 mod record_stage;
+#[cfg(verus_keep_ghost)]
+#[path = "zip_records.rs"]
+mod zip_records;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::files::accepts_relative;
 #[cfg(verus_keep_ghost)]
