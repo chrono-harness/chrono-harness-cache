@@ -10,6 +10,13 @@ pub fn complete_member(expected: u64, unread: u64, final_size: u64, same_file: b
     unread == 0 && expected == final_size && same_file
 }
 
+/// Only the designated regular manifest may open a staged archive.
+pub fn accepts_manifest(named: bool, regular: bool, bytes: u64, limit: u64) -> (ok: bool)
+    ensures ok == (named && regular && 0 < bytes <= limit),
+{
+    named && regular && 0 < bytes && bytes <= limit
+}
+
 /// Propagate an incomplete archive without invoking the destination writer.
 pub fn publish_archive<A, V, E, P: FnOnce(A) -> Result<V, E>>(
     ready: Result<A, E>, publish: P,
@@ -29,15 +36,15 @@ pub fn publish_archive<A, V, E, P: FnOnce(A) -> Result<V, E>>(
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use super::{complete_member, publish_archive};
+    use super::{accepts_manifest, complete_member, publish_archive};
     use crate::files::{file_identity, relative_path};
     use flate2::{Compression, GzBuilder};
     use rustix::fs::{Mode, OFlags, open, openat};
     use serde::Deserialize;
     use std::collections::{BTreeMap, BTreeSet};
-    use std::fs::{File, Metadata};
+    use std::fs::{self, File, Metadata};
     use std::io::{self, Read, Seek, Write};
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::Path;
     use tar::{Builder, Header};
     use tempfile::NamedTempFile;
@@ -224,6 +231,111 @@ mod native {
         })
     }
 
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct UnpackRequest {
+        sha256: String,
+        bytes: u64,
+        manifest_path: String,
+        manifest_max_bytes: u64,
+    }
+
+    fn stage_files(archive: &mut File, directory: &Path, request: &UnpackRequest) -> Result<u64> {
+        archive.rewind()?;
+        let mut decoder = flate2::read::GzDecoder::new(archive);
+        let mut tar = tar::Archive::new(&mut decoder);
+        let mut count: u64 = 0;
+        for entry in tar.entries()? {
+            let mut entry = entry?;
+            let name = std::str::from_utf8(&entry.path_bytes())?.to_owned();
+            admit_name(&name)?;
+            let regular = entry.header().entry_type() == tar::EntryType::Regular;
+            let size = entry.size();
+            if count == 0
+                && !accepts_manifest(
+                    name == request.manifest_path,
+                    regular,
+                    size,
+                    request.manifest_max_bytes,
+                )
+            {
+                return Err("missing or invalid cache archive manifest".into());
+            }
+            if !regular {
+                return Err(format!("unexpected archive member type: {name}").into());
+            }
+            let output = directory.join(name);
+            fs::create_dir_all(output.parent().ok_or("missing archive member directory")?)?;
+            let mut file = File::create_new(output)?;
+            if io::copy(&mut entry, &mut file)? != size {
+                return Err("incomplete cache archive member".into());
+            }
+            file.set_permissions(fs::Permissions::from_mode(entry.header().mode()? & 0o777))?;
+            count = count
+                .checked_add(1)
+                .ok_or("archive member count overflow")?;
+        }
+        if count == 0 {
+            return Err("empty cache archive".into());
+        }
+        // The tar terminator can precede the gzip footer.
+        io::copy(&mut decoder, &mut io::sink())?;
+        Ok(count)
+    }
+
+    fn unpack(input: &Path, output: &Path, request: UnpackRequest) -> Result<String> {
+        admit_name(&request.manifest_path)?;
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let mut file = File::from(open(input, flags, Mode::empty())?);
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() != request.bytes {
+            return Err("cache archive length differs".into());
+        }
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        // Capture and authenticate the same bytes the tar reader will consume.
+        let mut captured = NamedTempFile::new_in(parent)?;
+        let copied = io::copy(&mut (&mut file).take(request.bytes), captured.as_file_mut())?;
+        if copied != request.bytes
+            || file.read(&mut [0; 1])? != 0
+            || file_identity(captured.path())?.0 != request.sha256
+        {
+            return Err("cache archive digest or length differs".into());
+        }
+        let stage = tempfile::tempdir_in(parent)?;
+        let ready =
+            stage_files(captured.as_file_mut(), stage.path(), &request).map(|count| (stage, count));
+        publish_archive(ready, |(stage, count)| {
+            rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                stage.path(),
+                rustix::fs::CWD,
+                output,
+                rustix::fs::RenameFlags::NOREPLACE,
+            )?;
+            Ok(format!(
+                "{}\n",
+                serde_json::json!({"members":count,"sha256":request.sha256,"bytes":request.bytes})
+            ))
+        })
+    }
+
+    pub(super) fn unpack_command(args: &[String]) -> Result<String> {
+        let [archive, source, dest, output] = args else {
+            return Err("expected unpack-files --archive ARCHIVE --output DIRECTORY".into());
+        };
+        if archive != "--archive" || dest != "--output" {
+            return Err("expected unpack-files --archive ARCHIVE --output DIRECTORY".into());
+        }
+        unpack(
+            Path::new(source),
+            Path::new(output),
+            serde_json::from_reader(io::stdin().lock())?,
+        )
+    }
+
     pub(super) fn dispatch(args: &[String]) -> Result<String> {
         let [host, root, destination, output] = args else {
             return Err("expected pack-files --host-root DIR --output ARCHIVE".into());
@@ -242,4 +354,9 @@ mod native {
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     native::dispatch(args).map_err(|e| e.to_string())
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn unpack(args: &[String]) -> Result<String, String> {
+    native::unpack_command(args).map_err(|e| e.to_string())
 }
