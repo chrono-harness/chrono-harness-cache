@@ -852,6 +852,59 @@ fn restore_policy_is_bound_without_consumer_list_order() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn index_digest_hashes_the_git_index_and_rejects_empty_selections() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result.stderr);
+        result.stdout
+    };
+    git(&["init", "-q"]);
+    let name = "Directory.Build.new\nprops";
+    std::fs::write(root.join(name), b"one").unwrap();
+    std::fs::write(root.join("other"), b"unrelated").unwrap();
+    git(&["add", "--", name, "other"]);
+
+    let binary = std::env::var_os("CHRONO_CACHE_RELEASE_BINARY")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_chrono-cache-test-cli").into());
+    let invoke = |cwd: &std::path::Path, patterns: &[&str]| {
+        Command::new(&binary)
+            .args(["index-digest", "--host-root"])
+            .arg(cwd)
+            .args(patterns)
+            .output()
+            .unwrap()
+    };
+    let patterns = ["Directory.Build.*", "absent", "Directory.Build.*"];
+    let reference = git(&["ls-files", "-s", "-z", "--", ":(glob)Directory.Build.*"]);
+    let initial = invoke(root, &patterns);
+    assert!(initial.status.success());
+    assert_eq!(
+        initial.stdout,
+        format!("{}\n", hex::encode(Sha256::digest(reference))).as_bytes()
+    );
+    std::fs::write(root.join(name), b"two").unwrap();
+    assert_eq!(invoke(root, &patterns).stdout, initial.stdout);
+    git(&["add", "--", name]);
+    assert_ne!(invoke(root, &patterns).stdout, initial.stdout);
+    let outside = tempfile::tempdir().unwrap();
+    for failed in [
+        invoke(root, &[]),
+        invoke(root, &["absent"]),
+        invoke(outside.path(), &patterns),
+    ] {
+        assert_eq!(failed.status.code(), Some(2));
+        assert!(failed.stdout.is_empty());
+    }
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn file_key_uses_the_raw_file_bytes_and_namespace() {
     let root = tempfile::tempdir().unwrap();
     let input = root.path().join("lock");
