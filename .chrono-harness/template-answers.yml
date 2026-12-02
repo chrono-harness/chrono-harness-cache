@@ -1,5 +1,71 @@
-_commit: v0.1.56
+_commit: v0.1.67
 _src_path: gh:chrono-harness/chrono-harness-copier
+check_landed_dependencies: false
+dependabot_auto_merge: true
+dependabot_updates:
+-   directories:
+    - /
+    - /.chrono-harness/ci/fixed-components
+    groups:
+        chrono-cache:
+            patterns:
+            - chrono-harness/chrono-harness-cache
+        chrono-ci:
+            patterns:
+            - chrono-harness/chrono-harness-ci
+        chrono-diagnostics:
+            patterns:
+            - chrono-harness/chrono-harness-diagnostics
+        chrono-host-bootstrap:
+            patterns:
+            - chrono-harness/chrono-harness-host-bootstrap
+        chrono-host-release:
+            patterns:
+            - chrono-harness/chrono-harness-host-release
+        chrono-judge-ci:
+            patterns:
+            - chrono-harness/chrono-harness-judge-ci
+        chrono-judge-filemap:
+            patterns:
+            - chrono-harness/chrono-harness-judge-filemap
+        chrono-judge-projects:
+            patterns:
+            - chrono-harness/chrono-harness-judge-projects
+        chrono-judge-registration:
+            patterns:
+            - chrono-harness/chrono-harness-judge-registration
+        chrono-judge-routes:
+            patterns:
+            - chrono-harness/chrono-harness-judge-routes
+        chrono-runner:
+            patterns:
+            - chrono-harness/chrono-harness-runner
+        chrono-worktree:
+            patterns:
+            - chrono-harness/chrono-harness-worktree
+        github-actions:
+            patterns:
+            - '*'
+    package-ecosystem: github-actions
+    schedule:
+        interval: daily
+-   directories:
+    - /crates/cache
+    - /crates/cache-tests
+    groups:
+        cargo:
+            exclude-patterns:
+            - vstd
+            - verus_*
+            patterns:
+            - '*'
+        verus:
+            patterns:
+            - vstd
+            - verus_*
+    package-ecosystem: cargo
+    schedule:
+        interval: daily
 dev_branch: dev
 expire_local_check_slots:
 - .chrono-harness/state/collection/check.json
@@ -35,12 +101,7 @@ release_plan: {}
 repository: chrono-harness/chrono-harness-cache
 required_check: check
 strict_host_adapters:
-  verus_macro_crate: verus_builtin_macros
+    verus_macro_crate: verus_builtin_macros
 tool_install_channels: pinned
 tool_versions:
-  chrono-ci: v0.1.11
-install_resolver_artifact: {"version": "0.1.1", "linux_sha256": "8fd9f01086ad928167f2a6a0db1f6277ffc9c60cbfaf5b1994de946044040058", "macos_sha256": "ff5dd4a2943b672b7fd2f1450c4a1e27dd181cbefe12536c92c75a06dd84d63e"}
-dependabot_auto_merge: true
-dependabot_updates:
-- {"package-ecosystem": "github-actions", "directories": ["/", "/.chrono-harness/ci/fixed-components"], "schedule": {"interval": "daily"}, "groups": {"chrono-cache": {"patterns": ["chrono-harness/chrono-harness-cache"]}, "chrono-ci": {"patterns": ["chrono-harness/chrono-harness-ci"]}, "chrono-host-bootstrap": {"patterns": ["chrono-harness/chrono-harness-host-bootstrap"]}, "chrono-runner": {"patterns": ["chrono-harness/chrono-harness-runner"]}, "chrono-host-release": {"patterns": ["chrono-harness/chrono-harness-host-release"]}, "chrono-diagnostics": {"patterns": ["chrono-harness/chrono-harness-diagnostics"]}, "chrono-judge-ci": {"patterns": ["chrono-harness/chrono-harness-judge-ci"]}, "chrono-judge-filemap": {"patterns": ["chrono-harness/chrono-harness-judge-filemap"]}, "chrono-judge-projects": {"patterns": ["chrono-harness/chrono-harness-judge-projects"]}, "chrono-judge-registration": {"patterns": ["chrono-harness/chrono-harness-judge-registration"]}, "chrono-judge-routes": {"patterns": ["chrono-harness/chrono-harness-judge-routes"]}, "chrono-worktree": {"patterns": ["chrono-harness/chrono-harness-worktree"]}, "github-actions": {"patterns": ["*"]}}}
-- {"package-ecosystem": "cargo", "schedule": {"interval": "daily"}, "groups": {"cargo": {"patterns": ["*"], "exclude-patterns": ["vstd", "verus_*"]}, "verus": {"patterns": ["vstd", "verus_*"]}}, "directories": ["/crates/cache", "/crates/cache-tests"]}
+    chrono-ci: v0.1.11
