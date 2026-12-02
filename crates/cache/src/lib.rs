@@ -96,6 +96,25 @@ pub fn registered_name(raw: &[u8]) -> (valid: bool)
     true
 }
 
+/// Hash exactly the selected index bytes after Git succeeds with at least one entry.
+pub fn index_digest<D, H: FnOnce(Vec<u8>) -> D>(
+    success: bool, listing: Vec<u8>, hash: H,
+) -> (out: Option<D>)
+    requires hash.requires((listing,)),
+    ensures
+        out.is_some() == (success && listing@.len() > 0),
+        match out {
+            Some(value) => hash.ensures((listing,), value),
+            None => true,
+        },
+{
+    if success && !listing.is_empty() {
+        Some(hash(listing))
+    } else {
+        None
+    }
+}
+
 /// Preserve an existing cache namespace when the input is identified by its raw digest.
 pub fn raw_file_key(prefix: &str, digest: &str) -> (key: Option<String>)
     ensures
@@ -1293,6 +1312,34 @@ pub fn dispatch(args: &[String]) -> Result<String, String> {
     }
     if args.first().map(String::as_str) == Some("pack-files") {
         return archive::dispatch(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("index-digest") {
+        let [_, host, root, patterns @ ..] = args else {
+            return Err("expected index-digest --host-root DIR GLOB...".into());
+        };
+        if host != "--host-root" || patterns.is_empty() {
+            return Err("expected index-digest --host-root DIR GLOB...".into());
+        }
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(["ls-files", "--stage", "-z", "--"])
+            .args(patterns.iter().map(|pattern| format!(":(glob){pattern}")))
+            .output()
+            .map_err(|error| format!("git ls-files: {error}"))?;
+        let digest = index_digest(output.status.success(), output.stdout, |bytes| {
+            sha256(&bytes)
+        })
+        .ok_or_else(|| {
+            if output.status.success() {
+                "patterns select no tracked file".to_owned()
+            } else {
+                format!(
+                    "git ls-files: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )
+            }
+        })?;
+        return Ok(format!("{digest}\n"));
     }
     if args.first().map(String::as_str) == Some("file-key") {
         let [_, host, root, prefix, file] = args else {

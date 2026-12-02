@@ -2,6 +2,8 @@
 
 计算、恢复和封存构建缓存。
 
+用 `chrono-cache index-digest --host-root DIR GLOB...` 计算所选 Git 索引项的 SHA-256。每个参数使用 Git glob 语义。摘要涵盖文件模式、对象 ID、暂存编号、原始路径和 NUL 分隔符。没有命中或 Git 读取失败时返回 2。
+
 兼容已有单文件缓存键时，运行 `chrono-cache file-key --host-root DIR PREFIX FILE`。它读取宿主下的相对文件，输出由前缀、连字符和原始文件字节的 SHA-256 组成的一行。
 
 用 `chrono-cache pack-files --host-root DIR --output ARCHIVE` 传送已经选定的缓存文件。标准输入为 JSON，`fingerprint` 是写入 gzip 文件名的 64 位小写十六进制摘要，`manifest_path` 和 `manifest` 指定 tar 的首个条目及其 UTF-8 正文。`groups` 按顺序提供 `{"id":"group","paths":["relative/file"]}`。成员保留正文与权限。成功后 stdout 返回归档 `bytes`、`sha256` 和各组刷新压缩流后的 `group_sizes`。归档写入已存在的输出目录，输入或封装失败时保留旧归档。
