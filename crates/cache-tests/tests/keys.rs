@@ -886,7 +886,7 @@ fn index_digest_hashes_the_git_index_and_rejects_empty_selections() {
     assert!(initial.status.success());
     assert_eq!(
         initial.stdout,
-        format!("{:x}\n", Sha256::digest(reference)).as_bytes()
+        format!("{}\n", hex::encode(Sha256::digest(reference))).as_bytes()
     );
     std::fs::write(root.join(name), b"two").unwrap();
     assert_eq!(invoke(root, &patterns).stdout, initial.stdout);
