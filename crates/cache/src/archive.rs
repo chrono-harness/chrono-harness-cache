@@ -2,7 +2,38 @@
 #![allow(unexpected_cfgs)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use super::text::exec_same_text;
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_planner::text::exec_same_text;
+
 verus! {
+enum InstallLock {
+    Blocking,
+    Try,
+}
+
+/// Select the lock mode only for the documented install-groups argument forms.
+fn select_install_lock(args: &[String]) -> (mode: Option<InstallLock>)
+    ensures mode == if args@.len() >= 4 && args@[0]@ == "--stage"@ && args@[2]@ == "--host-root"@ {
+        if args@.len() == 4 { Some(InstallLock::Blocking) }
+        else if args@.len() == 5 && args@[4]@ == "--try-lock"@ { Some(InstallLock::Try) }
+        else { None }
+    } else { None },
+{
+    if args.len() < 4
+        || !exec_same_text(args[0].as_str(), "--stage")
+        || !exec_same_text(args[2].as_str(), "--host-root")
+    {
+        return None;
+    }
+    match args.len() {
+        4 => Some(InstallLock::Blocking),
+        5 if exec_same_text(args[4].as_str(), "--try-lock") => Some(InstallLock::Try),
+        _ => None,
+    }
+}
+
 /// Check the observed file length and identity on both sides of the streamed copy.
 pub fn complete_member(expected: u64, unread: u64, final_size: u64, same_file: bool) -> (ok: bool)
     ensures ok == (unread == 0 && expected == final_size && same_file),
@@ -43,10 +74,14 @@ pub fn publish_archive<A, V, E, P: FnOnce(A) -> Result<V, E>>(
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use super::{accepts_manifest, complete_member, group_compatible, publish_archive};
+    use super::{
+        InstallLock, accepts_manifest, complete_member, group_compatible, publish_archive,
+        select_install_lock,
+    };
     use crate::files::{file_identity, relative_path};
     use flate2::{Compression, GzBuilder};
-    use rustix::fs::{Mode, OFlags, open, openat};
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open, openat};
+    use rustix::io::Errno;
     use serde::Deserialize;
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs::{self, File, Metadata};
@@ -501,10 +536,24 @@ mod native {
         Ok(())
     }
 
-    fn install_groups(stage: &Path, target: &Path, request: InstallRequest) -> Result<String> {
-        let stage = File::from(open(stage, directory_flags(), Mode::empty())?);
+    fn install_groups(
+        stage: &Path,
+        target: &Path,
+        request: InstallRequest,
+        lock: InstallLock,
+    ) -> Result<String> {
+        let operation = match lock {
+            InstallLock::Blocking => FlockOperation::LockExclusive,
+            InstallLock::Try => FlockOperation::NonBlockingLockExclusive,
+        };
         let target = File::from(open(target, directory_flags(), Mode::empty())?);
-        rustix::fs::flock(&target, rustix::fs::FlockOperation::LockExclusive)?;
+        match flock(&target, operation) {
+            Err(Errno::WOULDBLOCK) if matches!(lock, InstallLock::Try) => {
+                return Err("cache installation lock is held".into());
+            }
+            result => result?,
+        }
+        let stage = File::from(open(stage, directory_flags(), Mode::empty())?);
         let mut names = BTreeSet::new();
         let mut ids = BTreeSet::new();
         let mut accepted = Vec::new();
@@ -548,16 +597,14 @@ mod native {
     }
 
     pub(super) fn install_command(args: &[String]) -> Result<String> {
-        let [staged, stage, host, target] = args else {
-            return Err("expected install-groups --stage DIRECTORY --host-root DIRECTORY".into());
-        };
-        if staged != "--stage" || host != "--host-root" {
-            return Err("expected install-groups --stage DIRECTORY --host-root DIRECTORY".into());
-        }
+        let lock = select_install_lock(args).ok_or(
+            "expected install-groups --stage DIRECTORY --host-root DIRECTORY [--try-lock]",
+        )?;
         install_groups(
-            Path::new(stage),
-            Path::new(target),
+            Path::new(&args[1]),
+            Path::new(&args[3]),
             serde_json::from_reader(io::stdin().lock())?,
+            lock,
         )
     }
 

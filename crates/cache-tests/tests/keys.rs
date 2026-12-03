@@ -1766,6 +1766,101 @@ fn installing_groups_keeps_conflicts_and_completes_compatible_siblings() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn installing_groups_try_lock_refuses_contention_and_retries() {
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir().unwrap();
+    let stage = temp.path().join("staged");
+    let live = temp.path().join("live");
+    fs::create_dir_all(stage.join("nested")).unwrap();
+    fs::create_dir(&live).unwrap();
+    fs::write(stage.join("nested/artifact"), b"staged artifact").unwrap();
+    fs::write(live.join("local"), b"live artifact").unwrap();
+    let request = json!({"groups":[{"id":"A","paths":["nested/artifact"]}]});
+    let start = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .current_dir(temp.path())
+            .arg("install-groups")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &request).unwrap();
+        child
+    };
+    for args in [
+        &["--try-lock", "--stage", "staged", "--host-root", "live"][..],
+        &["--stage", "staged", "--try-lock", "--host-root", "live"],
+        &[
+            "--stage",
+            "staged",
+            "--host-root",
+            "live",
+            "--try-lock",
+            "--try-lock",
+        ],
+        &[
+            "--stage",
+            "staged",
+            "--host-root",
+            "live",
+            "--try-lock=true",
+        ],
+    ] {
+        let output = start(args).wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("expected install-groups"));
+    }
+
+    let lock = fs::File::open(&live).unwrap();
+    lock.try_lock().unwrap();
+    let args = ["--stage", "staged", "--host-root", "live", "--try-lock"];
+    let child = start(&args);
+    let (done, completed) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let output = child.wait_with_output();
+        done.send(()).unwrap();
+        output
+    });
+    if completed.recv_timeout(Duration::from_secs(5)).is_err() {
+        drop(lock);
+        panic!(
+            "install-groups waited for the lock: {:?}",
+            waiter.join().unwrap()
+        );
+    }
+    let refused = waiter.join().unwrap().unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("cache installation lock is held"));
+    assert_eq!(fs::read_dir(&live).unwrap().count(), 1);
+    assert_eq!(fs::read(live.join("local")).unwrap(), b"live artifact");
+    assert_eq!(
+        fs::read(stage.join("nested/artifact")).unwrap(),
+        b"staged artifact"
+    );
+
+    drop(lock);
+    let installed = start(&args).wait_with_output().unwrap();
+    assert!(installed.status.success(), "{installed:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&installed.stdout).unwrap(),
+        json!({"restored":["A"],"installed":1})
+    );
+    assert_eq!(
+        fs::read(live.join("nested/artifact")).unwrap(),
+        b"staged artifact"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn staged_records_remember_conflicts_and_enforce_snapshot_limits() {
     use std::os::unix::fs::symlink;
     use std::process::{Command, Stdio};
