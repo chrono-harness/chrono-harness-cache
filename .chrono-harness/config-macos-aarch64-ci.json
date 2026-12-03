@@ -160,7 +160,7 @@
         "id": "chrono-ci",
         "location": ".chrono-harness/bin/chrono-ci",
         "presence": "present",
-        "sha256": "cf7ae79dbdf75a47bd6a241b78cb771c2a316726ffcc2d52a4cb0b086fc35262"
+        "sha256": "a94a1205a65a5b0077c1d96ff326372ab7b047e3a9cad72421798c098881930c"
       },
       {
         "id": "chrono-judge-ci",
