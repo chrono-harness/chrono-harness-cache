@@ -29,7 +29,7 @@
   "units": {
     "cache": {
       "name": "Cache / proofs and consumers",
-      "runs_on": "ubuntu-24.04",
+      "runs_on": "macos-15",
       "timeout_minutes": 45,
       "bootstrap": [
         "/bin/sh",
