@@ -665,7 +665,7 @@
         "id": "native-usr-bin-ar",
         "location": "/usr/bin/ar",
         "presence": "present",
-        "sha256": "6452af2eea333b8c65e1adb92964fc8f97863ab003fa13f9d12bff5345cd7dbe",
+        "sha256": "b915d4505160f07a77be56ae2a8d50b9df4a4a8b2875c81fc00ec79470054eac",
         "length": 55792,
         "system_alias": {
           "platform": "linux-x86_64",
@@ -682,7 +682,7 @@
         "id": "native-usr-bin-as",
         "location": "/usr/bin/as",
         "presence": "present",
-        "sha256": "21aff249b692b5c31a44007491f922dcb49f41323e362c57d2ada3f52eddb7f0",
+        "sha256": "bdf8b7e09a08c8923151a2faacb93c489f712bad4d523978b357342f2bfb193c",
         "length": 745768,
         "system_alias": {
           "platform": "linux-x86_64",
@@ -740,7 +740,7 @@
         "id": "native-usr-bin-ld",
         "location": "/usr/bin/ld",
         "presence": "present",
-        "sha256": "e9ceb054c12207970f2726dfc07e9a66b411602748628baf27399f02a9bbb31b",
+        "sha256": "53573e462af34c7f18048f8f497cc1c8ce586ce398148f40e222d33b58459abb",
         "length": 1359128,
         "system_alias": {
           "platform": "linux-x86_64",
