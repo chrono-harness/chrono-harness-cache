@@ -66,9 +66,9 @@ pub fn deployed_ci_installer() -> (source: &'static str) {
 }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "9bd88f5e7030540b61520c6945e140f7d7e442736b2e8196b1b27d48497b5ffb"@),
+    ensures accepted == (digest@ == "28f55e8bd4ef7df3062f164532476bd37fee27642596d684f3945a41089fe64a"@),
 {
-    *digest == "9bd88f5e7030540b61520c6945e140f7d7e442736b2e8196b1b27d48497b5ffb".to_string()
+    *digest == "28f55e8bd4ef7df3062f164532476bd37fee27642596d684f3945a41089fe64a".to_string()
 }
 
 }
@@ -98,10 +98,16 @@ mod native {
                 "chrono-host-bootstrap",
                 "CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE",
             ),
+            ("chrono-harness", "CHRONO_CI_HARNESS_EXECUTABLE"),
             ("chrono-worktree", "CHRONO_CI_WORKTREE_EXECUTABLE"),
             ("chrono-diagnostics", "CHRONO_CI_DIAGNOSTICS_EXECUTABLE"),
             ("chrono-judge-ci", "CHRONO_CI_JUDGE_CI_EXECUTABLE"),
             ("chrono-judge-routes", "CHRONO_CI_JUDGE_ROUTES_EXECUTABLE"),
+            (
+                "chrono-judge-registration",
+                "CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE",
+            ),
+            ("chrono-judge-filemap", "CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE"),
         ] {
             assert!(source.contains(&format!("{command}) executable=${{{variable}:?")));
         }
@@ -109,7 +115,7 @@ mod native {
             source.contains(r#""$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable""#)
         );
         assert!(source.contains(r#""$stage/mise.toml""#));
-        assert!(source.contains("(http:verus|http:chrono-inputs|http:chrono-ci|http:chrono-harness|http:chrono-judge-registration|http:chrono-judge-projects|http:chrono-judge-filemap)"));
+        assert!(source.contains("(http:verus|http:chrono-judge-projects|http:chrono-ci|http:chrono-inputs)"));
         assert!(
             source.contains("set -- chrono-harness chrono-worktree chrono-diagnostics chrono-ci ")
         );
