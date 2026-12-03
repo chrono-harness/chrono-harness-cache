@@ -183,7 +183,9 @@ chrono-instructions event-format 写出 v6。省略 model 时写 unknown。event
 
 ## collaboration.github-contribution
 
-Issue 正文说清问题或期望结果，PR 正文说清改动及其影响。正文不记操作流水账，禁止粘贴代码、大段日志或大量数据。需要佐证时链接到对应的文件、差异、检查或附件。每个 agent 开始处理某个 Issue 时，立即在该 Issue 下用一两句话留言，说明自己接手的具体工作。多个 agent 参与时各自写明分工。新功能、路线图、工程任务和缺陷修复等研发 Issue 正文必须将每个验收结果写成单独的 `- [ ]` 任务项，至少一项，验证后逐项勾选。写 Issue 时按需使用 ASCII 图，让第一次接手的人能从图中回答这个 Issue 要说明的具体问题。读者还需要猜哪一点，就在图中补清楚。Issue 分类、工作分支命名、PR 标题、关联与关闭时机遵循本规则的完整说明。先读取负责仓登记的目标分支、标签、检查和交付要求。宿主可按本规则 ID 独立选择；工作事件另由 collaboration.github-agent-identity 定义。
+Issue 正文说清问题或期望结果，PR 正文说清改动及其影响。正文不记操作流水账，禁止粘贴代码、大段日志或大量数据。需要佐证时链接到对应的文件、差异、检查或附件。每个 agent 开始处理某个 Issue 时，立即在该 Issue 下用一两句话留言，说明自己接手的具体工作。多个 agent 参与时各自写明分工。新功能、路线图、工程任务和缺陷修复等研发 Issue 正文必须将每个验收结果写成单独的 `- [ ]` 任务项，至少一项，验证后逐项勾选。负责交付的 agent 在报告完工前逐个核对本次工作的相关 Issue。某项 Issue 的全部验收条件满足后，立即附上证据并确认 GitHub 已将该 Issue 关闭。仍开放就以“已完成”关闭并回读状态。仍有待验项的 Issue 保持开放，写明剩余条件和下一步。写 Issue 时按需使用 ASCII 图，让第一次接手的人能从图中回答这个 Issue 要说明的具体问题。读者还需要猜哪一点，就在图中补清楚。Issue 分类、工作分支命名、PR 标题、关联与关闭时机遵循本规则的完整说明。先读取负责仓登记的目标分支、标签、检查和交付要求。宿主可按本规则 ID 独立选择；工作事件另由 collaboration.github-agent-identity 定义。
+
+确认问题来自上游后，如果现有权限允许提交修复，就在上游修复、验证并提 PR。如果缺少提交修复的权限，就在上游新建或复用报告同一问题的 Issue，并在发现问题的本仓新建或复用跟踪 Issue。用本仓 Issue 链接上游 Issue，写明本仓受影响的行为，以及如何验证恢复。
 
 [GitHub 贡献约定](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/docs/contributing.md)
 
