@@ -32,9 +32,9 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: chrono-harness/chrono-harness-cache@d8cd2d2c6eb15baa23bcdd3a2f59266dcf45d986
         id: cache
-      - uses: chrono-harness/chrono-harness-ci@0a739c4b74da1980a0ca202d5671a13e35ecac2e
+      - uses: chrono-harness/chrono-harness-ci@component-actions/stable
         id: ci
-      - uses: chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c
+      - uses: chrono-harness/chrono-harness-runner@7fcccd5d4488896c4044acffeba5a511532a8ff8
         id: runner
         with:
           add-to-path: 'true'

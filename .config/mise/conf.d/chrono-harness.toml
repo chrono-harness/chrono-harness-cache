@@ -13,11 +13,11 @@ linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-cache/rele
 macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-cache/releases/download/v0.1.11/chrono-cache-macos-aarch64", checksum = "sha256:051dc2d99c0517761dc4278420881baac72e823f2fe98133379e01f5c6873e7c" }
 
 [tools."http:chrono-ci"]
-version = "0.1.17-alpha.4"
+version = "0.1.17"
 bin = "chrono-ci"
 [tools."http:chrono-ci".platforms]
-linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-ci/releases/download/v0.1.17-alpha.4/chrono-ci-linux-x86_64", checksum = "sha256:dcf100d8734f995e8be8d428201d61ab9444f30f0cc49cbfc0bae816ccc9de18" }
-macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-ci/releases/download/v0.1.17-alpha.4/chrono-ci-macos-aarch64", checksum = "sha256:a94a1205a65a5b0077c1d96ff326372ab7b047e3a9cad72421798c098881930c" }
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-ci/releases/download/v0.1.17/chrono-ci-linux-x86_64", checksum = "sha256:142be8817a80686f4526b811f638bd0cc91f7dffc92110551bafdce934128d4c" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-ci/releases/download/v0.1.17/chrono-ci-macos-aarch64", checksum = "sha256:acb0913f26b2f69a231c1440d8ecb3b1500e9ee6ae3e8843b69ad94491fade10" }
 
 [tools."http:chrono-diagnostics"]
 version = "0.1.8"
