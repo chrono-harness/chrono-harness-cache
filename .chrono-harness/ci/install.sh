@@ -25,7 +25,7 @@ if [ "$hosted" = 1 ]; then
     # Keep the pinned asset and checksum, but request a fresh release redirect.
     request=${stage##*/}
     awk '
-        /^\[tools\./ { selected = ($0 ~ /^\[tools\."(http:verus|http:chrono-judge-projects|http:chrono-ci|http:chrono-inputs)"(\]|\.)/) }
+        /^\[tools\./ { selected = ($0 ~ /^\[tools\."(http:verus|http:chrono-ci|http:chrono-inputs)"(\]|\.)/) }
         selected { print }
     ' .config/mise/conf.d/chrono-harness.toml |
         sed "s|url = \"\(https://github\.com/[^\"?#]*\)\"|url = \"\1?request=$request\"|" \
@@ -74,6 +74,7 @@ for tool do
             chrono-judge-ci) executable=${CHRONO_CI_JUDGE_CI_EXECUTABLE:?missing fixed chrono-judge-ci from the installation Action} ;;
             chrono-judge-routes) executable=${CHRONO_CI_JUDGE_ROUTES_EXECUTABLE:?missing fixed chrono-judge-routes from the installation Action} ;;
             chrono-judge-registration) executable=${CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE:?missing fixed chrono-judge-registration from the installation Action} ;;
+            chrono-judge-projects) executable=${CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE:?missing fixed chrono-judge-projects from the installation Action} ;;
             chrono-judge-filemap) executable=${CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE:?missing fixed chrono-judge-filemap from the installation Action} ;;
             chrono-judge-cost) executable=${CHRONO_CI_JUDGE_COST_EXECUTABLE:?missing fixed executable from the installation Action} ;;
             chrono-judge-mixed) executable=${CHRONO_CI_JUDGE_MIXED_EXECUTABLE:?missing fixed executable from the installation Action} ;;

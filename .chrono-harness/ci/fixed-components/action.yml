@@ -17,6 +17,8 @@ runs:
       uses: chrono-harness/chrono-harness-judge-routes@354056a4ab5aba498f03aace6ec82e795ce5afcb
     - id: judge-registration
       uses: chrono-harness/chrono-harness-judge-registration@0bfefad3830aafc9697dcc20221bb0b2ada20da3
+    - id: judge-projects
+      uses: chrono-harness/chrono-harness-judge-projects@f7fcbde5a8e1d6275dd5161541fef77ef6c96c98
     - id: judge-filemap
       uses: chrono-harness/chrono-harness-judge-filemap@3a71b4dac97409b1bcf3df5f10bc0efed7ca3fd2
     - id: judge-cost
@@ -34,6 +36,7 @@ runs:
         CHRONO_CI_JUDGE_CI_EXECUTABLE: ${{ steps.judge-ci.outputs.executable }}
         CHRONO_CI_JUDGE_ROUTES_EXECUTABLE: ${{ steps.judge-routes.outputs.executable }}
         CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE: ${{ steps.judge-registration.outputs.executable }}
+        CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE: ${{ steps.judge-projects.outputs.executable }}
         CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE: ${{ steps.judge-filemap.outputs.executable }}
         CHRONO_CI_JUDGE_COST_EXECUTABLE: ${{ steps.judge-cost.outputs.executable }}
         CHRONO_CI_JUDGE_MIXED_EXECUTABLE: ${{ steps.judge-mixed.outputs.executable }}
@@ -46,6 +49,7 @@ runs:
         printf 'CHRONO_CI_JUDGE_CI_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_CI_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_JUDGE_ROUTES_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_ROUTES_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_JUDGE_COST_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_COST_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_JUDGE_MIXED_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_MIXED_EXECUTABLE" >> "$GITHUB_ENV"
