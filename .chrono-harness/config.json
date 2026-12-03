@@ -1,202 +1,27 @@
 {
-  "schema_version": 4,
-  "status": "proposed",
-  "enforcement": "not-implemented",
-  "runner": {
-    "path": ".chrono-harness/bin/chrono-harness",
-    "version": "0.1.0",
-    "sha256": null
-  },
-  "registries": {
-    "judges": ".chrono-harness/judges.json",
-    "projects": ".chrono-harness/projects.json",
-    "filemap": ".chrono-harness/FILEMAP.json",
-    "workflow": ".chrono-harness/workflow.json"
-  },
-  "canonical_check": {
-    "operation": "validate.delta",
-    "argv": [
-      ".chrono-harness/bin/chrono-harness",
-      "check"
-    ],
-    "profile": ".chrono-harness/ci/scoped-check.json",
-    "inputs": {
-      "local": {
-        "operation": "prepare.check.local",
-        "tool": "chrono-worktree",
-        "argv": [
-          "check-inputs",
-          "--config",
-          ".chrono-harness/worktree.json"
-        ]
-      },
-      "ci": {
-        "operation": "prepare.check.ci",
-        "tool": "chrono-ci",
-        "argv": [
-          "check-inputs",
-          "--config",
-          ".chrono-harness/ci/units.json",
-          "--event-env",
-          "GITHUB_EVENT_NAME",
-          "--payload-env",
-          "GITHUB_EVENT_PATH",
-          "--revision-env",
-          "CHRONO_WORKFLOW_REVISION",
-          "--repository-env",
-          "GITHUB_REPOSITORY"
-        ]
-      }
+  "schema": "chrono-git-configs/v2",
+  "platforms": {
+    "linux-x86_64": {
+      "program": "/usr/bin/git",
+      "configurations": [
+        {
+          "sha256": "08ca4d2ee4d8915e86f1faaa52603752507c57af1d16d451dec9992bc9b6d801",
+          "path": ".chrono-harness/config-linux-x86_64-ci.json"
+        }
+      ]
+    },
+    "macos-aarch64": {
+      "program": "/usr/bin/git",
+      "configurations": [
+        {
+          "sha256": "8291fbbbaa75761bb649970a16af2ef84b4afd5da0bc133f4d8915f0f2f63e98",
+          "path": ".chrono-harness/config-macos-aarch64-ci.json"
+        },
+        {
+          "sha256": "34129c71a01a74f7f3b2443521519b2e5447553fa187f5fcafaaf8c42cc192e2",
+          "path": ".chrono-harness/config-macos-aarch64-workstation.json"
+        }
+      ]
     }
-  },
-  "protocol": {
-    "id": "chrono-judge/v1",
-    "timeout_seconds": 2400,
-    "stdout_limit_bytes": 67108864,
-    "encoding": "UTF-8"
-  },
-  "environment": {
-    "credential_environment": [
-      "GH_TOKEN"
-    ],
-    "inherit": [
-      "PATH",
-      "HOME",
-      "TMPDIR",
-      "CHRONO_CHECK_SOURCE",
-      "GITHUB_EVENT_NAME",
-      "GITHUB_EVENT_PATH",
-      "CHRONO_WORKFLOW_REVISION",
-      "GITHUB_REPOSITORY",
-      "GH_TOKEN",
-      "SSH_AUTH_SOCK",
-      "CHRONO_CI_DETECTION",
-      "CHRONO_CI_NEEDS",
-      "GITHUB_RUN_ID",
-      "GITHUB_RUN_ATTEMPT",
-      "GITHUB_JOB",
-      "MISE_DATA_DIR",
-      "MISE_CACHE_DIR",
-      "MISE_STATE_DIR",
-      "CARGO_HOME",
-      "RUSTUP_HOME",
-      "VERUS",
-      "MISE_TRUSTED_CONFIG_PATHS"
-    ],
-    "values": {},
-    "inputs": []
-  },
-  "facts_git": {
-    "tool": "git"
-  },
-  "input_closure": {
-    "status": "incomplete",
-    "unresolved": [
-      "Ambient tools and SDKs are not fully bound."
-    ]
-  },
-  "tools": [
-    {
-      "id": "chrono-ci",
-      "program": ".chrono-harness/bin/chrono-ci",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": null
-    },
-    {
-      "id": "git",
-      "program": "git",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": null
-    },
-    {
-      "id": "chrono-worktree",
-      "program": ".chrono-harness/bin/chrono-worktree",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": null
-    },
-    {
-      "id": "bash",
-      "program": "bash",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": null
-    },
-    {
-      "id": "chrono-judge-projects",
-      "program": ".chrono-harness/bin/chrono-judge-projects",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": null
-    },
-    {
-      "id": "chrono-judge-registration",
-      "program": ".chrono-harness/bin/chrono-judge-registration",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": null
-    },
-    {
-      "id": "chrono-judge-filemap",
-      "program": ".chrono-harness/bin/chrono-judge-filemap",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": null
-    },
-    {
-      "id": "chrono-judge-routes",
-      "program": ".chrono-harness/bin/chrono-judge-routes",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": null
-    },
-    {
-      "id": "verus",
-      "program": "verus",
-      "resolution": "PATH-once",
-      "version_argv": [
-        "--version"
-      ],
-      "expected_version": null
-    }
-  ],
-  "semantic_fields": [],
-  "artifacts": [
-    {
-      "path": ".chrono-harness/bin/",
-      "owner": "host",
-      "kind": "installed-tools",
-      "tracked": false
-    },
-    {
-      "path": ".chrono-harness/state/",
-      "owner": "host",
-      "kind": "evidence",
-      "tracked": false
-    },
-    {
-      "path": "target/",
-      "owner": "host",
-      "kind": "build",
-      "tracked": false
-    }
-  ]
+  }
 }

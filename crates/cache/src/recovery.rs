@@ -1,3 +1,4 @@
+//! Recovery checks the saved output status before choosing whether to discard it.
 //! Discard registered host outputs after unusable native restores, before producers run.
 #![allow(unexpected_cfgs)]
 

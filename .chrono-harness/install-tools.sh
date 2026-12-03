@@ -34,6 +34,22 @@ select_tool() {
         *) dynamic=1 ;;
     esac
 }
+select_recipe() {
+    has_fixed=0
+    if [ -n "$fixed_pins" ] && grep -Fqx "[tools.\"http:$command\"]" "$fixed_pins"; then
+        has_fixed=1
+    fi
+    case "$dynamic:$has_fixed:${CHRONO_TOOL_CHANNEL+x}" in
+        0:0:) source=$config_dir/chrono-harness.toml ;;
+        0:0:x) source=$config_dir/chrono-harness.toml ;;
+        0:1:) source=$config_dir/chrono-harness.toml ;;
+        0:1:x) source=$config_dir/chrono-harness.toml ;;
+        1:0:) resolve_dynamic; source=$manifest ;;
+        1:0:x) resolve_dynamic; source=$manifest ;;
+        1:1:) source=$manifest ;;
+        1:1:x) resolve_dynamic; source=$manifest ;;
+    esac
+}
 select_platform() {
     case "$1" in
         Linux-x86_64) platform=linux-x64; asset=linux-x86_64; seed_sha=$2; other_platform=macos-arm64 ;;
@@ -99,7 +115,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 manifest=$work/mise.toml
-: > "$manifest"
+fixed_pins=${CHRONO_CI_FIXED_PINS:-}
+if [ -n "${CHRONO_TOOL_CHANNEL+x}" ]; then fixed_pins=; fi
+if [ -n "$fixed_pins" ]; then cat "$fixed_pins" > "$manifest"; else : > "$manifest"; fi
 disabled=$(mise settings get disable_tools)
 legacy=$config_dir/zz-chrono-harness-resolved.toml
 projection=$config_dir/selected-chrono-harness.toml
@@ -198,12 +216,7 @@ set --
 : > "$work/checksums"
 while read -r command repository default_selector; do
     select_tool "$command" "$default_selector" || continue
-    if [ "$dynamic" = 0 ]; then
-        source=$config_dir/chrono-harness.toml
-    else
-        resolve_dynamic
-        source=$manifest
-    fi
+    select_recipe
     version=$(mise config get --file "$source" "tools.\"http:$command\".version")
     expected=$(mise config get --file "$source" "tools.\"http:$command\".platforms.$platform.checksum")
     if [ "$dynamic" = 1 ]; then
@@ -215,26 +228,26 @@ while read -r command repository default_selector; do
     printf '%s %s\n' "$command" "$expected" >> "$work/checksums"
 done <<'TOOLS'
 chrono-cache chrono-harness/chrono-harness-cache pinned
-chrono-ci chrono-harness/chrono-harness-ci v0.1.11
+chrono-ci chrono-harness/chrono-harness-ci v0.1.13
 chrono-diagnostics chrono-harness/chrono-harness-diagnostics pinned
 chrono-distribution chrono-harness/chrono-harness-distribution pinned
-chrono-harness chrono-harness/chrono-harness-runner pinned
+chrono-harness chrono-harness/chrono-harness-runner v0.1.34
 chrono-host-bootstrap chrono-harness/chrono-harness-host-bootstrap pinned
 chrono-host-release chrono-harness/chrono-harness-host-release pinned
-chrono-inputs chrono-harness/chrono-harness-inputs pinned
+chrono-inputs chrono-harness/chrono-harness-inputs v0.1.11
 chrono-instructions chrono-harness/chrono-harness-instructions pinned
-chrono-judge-ci chrono-harness/chrono-harness-judge-ci pinned
-chrono-judge-cost chrono-harness/chrono-harness-judge-cost pinned
-chrono-judge-filemap chrono-harness/chrono-harness-judge-filemap pinned
-chrono-judge-mixed chrono-harness/chrono-harness-judge-mixed pinned
-chrono-judge-projects chrono-harness/chrono-harness-judge-projects pinned
-chrono-judge-registration chrono-harness/chrono-harness-judge-registration pinned
-chrono-judge-routes chrono-harness/chrono-harness-judge-routes pinned
-chrono-judge-workflow chrono-harness/chrono-harness-judge-workflow pinned
-chrono-pr chrono-harness/chrono-harness-pr pinned
+chrono-judge-ci chrono-harness/chrono-harness-judge-ci v0.1.21
+chrono-judge-cost chrono-harness/chrono-harness-judge-cost v0.1.8
+chrono-judge-filemap chrono-harness/chrono-harness-judge-filemap v0.1.15
+chrono-judge-mixed chrono-harness/chrono-harness-judge-mixed v0.1.11
+chrono-judge-projects chrono-harness/chrono-harness-judge-projects v0.1.19
+chrono-judge-registration chrono-harness/chrono-harness-judge-registration v0.1.24
+chrono-judge-routes chrono-harness/chrono-harness-judge-routes v0.1.14
+chrono-judge-workflow chrono-harness/chrono-harness-judge-workflow v0.1.12
+chrono-pr chrono-harness/chrono-harness-pr v0.1.27
 chrono-test-git chrono-harness/chrono-harness-test-git pinned
 chrono-test-git-profile chrono-harness/chrono-harness-test-git pinned
-chrono-worktree chrono-harness/chrono-harness-worktree pinned
+chrono-worktree chrono-harness/chrono-harness-worktree v0.1.25
 TOOLS
 # An explicit mise argument installs the requested release even when a matching prerelease is cached.
 if [ "$#" -gt 0 ]; then mise -C "$work" install "$@"; fi
