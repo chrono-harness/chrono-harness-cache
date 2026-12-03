@@ -69,7 +69,6 @@ for tool do
             chrono-judge-cost) executable=${CHRONO_CI_JUDGE_COST_EXECUTABLE:?missing fixed executable from the installation Action} ;;
             chrono-judge-mixed) executable=${CHRONO_CI_JUDGE_MIXED_EXECUTABLE:?missing fixed executable from the installation Action} ;;
             chrono-judge-workflow) executable=${CHRONO_CI_JUDGE_WORKFLOW_EXECUTABLE:?missing fixed executable from the installation Action} ;;
-            chrono-ci) executable=${CHRONO_CI_EXECUTABLE:?missing fixed chrono-ci from the installation Action} ;;
             chrono-host-bootstrap) executable=${CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?missing fixed chrono-host-bootstrap from the installation Action} ;;
         esac
     fi
