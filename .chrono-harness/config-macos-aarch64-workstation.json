@@ -4,8 +4,8 @@
   "enforcement": "enabled",
   "runner": {
     "path": ".chrono-harness/bin/chrono-harness",
-    "version": "0.1.34",
-    "sha256": "1c63f1509d28d6752075f26d714cd2c15f547969f5355b6c128db70d7381f193"
+    "version": "0.1.35",
+    "sha256": "2ba8667d1ffc6073e5abfebcea2b1ffa00a3a894b4b29f3d8772f5cea993d982"
   },
   "registries": {
     "judges": ".chrono-harness/judges-macos-aarch64.json",
@@ -88,19 +88,19 @@
         "id": "chrono-judge-registration",
         "location": ".chrono-harness/bin/chrono-judge-registration",
         "presence": "present",
-        "sha256": "3e82b04ff778c31a13e5b21ce8f9e9913103e39c49a1f034102e8df00f840397"
+        "sha256": "d09f79eb5e976895bd15b46bbcffa00e3621aae75dd36a508695df618e167b71"
       },
       {
         "id": "chrono-judge-filemap",
         "location": ".chrono-harness/bin/chrono-judge-filemap",
         "presence": "present",
-        "sha256": "660d60b14c5108c35ea308dc6ee84e20a4b544f7fd77b7c2946b12cfad4e1245"
+        "sha256": "2e30c9fa5f2a41792d74a87c5d1ea10cbfdc5fe223863761b9eebc895e565f72"
       },
       {
         "id": "chrono-judge-projects",
         "location": ".chrono-harness/bin/chrono-judge-projects",
         "presence": "present",
-        "sha256": "09fcdc743fe85430974fb455fce41d8fa5ffb1d55364f97cd08936781474fa71"
+        "sha256": "f43f48604ff88ec7144abb87ebfbbf11cd85db9fe71d8aaf8e1d5931be0d73ed"
       },
       {
         "id": "chrono-judge-routes",
@@ -130,7 +130,7 @@
         "id": "chrono-harness",
         "location": ".chrono-harness/bin/chrono-harness",
         "presence": "present",
-        "sha256": "1c63f1509d28d6752075f26d714cd2c15f547969f5355b6c128db70d7381f193"
+        "sha256": "2ba8667d1ffc6073e5abfebcea2b1ffa00a3a894b4b29f3d8772f5cea993d982"
       },
       {
         "id": "git-executable",
@@ -1251,7 +1251,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-registration 0.1.24"
+      "expected_version": "chrono-judge-registration 0.1.26"
     },
     {
       "id": "chrono-judge-filemap",
@@ -1260,7 +1260,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-filemap 0.1.15"
+      "expected_version": "chrono-judge-filemap 0.1.16"
     },
     {
       "id": "chrono-judge-projects",
@@ -1269,7 +1269,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-projects 0.1.19"
+      "expected_version": "chrono-judge-projects 0.1.21"
     },
     {
       "id": "chrono-judge-routes",
@@ -1314,7 +1314,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-harness 0.1.34"
+      "expected_version": "chrono-harness 0.1.35"
     },
     {
       "id": "git",
