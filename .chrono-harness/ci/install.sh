@@ -25,7 +25,7 @@ if [ "$hosted" = 1 ]; then
     # Keep the pinned asset and checksum, but request a fresh release redirect.
     request=${stage##*/}
     awk '
-        /^\[tools\./ { selected = ($0 ~ /^\[tools\."http:(verus|chrono-inputs)"(\]|\.)/) }
+        /^\[tools\./ { selected = ($0 ~ /^\[tools\."(http:verus|http:chrono-inputs)"(\]|\.)/) }
         selected { print }
     ' .config/mise/conf.d/chrono-harness.toml |
         sed "s|url = \"\(https://github\.com/[^\"?#]*\)\"|url = \"\1?request=$request\"|" \
