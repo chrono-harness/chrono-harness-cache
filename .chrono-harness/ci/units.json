@@ -91,7 +91,8 @@
       "cache": ".chrono-harness/state/cache-check/full-context.json"
     },
     "worktree_origin": {
-      "retained_inputs": ".chrono-harness/state/inputs/retained.json"
+      "retained_inputs": ".chrono-harness/state/inputs/retained.json",
+      "baseline_tool_recipe": ".config/mise/conf.d/chrono-harness.toml"
     }
   }
 }

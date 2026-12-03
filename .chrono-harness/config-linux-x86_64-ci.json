@@ -88,13 +88,13 @@
         "id": "chrono-judge-registration",
         "location": ".chrono-harness/bin/chrono-judge-registration",
         "presence": "present",
-        "sha256": "35448217670b5b22a5016c6a4fce6c78ec5ed2908d2854124a235660c26c4ab5"
+        "sha256": "7974874830749d3499815df2e43e5c6f3c0dbbc5f66d46a9cc691af82534041e"
       },
       {
         "id": "chrono-judge-filemap",
         "location": ".chrono-harness/bin/chrono-judge-filemap",
         "presence": "present",
-        "sha256": "b4bcdf265f701e57d0dbacd4fc076199a8d24526881008059ee22654d7851ca5"
+        "sha256": "4db03f24c32556e831aee3d3f502c4eace1fd64c3d27ddbe270cca75973aea10"
       },
       {
         "id": "chrono-judge-projects",
@@ -160,7 +160,7 @@
         "id": "chrono-ci",
         "location": ".chrono-harness/bin/chrono-ci",
         "presence": "present",
-        "sha256": "0cb8ca8b0ac1eb0d64aaef20d2cf48f25e0c78c96ec0383c5b2046e0e2556a0a"
+        "sha256": "dcf100d8734f995e8be8d428201d61ab9444f30f0cc49cbfc0bae816ccc9de18"
       },
       {
         "id": "chrono-judge-ci",
