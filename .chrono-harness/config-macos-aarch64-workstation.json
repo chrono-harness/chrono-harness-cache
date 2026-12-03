@@ -148,7 +148,7 @@
         "id": "chrono-inputs",
         "location": ".chrono-harness/bin/chrono-inputs",
         "presence": "present",
-        "sha256": "d5f8274ef622fded3c342368204b5e36641ac6e3a655c1e8d66f04899fb1cd63"
+        "sha256": "87252588914492d9fd839bf509178194e8bb1a0fabe918917ff4878ad20fd4ad"
       },
       {
         "id": "chrono-diagnostics",
@@ -160,7 +160,7 @@
         "id": "chrono-ci",
         "location": ".chrono-harness/bin/chrono-ci",
         "presence": "present",
-        "sha256": "b3e859d7d09652228a29b1647909ae1d82cce93fa41da6fadba4bbe6351b74df"
+        "sha256": "2b9a468d73abd138bf29da307f319d289000f4d99a97ce3f48af1e6ab25a9eac"
       },
       {
         "id": "chrono-judge-ci",
@@ -1341,7 +1341,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-inputs 0.1.11"
+      "expected_version": "chrono-inputs 0.1.13"
     },
     {
       "id": "chrono-diagnostics",
