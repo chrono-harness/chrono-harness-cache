@@ -25,13 +25,22 @@ if [ "$hosted" = 1 ]; then
     # Keep the pinned asset and checksum, but request a fresh release redirect.
     request=${stage##*/}
     awk '
-        /^\[tools\."http:verus"\]$/ { selected = 1 }
-        selected && /^\[/ && !/^\[tools\."http:verus"(\]|\.)/ { exit }
+        /^\[tools\./ { selected = ($0 ~ /^\[tools\."(http:verus|http:chrono-inputs|http:chrono-ci|http:chrono-harness|http:chrono-judge-registration|http:chrono-judge-projects|http:chrono-judge-filemap)"(\]|\.)/) }
         selected { print }
     ' .config/mise/conf.d/chrono-harness.toml |
         sed "s|url = \"\(https://github\.com/[^\"?#]*\)\"|url = \"\1?request=$request\"|" \
         > "$stage/mise.toml"
     export MISE_TRUSTED_CONFIG_PATHS="$mise_dir"
+    if [ "$(uname -s)" = Linux ]; then
+        # Both rolling Ubuntu 24.04 images must present the registered ar, as and ld.
+        binutils_version=2.42-4ubuntu2.11
+        if [ "$(dpkg-query -W -f='${Version}' binutils-x86-64-linux-gnu)" != "$binutils_version" ]; then
+            printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261129T000000Z noble-updates main' > "$stage/binutils.list"
+            set -- -o "Dir::Etc::sourcelist=$stage/binutils.list" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=false
+            sudo apt-get "$@" update
+            sudo apt-get "$@" install --yes --no-remove --no-install-recommends --allow-downgrades "binutils=$binutils_version"
+        fi
+    fi
 fi
 
 case $choice in
@@ -53,21 +62,19 @@ unavailable)
     ;;
 esac
 
-set -- chrono-harness chrono-worktree chrono-diagnostics chrono-ci chrono-judge-ci chrono-judge-routes chrono-judge-registration chrono-judge-projects chrono-judge-filemap chrono-host-bootstrap verus
+set -- chrono-harness chrono-worktree chrono-diagnostics chrono-ci chrono-judge-ci chrono-judge-routes chrono-judge-registration chrono-judge-projects chrono-judge-filemap chrono-host-bootstrap verus chrono-inputs chrono-judge-cost chrono-judge-mixed chrono-judge-workflow
 mkdir -p .chrono-harness/bin
 for tool do
     executable=
     if [ "$hosted" = 1 ]; then
         case $tool in
-            chrono-harness) executable=${CHRONO_CI_HARNESS_EXECUTABLE:?missing fixed chrono-harness from the installation Action} ;;
             chrono-worktree) executable=${CHRONO_CI_WORKTREE_EXECUTABLE:?missing fixed chrono-worktree from the installation Action} ;;
             chrono-diagnostics) executable=${CHRONO_CI_DIAGNOSTICS_EXECUTABLE:?missing fixed chrono-diagnostics from the installation Action} ;;
             chrono-judge-ci) executable=${CHRONO_CI_JUDGE_CI_EXECUTABLE:?missing fixed chrono-judge-ci from the installation Action} ;;
             chrono-judge-routes) executable=${CHRONO_CI_JUDGE_ROUTES_EXECUTABLE:?missing fixed chrono-judge-routes from the installation Action} ;;
-            chrono-judge-registration) executable=${CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE:?missing fixed chrono-judge-registration from the installation Action} ;;
-            chrono-judge-projects) executable=${CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE:?missing fixed chrono-judge-projects from the installation Action} ;;
-            chrono-judge-filemap) executable=${CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE:?missing fixed chrono-judge-filemap from the installation Action} ;;
-            chrono-ci) executable=${CHRONO_CI_EXECUTABLE:?missing fixed chrono-ci from the installation Action} ;;
+            chrono-judge-cost) executable=${CHRONO_CI_JUDGE_COST_EXECUTABLE:?missing fixed executable from the installation Action} ;;
+            chrono-judge-mixed) executable=${CHRONO_CI_JUDGE_MIXED_EXECUTABLE:?missing fixed executable from the installation Action} ;;
+            chrono-judge-workflow) executable=${CHRONO_CI_JUDGE_WORKFLOW_EXECUTABLE:?missing fixed executable from the installation Action} ;;
             chrono-host-bootstrap) executable=${CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?missing fixed chrono-host-bootstrap from the installation Action} ;;
         esac
     fi

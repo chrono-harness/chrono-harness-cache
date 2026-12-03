@@ -5,6 +5,21 @@ on:
     branches: ["dev","main"]
   pull_request:
     branches: ["dev","main"]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Full base commit OID (omit only with initial)
+        required: false
+        type: string
+      candidate:
+        description: Full candidate commit OID
+        required: true
+        type: string
+      initial:
+        description: Explicit parentless initial inventory
+        required: true
+        default: false
+        type: boolean
 permissions:
   contents: read
   actions: read
@@ -13,6 +28,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   detect:
+    if: ${{ github.event.deleted != true && !(github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created == true)) }}
     name: Detect registered DELTA
     runs-on: "macos-15"
     timeout-minutes: 45
@@ -31,6 +47,7 @@ jobs:
             .chrono-harness/
             .github/workflows/scoped.yml
             .config/mise/conf.d/
+            rust-toolchain.toml
           persist-credentials: true
       - name: Install registered Chrono components
         uses: $/.chrono-harness/ci/fixed-components
@@ -42,9 +59,19 @@ jobs:
         id: detect
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           CHRONO_WORKFLOW_REVISION: ${{ github.workflow_sha }}
         run: |
           '.chrono-harness/bin/chrono-ci' detect --host-root . --config '.chrono-harness/ci/units.json' --github-output "$GITHUB_OUTPUT"
+      - name: Preserve detector evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: chrono-detector-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ".chrono-harness/state/detection/"
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
   unit_cache:
     outputs:
       production: ${{ steps.production.outputs.production }}
@@ -58,7 +85,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
           filter: blob:none
           persist-credentials: true
       - name: Install registered Chrono components
@@ -88,10 +115,11 @@ jobs:
           path: ".chrono-harness/state/cache-check/"
           if-no-files-found: error
           retention-days: 1
+          include-hidden-files: true
   aggregate:
     name: "Cache / scoped"
     needs: ["detect","unit_cache"]
-    if: ${{ always() }}
+    if: ${{ always() && needs.detect.result != 'skipped' }}
     runs-on: "macos-15"
     timeout-minutes: 45
     steps:
@@ -99,7 +127,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
           filter: blob:none
           persist-credentials: true
       - name: Install registered Chrono components
@@ -125,3 +153,36 @@ jobs:
           name: chrono-collection-${{ github.run_id }}-${{ github.run_attempt }}
           path: ".chrono-harness/state/collection/"
           if-no-files-found: error
+          include-hidden-files: true
+  standalone:
+    if: ${{ github.event.deleted != true && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created == true)) }}
+    runs-on: "macos-15"
+    timeout-minutes: 45
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.candidate || github.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Install registered Chrono components
+        uses: $/.chrono-harness/ci/fixed-components
+      - name: Bootstrap registered tools
+        shell: bash
+        run: |
+          '/bin/sh' '.chrono-harness/ci/install.sh'
+      - name: Canonical harness check
+        shell: bash
+        env:
+          CHRONO_CHECK_SOURCE: ci
+          CHRONO_WORKFLOW_REVISION: ${{ github.workflow_sha }}
+        run: |
+          '.chrono-harness/bin/chrono-harness' 'check'
+      - name: Preserve actual check evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: chrono-standalone-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ".chrono-harness/state/collection/"
+          if-no-files-found: error
+          include-hidden-files: true

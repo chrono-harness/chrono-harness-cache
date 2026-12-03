@@ -1,5 +1,5 @@
 {
-  "schema": "chrono-github-units/v1",
+  "schema": "chrono-github-units/v2",
   "collection": {
     "schema": "chrono-github-ci/v4",
     "workflow_path": ".github/workflows/scoped.yml",
@@ -21,10 +21,11 @@
     ],
     "runner": ".chrono-harness/bin/chrono-harness",
     "generator": ".chrono-harness/bin/chrono-ci",
-    "check_config": ".chrono-harness/ci/scoped-check.json",
+    "check_config": ".chrono-harness/config.json",
     "context_path": ".chrono-harness/state/collection/event.json",
     "artifact_directory": ".chrono-harness/state/collection/",
-    "facts_config": ".chrono-harness/config.json"
+    "facts_config": ".chrono-harness/config.json",
+    "include_hidden_files": true
   },
   "units": {
     "cache": {
@@ -36,7 +37,8 @@
         ".chrono-harness/ci/install.sh"
       ],
       "context_path": ".chrono-harness/state/cache-check/event.json",
-      "artifact_directory": ".chrono-harness/state/cache-check/"
+      "artifact_directory": ".chrono-harness/state/cache-check/",
+      "judge_config": ".chrono-harness/config-linux-x86_64-ci.json"
     }
   },
   "gather": {
@@ -73,10 +75,23 @@
       "sparse_checkout": [
         ".chrono-harness/",
         ".github/workflows/scoped.yml",
-        ".config/mise/conf.d/"
-      ]
+        ".config/mise/conf.d/",
+        "rust-toolchain.toml"
+      ],
+      "evidence_directory": ".chrono-harness/state/detection/"
     },
     "evidence_retention_days": 1
   },
-  "actions_lock": ".github/workflows/actions.lock"
+  "actions_lock": ".github/workflows/actions.lock",
+  "standalone_profile": ".chrono-harness/ci/scoped-check.json",
+  "requirements_program": ".chrono-harness/bin/chrono-judge-ci",
+  "full_contexts": {
+    "collection": ".chrono-harness/state/collection/full-context.json",
+    "units": {
+      "cache": ".chrono-harness/state/cache-check/full-context.json"
+    },
+    "worktree_origin": {
+      "retained_inputs": ".chrono-harness/state/inputs/retained.json"
+    }
+  }
 }
