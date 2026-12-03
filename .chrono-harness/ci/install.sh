@@ -31,6 +31,16 @@ if [ "$hosted" = 1 ]; then
         sed "s|url = \"\(https://github\.com/[^\"?#]*\)\"|url = \"\1?request=$request\"|" \
         > "$stage/mise.toml"
     export MISE_TRUSTED_CONFIG_PATHS="$mise_dir"
+    if [ "$(uname -s)" = Linux ]; then
+        # Both rolling Ubuntu 24.04 images must present the registered ar, as and ld.
+        binutils_version=2.42-4ubuntu2.11
+        if [ "$(dpkg-query -W -f='${Version}' binutils-x86-64-linux-gnu)" != "$binutils_version" ]; then
+            printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261129T000000Z noble-updates main' > "$stage/binutils.list"
+            set -- -o "Dir::Etc::sourcelist=$stage/binutils.list" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=false
+            sudo apt-get "$@" update
+            sudo apt-get "$@" install --yes --no-remove --no-install-recommends --allow-downgrades "binutils=$binutils_version"
+        fi
+    fi
 fi
 
 case $choice in
