@@ -29,7 +29,7 @@ jobs:
       CARGO_TARGET_DIR: target/native-cargo
       CARGO_HOME: target/cargo-home
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@v7.0.1
       - uses: chrono-harness/chrono-harness-cache@d8cd2d2c6eb15baa23bcdd3a2f59266dcf45d986
         id: cache
       - uses: chrono-harness/chrono-harness-ci@0a739c4b74da1980a0ca202d5671a13e35ecac2e
@@ -38,10 +38,10 @@ jobs:
         id: runner
         with:
           add-to-path: 'true'
-      - uses: chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2
+      - uses: chrono-harness/chrono-harness-host-bootstrap@component-actions/stable
         with:
           add-to-path: 'true'
-      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4
+      - uses: jdx/mise-action@v5.4.0
         with:
           version: 2026.11.12
           cache: false
@@ -55,12 +55,12 @@ jobs:
           "$CHRONO_CI_EXECUTABLE" verify --host-root . --config .chrono-harness/ci/check.json
           .chrono-harness/ci/prepare-cargo "$CHRONO_CACHE_EXECUTABLE" "$CHRONO_RUNNER_EXECUTABLE"
           printf 'VERUS=%s\n' "$(mise which verus)" >> "$GITHUB_ENV"
-      - uses: ./.github/actions/native-check
+      - uses: $/.github/actions/native-check
       - name: Run native tests and Verus proofs
         run: ./check.sh verify
       - name: Preserve failing native check originals
         if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: native-failure-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
