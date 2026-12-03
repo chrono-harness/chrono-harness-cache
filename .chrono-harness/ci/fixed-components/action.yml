@@ -3,29 +3,32 @@ description: Install the repository's registered Chrono CI components.
 runs:
   using: composite
   steps:
-    - id: ci
-      uses: chrono-harness/chrono-harness-ci@0a739c4b74da1980a0ca202d5671a13e35ecac2e
     - id: host-bootstrap
       uses: chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2
     - id: runner
-      uses: chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c
+      uses: chrono-harness/chrono-harness-runner@dc1ae2f6506047dc34bca23a9a5250c68517aadd
     - id: worktree
-      uses: chrono-harness/chrono-harness-worktree@abaecbfa3323a4f92af5d23d2a21e53289c7ffe2
+      uses: chrono-harness/chrono-harness-worktree@0253f6cdc6a260112b7eb9bff2ca21bbcbf7f784
     - id: diagnostics
       uses: chrono-harness/chrono-harness-diagnostics@d4e99ea00dc68209104bf9bebbcd4d59a396554a
     - id: judge-ci
-      uses: chrono-harness/chrono-harness-judge-ci@5bfbc9ce10dee7c048ee942df477f71da4877d80
+      uses: chrono-harness/chrono-harness-judge-ci@0e601dc5d8ed1ff31f28996eaf3fcfea2c1c46d7
     - id: judge-routes
-      uses: chrono-harness/chrono-harness-judge-routes@27876a5fabef78037bc07ae7c6dd72d23b2cc76e
+      uses: chrono-harness/chrono-harness-judge-routes@354056a4ab5aba498f03aace6ec82e795ce5afcb
     - id: judge-registration
-      uses: chrono-harness/chrono-harness-judge-registration@cba5a658e045a9fb7d78eb2462fdab43811b7363
+      uses: chrono-harness/chrono-harness-judge-registration@6a3dc233173f77af5e5bb5a0001547aaddd163e2
     - id: judge-projects
-      uses: chrono-harness/chrono-harness-judge-projects@67e5a4dcdcc0ee7b4183e80a10c90d4b7f38359d
+      uses: chrono-harness/chrono-harness-judge-projects@9073de94ee004271f2181fddea56a4306747e876
     - id: judge-filemap
-      uses: chrono-harness/chrono-harness-judge-filemap@4642a355babeb084c21463af12242abc04b9c017
+      uses: chrono-harness/chrono-harness-judge-filemap@b5a5da0a9d10264d0a9f23fa6d36e9b5cb5a0cc3
+    - id: judge-cost
+      uses: chrono-harness/chrono-harness-judge-cost@231362a510db34f73c5261991b944ba8f0640320
+    - id: judge-mixed
+      uses: chrono-harness/chrono-harness-judge-mixed@9ef8b1f4c6be6a5b5b44ccebbc34d2869786002a
+    - id: judge-workflow
+      uses: chrono-harness/chrono-harness-judge-workflow@023561699f772d49facc8219f02c9bb72669b7b0
     - shell: bash
       env:
-        CI_EXECUTABLE: ${{ steps.ci.outputs.executable }}
         BOOTSTRAP_EXECUTABLE: ${{ steps.host-bootstrap.outputs.executable }}
         CHRONO_CI_HARNESS_EXECUTABLE: ${{ steps.runner.outputs.executable }}
         CHRONO_CI_WORKTREE_EXECUTABLE: ${{ steps.worktree.outputs.executable }}
@@ -35,8 +38,10 @@ runs:
         CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE: ${{ steps.judge-registration.outputs.executable }}
         CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE: ${{ steps.judge-projects.outputs.executable }}
         CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE: ${{ steps.judge-filemap.outputs.executable }}
+        CHRONO_CI_JUDGE_COST_EXECUTABLE: ${{ steps.judge-cost.outputs.executable }}
+        CHRONO_CI_JUDGE_MIXED_EXECUTABLE: ${{ steps.judge-mixed.outputs.executable }}
+        CHRONO_CI_JUDGE_WORKFLOW_EXECUTABLE: ${{ steps.judge-workflow.outputs.executable }}
       run: |
-        printf 'CHRONO_CI_EXECUTABLE=%s\n' "$CI_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE=%s\n' "$BOOTSTRAP_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_HARNESS_EXECUTABLE=%s\n' "$CHRONO_CI_HARNESS_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_WORKTREE_EXECUTABLE=%s\n' "$CHRONO_CI_WORKTREE_EXECUTABLE" >> "$GITHUB_ENV"
@@ -46,3 +51,6 @@ runs:
         printf 'CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_JUDGE_COST_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_COST_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_JUDGE_MIXED_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_MIXED_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_JUDGE_WORKFLOW_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_WORKFLOW_EXECUTABLE" >> "$GITHUB_ENV"

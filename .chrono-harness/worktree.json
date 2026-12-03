@@ -29,6 +29,7 @@
     "roles": {
       "feature": "integration",
       "integration": "integration"
-    }
+    },
+    "inputs_program": "chrono-inputs"
   }
 }

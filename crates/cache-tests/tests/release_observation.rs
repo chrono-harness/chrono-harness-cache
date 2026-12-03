@@ -324,7 +324,7 @@ mod native {
             .collect();
         let build = commands
             .iter()
-            .position(|step| *step == "./.github/actions/native-check")
+            .position(|step| *step == "$/.github/actions/native-check")
             .unwrap();
         assert!(source_arguments(
             &commands[..6],

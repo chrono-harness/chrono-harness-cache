@@ -1,4 +1,4 @@
-_commit: v0.1.67
+_commit: v0.1.71
 _src_path: gh:chrono-harness/chrono-harness-copier
 check_landed_dependencies: false
 dependabot_auto_merge: true
@@ -93,9 +93,11 @@ features:
 - verus
 generate_check: false
 github_templates: true
+language: zh-CN
 local_check_retention: true
 manage_roadmap: false
 native_check_keep_seconds: 86400
+portable_guides: false
 project_guide: ''
 release_plan: {}
 repository: chrono-harness/chrono-harness-cache
@@ -104,4 +106,16 @@ strict_host_adapters:
     verus_macro_crate: verus_builtin_macros
 tool_install_channels: pinned
 tool_versions:
-    chrono-ci: v0.1.11
+    chrono-ci: v0.1.17-alpha.2
+    chrono-harness: v0.1.34
+    chrono-inputs: v0.1.13-alpha.1
+    chrono-judge-ci: v0.1.21
+    chrono-judge-cost: v0.1.8
+    chrono-judge-filemap: v0.1.15
+    chrono-judge-mixed: v0.1.11
+    chrono-judge-projects: v0.1.19
+    chrono-judge-registration: v0.1.24
+    chrono-judge-routes: v0.1.14
+    chrono-judge-workflow: v0.1.12
+    chrono-pr: v0.1.27
+    chrono-worktree: v0.1.25
