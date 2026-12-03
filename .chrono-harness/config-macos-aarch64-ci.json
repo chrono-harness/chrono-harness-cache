@@ -48,7 +48,7 @@
         ]
       }
     },
-    "initial_profile": ".chrono-harness/ci/check.json"
+    "initial_profile": ".chrono-harness/ci/scoped-check.json"
   },
   "protocol": {
     "id": "chrono-judge/v1",
@@ -1472,7 +1472,6 @@
     "collection_limits": {
       "manifest_bytes": 8388608,
       "report_bytes": 8388608
-    },
-    "initial_profile": ".chrono-harness/ci/scoped-check.json"
+    }
   }
 }
