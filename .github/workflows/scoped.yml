@@ -165,6 +165,8 @@ jobs:
           ref: ${{ inputs.candidate || github.sha }}
           fetch-depth: 0
           persist-credentials: true
+      - name: Install registered Chrono components
+        uses: $/.chrono-harness/ci/fixed-components
       - name: Bootstrap registered tools
         shell: bash
         run: |
