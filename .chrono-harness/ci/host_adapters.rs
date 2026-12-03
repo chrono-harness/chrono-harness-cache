@@ -66,9 +66,9 @@ pub fn deployed_ci_installer() -> (source: &'static str) {
 }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "d2e58f16ca79696585d1537524318f579f1c2dae5956514602e32c0083aa20ee"@),
+    ensures accepted == (digest@ == "787b32687a9beb6b4f442716dc0e70847bb6b92aaf27d7fcc6969c93b2de36e4"@),
 {
-    *digest == "d2e58f16ca79696585d1537524318f579f1c2dae5956514602e32c0083aa20ee".to_string()
+    *digest == "787b32687a9beb6b4f442716dc0e70847bb6b92aaf27d7fcc6969c93b2de36e4".to_string()
 }
 
 }
@@ -94,7 +94,6 @@ mod native {
     fn hosted_check_uses_fixed_chrono_actions_and_a_verified_mise_recipe_for_verus() {
         let source = deployed_ci_installer();
         for (command, variable) in [
-            ("chrono-ci", "CHRONO_CI_EXECUTABLE"),
             (
                 "chrono-host-bootstrap",
                 "CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE",
@@ -121,6 +120,9 @@ mod native {
         );
         assert!(source.contains(r#""$stage/mise.toml""#));
         assert!(source.contains("http:verus"));
+        assert!(
+            source.contains("set -- chrono-harness chrono-worktree chrono-diagnostics chrono-ci ")
+        );
         assert!(source.contains("?request="));
     }
 
