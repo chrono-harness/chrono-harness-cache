@@ -1493,6 +1493,7 @@
     "collection_limits": {
       "manifest_bytes": 8388608,
       "report_bytes": 8388608
-    }
+    },
+    "initial_profile": ".chrono-harness/ci/scoped-check.json"
   }
 }
