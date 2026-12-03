@@ -51,7 +51,7 @@ jobs:
     name: "Cache / proofs and consumers"
     needs: detect
     if: ${{ needs.detect.outputs.unit_cache == 'true' }}
-    runs-on: "ubuntu-24.04"
+    runs-on: "macos-15"
     timeout-minutes: 45
     steps:
       - name: Check out exact candidate
