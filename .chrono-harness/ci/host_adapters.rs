@@ -66,9 +66,9 @@ pub fn deployed_ci_installer() -> (source: &'static str) {
 }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "7497ddbb41b89fb960b7c86424638e71f75c98fa4974f432db77e036a5d21d47"@),
+    ensures accepted == (digest@ == "933522c3332a0a338bdcdeb599e9b09021ea66380479e341852c881885327f6e"@),
 {
-    *digest == "7497ddbb41b89fb960b7c86424638e71f75c98fa4974f432db77e036a5d21d47".to_string()
+    *digest == "933522c3332a0a338bdcdeb599e9b09021ea66380479e341852c881885327f6e".to_string()
 }
 
 }
@@ -112,6 +112,7 @@ mod native {
                 "CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE",
             ),
             ("chrono-judge-filemap", "CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE"),
+            ("chrono-ci", "CHRONO_CI_EXECUTABLE"),
         ] {
             assert!(source.contains(&format!("{command}) executable=${{{variable}:?")));
         }
@@ -119,7 +120,7 @@ mod native {
             source.contains(r#""$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable""#)
         );
         assert!(source.contains(r#""$stage/mise.toml""#));
-        assert!(source.contains("(http:verus|http:chrono-ci|http:chrono-inputs)"));
+        assert!(source.contains("(http:verus|http:chrono-inputs)"));
         assert!(
             source.contains("set -- chrono-harness chrono-worktree chrono-diagnostics chrono-ci ")
         );
