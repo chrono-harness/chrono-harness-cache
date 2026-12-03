@@ -115,7 +115,11 @@ mod native {
             source.contains(r#""$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable""#)
         );
         assert!(source.contains(r#""$stage/mise.toml""#));
-        assert!(source.contains("(http:verus|http:chrono-judge-projects|http:chrono-ci|http:chrono-inputs)"));
+        assert!(
+            source.contains(
+                "(http:verus|http:chrono-judge-projects|http:chrono-ci|http:chrono-inputs)"
+            )
+        );
         assert!(
             source.contains("set -- chrono-harness chrono-worktree chrono-diagnostics chrono-ci ")
         );
