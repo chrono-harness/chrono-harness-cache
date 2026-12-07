@@ -30,7 +30,7 @@ jobs:
       CARGO_HOME: target/cargo-home
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: chrono-harness/chrono-harness-cache@d8cd2d2c6eb15baa23bcdd3a2f59266dcf45d986
+      - uses: chrono-harness/chrono-harness-cache@a5b79db6b54872bcb9755b2a352f5766ee5fbe27
         id: cache
       - uses: chrono-harness/chrono-harness-ci@component-actions/stable
         id: ci
