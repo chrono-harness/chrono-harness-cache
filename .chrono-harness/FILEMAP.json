@@ -219,13 +219,6 @@
       }
     },
     {
-      "path": ".chrono-harness/ci/toolchain",
-      "owner": "host",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": []
-    },
-    {
       "path": ".chrono-harness/ci/units.json",
       "owner": "host",
       "surface": "product",
