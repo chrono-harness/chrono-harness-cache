@@ -7,7 +7,7 @@ workflows:
         - 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830'
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
-        - 'chrono-harness/chrono-harness-cache@d8cd2d2c6eb15baa23bcdd3a2f59266dcf45d986'
+        - 'chrono-harness/chrono-harness-cache@2ccc22df714390b1629511db94935348e56aa07b'
         - 'chrono-harness/chrono-harness-ci@component-actions/stable'
         - 'chrono-harness/chrono-harness-host-bootstrap@component-actions/stable'
         - 'chrono-harness/chrono-harness-runner@7fcccd5d4488896c4044acffeba5a511532a8ff8'
@@ -56,9 +56,9 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
-    'chrono-harness/chrono-harness-cache@d8cd2d2c6eb15baa23bcdd3a2f59266dcf45d986':
+    'chrono-harness/chrono-harness-cache@2ccc22df714390b1629511db94935348e56aa07b':
         ref: 'component-actions/stable'
-        commit: 'sha1-d8cd2d2c6eb15baa23bcdd3a2f59266dcf45d986'
+        commit: 'sha1-2ccc22df714390b1629511db94935348e56aa07b'
         owner_id: 359866493
         repo_id: 1467631775
     'chrono-harness/chrono-harness-ci@128c831810620d9cdd4f1cb725c83c62c3d8003d':
