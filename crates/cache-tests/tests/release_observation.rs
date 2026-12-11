@@ -338,7 +338,7 @@ mod native {
             ]
         ));
         assert!(
-            commands[6].contains("\"$CHRONO_CACHE_EXECUTABLE\" prepare-cargo-v1 \"$CHRONO_CACHE_EXECUTABLE\" \"$CHRONO_RUNNER_EXECUTABLE\"")
+            commands[6].contains(".chrono-harness/ci/prepare-cargo \"$CHRONO_CACHE_EXECUTABLE\" \"$CHRONO_RUNNER_EXECUTABLE\"")
         );
         assert_eq!(build, 7);
         assert_eq!(commands.get(build + 1), Some(&"./check.sh verify"));
