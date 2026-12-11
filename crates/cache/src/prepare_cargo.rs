@@ -8,7 +8,8 @@ mod host {
     use std::env;
     use std::ffi::{OsStr, OsString};
     use std::fs::OpenOptions;
-    use std::io;
+    use std::io::{self, Write};
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::ExitStatusExt;
     use std::path::Path;
     use std::process::Command;
@@ -80,11 +81,10 @@ mod host {
         {
             Ok(file) => file,
             Err(error) => {
-                eprintln!(
-                    "{ORIGINAL}: line 8: {}: {}",
-                    destination.to_string_lossy(),
-                    reason(&error)
-                );
+                let mut message = format!("{ORIGINAL}: line 8: ").into_bytes();
+                message.extend_from_slice(destination.as_bytes());
+                writeln!(message, ": {}", reason(&error)).unwrap();
+                let _ = io::stderr().write_all(&message);
                 return 1;
             }
         };
@@ -104,6 +104,16 @@ mod host {
     fn rustup() -> u8 {
         let paths = env::var_os("PATH").unwrap_or_default();
         for directory in env::split_paths(&paths) {
+            let directory = if paths.is_empty() {
+                let Ok(working_directory) = env::current_dir() else {
+                    return 1;
+                };
+                working_directory
+            } else if directory.as_os_str().is_empty() {
+                Path::new(".").to_owned()
+            } else {
+                directory
+            };
             let candidate = directory.join("rustup");
             if candidate.is_file() && access(&candidate, Access::EXEC_OK).is_ok() {
                 return link(candidate.as_os_str(), "rustup", 10);
