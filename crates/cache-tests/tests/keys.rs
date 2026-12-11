@@ -2078,3 +2078,97 @@ fn combines_only_whole_record_batches_that_fit_remaining_live_capacity() {
     assert_eq!(fs::read(stage.join("extra")).unwrap(), b"more");
     assert_eq!(fs::read_dir(stage).unwrap().count(), 2);
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn preparation_preserves_first_failure_and_partial_writes() {
+    use std::{fs, os::unix::fs::symlink, process::Command};
+    let mock = env!("CARGO_BIN_EXE_chrono-cache-test-probe");
+    for case in [
+        "ok",
+        "cache",
+        "runner",
+        "existing",
+        "empty-environment",
+        "bad-json",
+        "rustup",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let commands = root.join("commands");
+        fs::create_dir(&commands).unwrap();
+        for tool in ["mkdir", "ln", "jq"] {
+            symlink(mock, commands.join(tool)).unwrap();
+        }
+        if case != "rustup" {
+            symlink(mock, commands.join("rustup")).unwrap();
+        }
+        let cache = root.join("cache");
+        let runner = root.join("runner");
+        if case != "cache" {
+            symlink(mock, &cache).unwrap();
+        }
+        if case != "runner" {
+            symlink(mock, &runner).unwrap();
+        }
+        let links = root.join(".chrono-harness/bin");
+        if case == "existing" {
+            fs::create_dir_all(&links).unwrap();
+            fs::write(links.join("chrono-harness"), b"prior").unwrap();
+        }
+        let environment = root.join("env");
+        fs::write(&environment, b"prior\n").unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"));
+        command
+            .current_dir(root)
+            .env_clear()
+            .env("PATH", &commands)
+            .env("CACHE_PREPARATION_FIXTURE", "1");
+        if case != "empty-environment" {
+            command.env("GITHUB_ENV", &environment);
+        }
+        if case == "bad-json" {
+            command.env("JQ_FAILED", "1");
+        }
+        let out = command
+            .arg("prepare-cargo-v1")
+            .arg(&cache)
+            .arg(&runner)
+            .output()
+            .unwrap();
+        let code = match case {
+            "ok" => 0,
+            "existing" => 17,
+            "bad-json" => 5,
+            _ => 1,
+        };
+        assert_eq!(out.status.code(), Some(code), "{case}: {:?}", out.stderr);
+        assert!(out.stdout.is_empty());
+        assert!(links.is_dir());
+        assert_eq!(links.join("chrono-cache").is_symlink(), case != "cache");
+        assert_eq!(
+            links.join("chrono-harness").is_symlink(),
+            !["cache", "runner", "existing"].contains(&case)
+        );
+        assert_eq!(links.join("rustup").is_symlink(), case == "ok");
+        if case == "existing" {
+            assert_eq!(fs::read(links.join("chrono-harness")).unwrap(), b"prior");
+            assert_eq!(out.stderr, b"duplicate link\n");
+        }
+        if case == "bad-json" {
+            assert_eq!(out.stderr, b"invalid trailing document\n");
+        }
+        let expected: &[u8] = if ["ok", "bad-json", "rustup"].contains(&case) {
+            b"prior\nCARGO_INCREMENTAL=1\n"
+        } else {
+            b"prior\n"
+        };
+        assert_eq!(fs::read(&environment).unwrap(), expected);
+        if case == "ok" {
+            assert_eq!(
+                fs::read_link(links.join("rustup")).unwrap(),
+                commands.join("rustup")
+            );
+        }
+    }
+}

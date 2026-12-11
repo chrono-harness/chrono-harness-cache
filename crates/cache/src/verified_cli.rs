@@ -7,6 +7,35 @@ use vstd::prelude::*;
 
 verus! {
 
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+pub enum CargoPreparation { Directory, CacheCheck, CacheLink, RunnerCheck, RunnerLink, Environment, Rustup, Done }
+
+pub open spec fn preparation_index(stage: CargoPreparation) -> nat {
+    match stage {
+        CargoPreparation::Directory => 0, CargoPreparation::CacheCheck => 1,
+        CargoPreparation::CacheLink => 2, CargoPreparation::RunnerCheck => 3,
+        CargoPreparation::RunnerLink => 4, CargoPreparation::Environment => 5,
+        CargoPreparation::Rustup => 6, CargoPreparation::Done => 7,
+    }
+}
+
+/// Failed observations retain the original code. Success advances exactly once.
+pub fn prepared(stage: CargoPreparation, code: u8) -> (next: Result<CargoPreparation, u8>)
+    ensures code != 0 ==> next == Err::<CargoPreparation,u8>(code),
+        code == 0 ==> next.is_ok(),
+        code == 0 && stage != CargoPreparation::Done ==>
+            preparation_index(next.unwrap()) == preparation_index(stage) + 1,
+        stage == CargoPreparation::Done && code == 0 ==> next == Ok::<CargoPreparation,u8>(stage),
+{
+    if code != 0 { return Err(code); }
+    use CargoPreparation::*;
+    Ok(match stage {
+        Directory => CacheCheck, CacheCheck => CacheLink, CacheLink => RunnerCheck,
+        RunnerCheck => RunnerLink, RunnerLink => Environment, Environment => Rustup,
+        Rustup | Done => Done,
+    })
+}
+
 /// 宿主解码 UTF-8；非法参数保留其原字节及两个坐标。
 pub fn argument<'a>(index: usize, text: Option<&'a str>, bytes: &'a [u8])
     -> (out: Result<Option<&'a str>, (usize, Option<usize>, &'a [u8])>)

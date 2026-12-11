@@ -167,6 +167,9 @@ fn operation(args: &[OsString]) -> &str {
 #[cfg(not(verus_keep_ghost))]
 pub fn main() -> u8 {
     let args: Vec<_> = std::env::args_os().collect();
+    if operation(&args) == "prepare-cargo-v1" {
+        return crate::verified_planner::prepare_cargo::run(&args[2..]);
+    }
     let run = || -> io::Result<u8> {
         let root = host(&args)?;
         let policy =
