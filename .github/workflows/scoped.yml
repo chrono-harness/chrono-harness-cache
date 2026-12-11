@@ -34,6 +34,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       detection: ${{ steps.detect.outputs.detection }}
+      promotion: ${{ steps.detect.outputs.promotion }}
       unit_cache: ${{ steps.detect.outputs.unit_cache }}
     steps:
       - name: Acquire declared detector source
@@ -140,12 +141,12 @@ jobs:
         shell: bash
         env:
           CHRONO_CHECK_SOURCE: ci
-          CHRONO_CI_DETECTION: ${{ needs.detect.outputs.detection }}
+          CHRONO_CI_DETECTION: ${{ needs.detect.outputs.promotion || needs.detect.outputs.detection }}
           CHRONO_CI_NEEDS: ${{ toJSON(needs) }}
           CHRONO_WORKFLOW_REVISION: ${{ github.workflow_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          '.chrono-harness/bin/chrono-harness' 'check' '--collect'
+          '.chrono-harness/bin/chrono-harness' 'check' ${{ needs.detect.outputs.promotion == '' && '--collect' || '' }}
       - name: Preserve actual check evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@v7.0.2
