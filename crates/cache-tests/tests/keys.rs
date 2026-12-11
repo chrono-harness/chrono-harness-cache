@@ -2082,7 +2082,12 @@ fn combines_only_whole_record_batches_that_fit_remaining_live_capacity() {
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn preparation_preserves_first_failure_and_partial_writes() {
-    use std::{fs, os::unix::fs::symlink, process::Command};
+    use std::{
+        ffi::OsStr,
+        fs,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+        process::Command,
+    };
     let mock = env!("CARGO_BIN_EXE_chrono-cache-test-probe");
     for case in [
         "ok",
@@ -2091,16 +2096,25 @@ fn preparation_preserves_first_failure_and_partial_writes() {
         "existing",
         "empty-environment",
         "bad-json",
+        "non-unicode-destination",
+        "current-directory",
+        "empty-search-path",
         "rustup",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let commands = root.join("commands");
-        fs::create_dir(&commands).unwrap();
+        let commands = if case == "empty-search-path" {
+            root.to_owned()
+        } else {
+            root.join("commands")
+        };
+        fs::create_dir_all(&commands).unwrap();
         for tool in ["mkdir", "ln", "jq"] {
             symlink(mock, commands.join(tool)).unwrap();
         }
-        if case != "rustup" {
+        if case == "current-directory" {
+            symlink(mock, root.join("rustup")).unwrap();
+        } else if case != "rustup" {
             symlink(mock, commands.join("rustup")).unwrap();
         }
         let cache = root.join("cache");
@@ -2127,6 +2141,17 @@ fn preparation_preserves_first_failure_and_partial_writes() {
         if case != "empty-environment" {
             command.env("GITHUB_ENV", &environment);
         }
+        let invalid_destination = OsStr::from_bytes(b"missing-\xff/env");
+        if case == "non-unicode-destination" {
+            command.env("GITHUB_ENV", invalid_destination);
+        }
+        if case == "empty-search-path" {
+            command.env("PATH", "");
+        }
+        if case == "current-directory" {
+            let search = std::env::join_paths([Path::new(""), commands.as_path()]).unwrap();
+            command.env("PATH", search);
+        }
         if case == "bad-json" {
             command.env("JQ_FAILED", "1");
         }
@@ -2137,7 +2162,7 @@ fn preparation_preserves_first_failure_and_partial_writes() {
             .output()
             .unwrap();
         let code = match case {
-            "ok" => 0,
+            "ok" | "current-directory" | "empty-search-path" => 0,
             "existing" => 17,
             "bad-json" => 5,
             _ => 1,
@@ -2150,7 +2175,10 @@ fn preparation_preserves_first_failure_and_partial_writes() {
             links.join("chrono-harness").is_symlink(),
             !["cache", "runner", "existing"].contains(&case)
         );
-        assert_eq!(links.join("rustup").is_symlink(), case == "ok");
+        assert_eq!(
+            links.join("rustup").is_symlink(),
+            matches!(case, "ok" | "current-directory" | "empty-search-path")
+        );
         if case == "existing" {
             assert_eq!(fs::read(links.join("chrono-harness")).unwrap(), b"prior");
             assert_eq!(out.stderr, b"duplicate link\n");
@@ -2158,7 +2186,33 @@ fn preparation_preserves_first_failure_and_partial_writes() {
         if case == "bad-json" {
             assert_eq!(out.stderr, b"invalid trailing document\n");
         }
-        let expected: &[u8] = if ["ok", "bad-json", "rustup"].contains(&case) {
+        if case == "non-unicode-destination" {
+            assert_eq!(out.stderr, b".chrono-harness/ci/prepare-cargo: line 8: missing-\xff/env: No such file or directory\n");
+        }
+        if case == "current-directory" {
+            assert_eq!(
+                fs::read_link(links.join("rustup"))
+                    .unwrap()
+                    .as_os_str()
+                    .as_bytes(),
+                b"./rustup"
+            );
+        }
+        if case == "empty-search-path" {
+            assert_eq!(
+                fs::read_link(links.join("rustup")).unwrap(),
+                fs::canonicalize(root).unwrap().join("rustup")
+            );
+        }
+        let expected: &[u8] = if [
+            "ok",
+            "bad-json",
+            "rustup",
+            "current-directory",
+            "empty-search-path",
+        ]
+        .contains(&case)
+        {
             b"prior\nCARGO_INCREMENTAL=1\n"
         } else {
             b"prior\n"
