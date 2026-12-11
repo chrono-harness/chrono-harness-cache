@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-set -euo pipefail
-exec "$CHRONO_RUSTUP" which --toolchain 1.95.0 "$1"
