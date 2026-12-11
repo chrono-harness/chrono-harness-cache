@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+case "$(/usr/bin/uname -s)-$(/usr/bin/uname -m)" in
+    Darwin-arm64) platform=macos-aarch64 ;;
+    Linux-aarch64) platform=linux-aarch64 ;;
+    Linux-x86_64) platform=linux-x86_64 ;;
+    *) echo 'Unsupported runner platform' >&2; exit 1 ;;
+esac
+case "$0" in */*) directory=${0%/*} ;; *) directory=. ;; esac
+exec "$directory/prepare-cargo-bin/$platform" "$0" "$@"

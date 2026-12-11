@@ -53,7 +53,7 @@ jobs:
           CHRONO_RUNNER_EXECUTABLE: ${{ steps.runner.outputs.executable }}
         run: |
           "$CHRONO_CI_EXECUTABLE" verify --host-root . --config .chrono-harness/ci/check.json
-          "$CHRONO_CACHE_EXECUTABLE" prepare-cargo-v1 "$CHRONO_CACHE_EXECUTABLE" "$CHRONO_RUNNER_EXECUTABLE"
+          .chrono-harness/ci/prepare-cargo "$CHRONO_CACHE_EXECUTABLE" "$CHRONO_RUNNER_EXECUTABLE"
           printf 'VERUS=%s\n' "$(mise which verus)" >> "$GITHUB_ENV"
       - uses: $/.github/actions/native-check
       - name: Run native tests and Verus proofs

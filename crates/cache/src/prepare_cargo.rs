@@ -1,6 +1,6 @@
 //! Prepare the cache owner's CI filesystem before loading checkout diagnostics.
 #[cfg(not(verus_keep_ghost))]
-pub(crate) use host::run;
+pub use host::run;
 #[cfg(not(verus_keep_ghost))]
 mod host {
     use super::super::cli::{CargoPreparation, prepared};
@@ -17,9 +17,15 @@ mod host {
     const BIN: &str = ".chrono-harness/bin";
     const CONFIG: &str = ".chrono-harness/ci/cargo.json";
 
-    const ORIGINAL: &str = ".chrono-harness/ci/prepare-cargo";
+    fn diagnostic(script: &OsStr, line: usize, message: &[u8]) {
+        let mut stderr = io::stderr().lock();
+        let _ = stderr.write_all(script.as_bytes());
+        let _ = write!(stderr, ": line {line}: ");
+        let _ = stderr.write_all(message);
+        let _ = stderr.write_all(b"\n");
+    }
 
-    fn external(command: &mut Command, line: usize) -> u8 {
+    fn external(script: &OsStr, command: &mut Command, line: usize) -> u8 {
         match command.status() {
             Ok(status) => status
                 .code()
@@ -27,10 +33,18 @@ mod host {
             Err(error) => {
                 let program = command.get_program().to_string_lossy();
                 if error.kind() == io::ErrorKind::NotFound {
-                    eprintln!("{ORIGINAL}: line {line}: {program}: command not found");
+                    diagnostic(
+                        script,
+                        line,
+                        format!("{program}: command not found").as_bytes(),
+                    );
                     127
                 } else {
-                    eprintln!("{ORIGINAL}: line {line}: {program}: {}", reason(&error));
+                    diagnostic(
+                        script,
+                        line,
+                        format!("{program}: {}", reason(&error)).as_bytes(),
+                    );
                     126
                 }
             }
@@ -47,20 +61,25 @@ mod host {
         text
     }
 
-    fn check(args: &[OsString], index: usize) -> u8 {
+    fn check(script: &OsStr, args: &[OsString], index: usize) -> u8 {
         match args.get(index) {
             Some(path) => u8::from(access(Path::new(path), Access::EXEC_OK).is_err()),
             None => {
                 let position = index + 1;
                 let line = 4 + 2 * index;
-                eprintln!("{ORIGINAL}: line {line}: ${position}: unbound variable");
+                diagnostic(
+                    script,
+                    line,
+                    format!("${position}: unbound variable").as_bytes(),
+                );
                 1
             }
         }
     }
 
-    fn link(source: &OsStr, name: &str, line: usize) -> u8 {
+    fn link(script: &OsStr, source: &OsStr, name: &str, line: usize) -> u8 {
         external(
+            script,
             Command::new("ln")
                 .arg("-s")
                 .arg(source)
@@ -69,9 +88,9 @@ mod host {
         )
     }
 
-    fn append_setting() -> u8 {
+    fn append_setting(script: &OsStr) -> u8 {
         let Some(destination) = env::var_os("GITHUB_ENV") else {
-            eprintln!("{ORIGINAL}: line 8: GITHUB_ENV: unbound variable");
+            diagnostic(script, 8, b"GITHUB_ENV: unbound variable");
             return 1;
         };
         let output = match OpenOptions::new()
@@ -81,15 +100,15 @@ mod host {
         {
             Ok(file) => file,
             Err(error) => {
-                let mut message = format!("{ORIGINAL}: line 8: ").into_bytes();
-                message.extend_from_slice(destination.as_bytes());
-                writeln!(message, ": {}", reason(&error)).unwrap();
-                let _ = io::stderr().write_all(&message);
+                let mut message = destination.as_bytes().to_vec();
+                write!(message, ": {}", reason(&error)).unwrap();
+                diagnostic(script, 8, &message);
                 return 1;
             }
         };
         // A direct descriptor preserves jq's output before a later malformed document.
         external(
+            script,
             Command::new("jq")
                 .args([
                     "-er",
@@ -101,7 +120,7 @@ mod host {
         )
     }
 
-    fn rustup() -> u8 {
+    fn rustup(script: &OsStr) -> u8 {
         let paths = env::var_os("PATH").unwrap_or_default();
         for directory in env::split_paths(&paths) {
             let directory = if paths.is_empty() {
@@ -116,24 +135,24 @@ mod host {
             };
             let candidate = directory.join("rustup");
             if candidate.is_file() && access(&candidate, Access::EXEC_OK).is_ok() {
-                return link(candidate.as_os_str(), "rustup", 10);
+                return link(script, candidate.as_os_str(), "rustup", 10);
             }
         }
         1
     }
 
-    pub(crate) fn run(args: &[OsString]) -> u8 {
+    pub fn run(script: &OsStr, args: &[OsString]) -> u8 {
         use CargoPreparation::*;
         let mut stage = Directory;
         loop {
             let exit = match stage {
-                Directory => external(Command::new("mkdir").args(["-p", BIN]), 3),
-                CacheCheck => check(args, 0),
-                CacheLink => link(&args[0], "chrono-cache", 5),
-                RunnerCheck => check(args, 1),
-                RunnerLink => link(&args[1], "chrono-harness", 7),
-                Environment => append_setting(),
-                Rustup => rustup(),
+                Directory => external(script, Command::new("mkdir").args(["-p", BIN]), 3),
+                CacheCheck => check(script, args, 0),
+                CacheLink => link(script, &args[0], "chrono-cache", 5),
+                RunnerCheck => check(script, args, 1),
+                RunnerLink => link(script, &args[1], "chrono-harness", 7),
+                Environment => append_setting(script),
+                Rustup => rustup(script),
                 Done => return 0,
             };
             match prepared(stage, exit) {
