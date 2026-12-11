@@ -34,7 +34,7 @@ jobs:
         id: cache
       - uses: chrono-harness/chrono-harness-ci@component-actions/stable
         id: ci
-      - uses: chrono-harness/chrono-harness-runner@7fcccd5d4488896c4044acffeba5a511532a8ff8
+      - uses: chrono-harness/chrono-harness-runner@9d28eb0c4226dcffb1519eb22464589bd72af912
         id: runner
         with:
           add-to-path: 'true'
