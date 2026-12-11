@@ -23,6 +23,15 @@ fn expected_cargo_args() -> (args: [&'static str; 6])
 #[cfg(not(verus_keep_ghost))]
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if std::env::var_os("CACHE_PREPARATION_FIXTURE").is_some() {
+        let invocation = std::env::args_os().next().unwrap();
+        let tool = std::path::Path::new(&invocation)
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        return preparation_tool(tool, &args);
+    }
     let args = if args.first().map(String::as_str) == Some("--no-optional-locks") {
         assert_eq!(
             &args[..3],
@@ -140,5 +149,31 @@ fn main() {
             let _listener = std::os::unix::net::UnixListener::bind(&args[1]).unwrap();
         }
         _ => std::process::exit(99),
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn preparation_tool(tool: &str, args: &[String]) {
+    use std::io::Write;
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    match (tool, args.as_slice()) {
+        ("mkdir", ["-p", bin]) => std::fs::create_dir_all(bin).unwrap(),
+        ("ln", ["-s", source, destination]) => {
+            if std::os::unix::fs::symlink(source, destination).is_err() {
+                eprintln!("duplicate link");
+                std::process::exit(17);
+            }
+        }
+        ("jq", ["-er", filter, ".chrono-harness/ci/cargo.json"]) => {
+            assert_eq!(*filter, r#""CARGO_INCREMENTAL=" + .build.incremental"#);
+            std::io::stdout()
+                .write_all(b"CARGO_INCREMENTAL=1\n")
+                .unwrap();
+            if std::env::var_os("JQ_FAILED").is_some() {
+                eprintln!("invalid trailing document");
+                std::process::exit(5);
+            }
+        }
+        _ => panic!("unexpected tool {tool}: {args:?}"),
     }
 }

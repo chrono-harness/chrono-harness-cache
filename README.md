@@ -39,3 +39,5 @@
 用 `chrono-cache unpack-zip-records --archive FILE --stage-parent DIR` 读取扁平 ZIP 记录。标准输入提供 `max_archive_bytes`、`max_records`、`max_record_bytes` 和 `max_bytes`。返回私有暂存路径、中央目录顺序的文件名和解压字节数。支持 stored 与 deflate 普通文件。
 
 `chrono-cache combine-record-batches --host-root DIR --stage-parent DIR` 接收有序的 `batches`，每批由 `stage-records` 的记录项组成。按批检查剩余名称和字节容量，坏批整体略过，返回其索引与原因。不同批的重名内容相同则合并，不同则持续排除。收据的 `first_seen` 保留首次入选顺序及各名称最终是否保留。
+
+`chrono-cache prepare-cargo-v1 CACHE RUNNER` 给缓存仓的原生 CI 准备工作树。它依次创建本地 bin 目录、检查并链接两个固定可执行文件、将 `.chrono-harness/ci/cargo.json` 的增量配置追加到 `GITHUB_ENV`，再从 PATH 定位并链接 rustup。链接已存在时保留已有目标及此前完成的写入，返回首次失败状态。
