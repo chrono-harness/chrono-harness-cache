@@ -168,7 +168,10 @@ fn operation(args: &[OsString]) -> &str {
 pub fn main() -> u8 {
     let args: Vec<_> = std::env::args_os().collect();
     if operation(&args) == "prepare-cargo-v1" {
-        return crate::verified_planner::prepare_cargo::run(&args[2..]);
+        return crate::verified_planner::prepare_cargo::run(
+            std::ffi::OsStr::new(".chrono-harness/ci/prepare-cargo"),
+            &args[2..],
+        );
     }
     let run = || -> io::Result<u8> {
         let root = host(&args)?;
