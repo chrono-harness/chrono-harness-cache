@@ -239,6 +239,22 @@
       }
     },
     {
+      "path": ".chrono-harness/installer/chrono-distribution-linux-aarch64",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:cache-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".chrono-harness/installer/chrono-distribution-linux-x86_64",
       "owner": "host",
       "surface": "product",
