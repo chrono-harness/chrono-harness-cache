@@ -322,7 +322,10 @@ mod native {
         expected.extend(vec![save; job["save_caches"].as_array().unwrap().len()]);
         let action: serde_yaml::Value = serde_yaml::from_str(deployed_cache_action()).unwrap();
         let steps = action["runs"]["steps"].as_sequence().unwrap();
-        let actual: Vec<_> = steps.iter().filter_map(|step| step["uses"].as_str()).collect();
+        let actual: Vec<_> = steps
+            .iter()
+            .filter_map(|step| step["uses"].as_str())
+            .collect();
         assert!(source_arguments(&actual, &expected), "{actual:?}");
     }
 
