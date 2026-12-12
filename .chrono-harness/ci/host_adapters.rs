@@ -62,7 +62,7 @@ pub fn deployed_tool_installer() -> (source: &'static str) {
 }
 
 pub fn deployed_ci_installer() -> (source: &'static str) {
-    include_str!("install.sh")
+    include_str!("component.json")
 }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
@@ -92,7 +92,9 @@ mod native {
 
     #[test]
     fn hosted_check_uses_fixed_chrono_actions_and_a_verified_mise_recipe_for_verus() {
-        let source = deployed_ci_installer();
+        let install: serde_json::Value = serde_json::from_str(deployed_ci_installer()).unwrap();
+        assert_eq!(install["recipe"], ".config/mise/conf.d/chrono-harness.toml");
+        let tools = install["tools"].as_array().unwrap();
         for (command, variable) in [
             (
                 "chrono-host-bootstrap",
@@ -114,17 +116,27 @@ mod native {
             ("chrono-judge-filemap", "CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE"),
             ("chrono-ci", "CHRONO_CI_EXECUTABLE"),
         ] {
-            assert!(source.contains(&format!("{command}) executable=${{{variable}:?")));
+            let binding = format!("{command}={variable}");
+            assert!(tools.iter().any(|item| item == &binding));
         }
-        assert!(
-            source.contains(r#""$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable""#)
+        assert_eq!(
+            install["filter"]["tools"],
+            serde_json::json!(["verus", "chrono-inputs"])
         );
-        assert!(source.contains(r#""$stage/mise.toml""#));
-        assert!(source.contains("(http:verus|http:chrono-inputs)"));
-        assert!(
-            source.contains("set -- chrono-harness chrono-worktree chrono-diagnostics chrono-ci ")
+        assert_eq!(install["system_binutils"]["version"], "2.42-4ubuntu2.11");
+        let first: Vec<_> = tools[..4]
+            .iter()
+            .map(|tool| tool.as_str().unwrap().split('=').next().unwrap())
+            .collect();
+        assert_eq!(
+            first,
+            [
+                "chrono-harness",
+                "chrono-worktree",
+                "chrono-diagnostics",
+                "chrono-ci"
+            ]
         );
-        assert!(source.contains("?request="));
     }
 
     fn when_selected(condition: &str, installed: &str, pinned: &str) -> String {
