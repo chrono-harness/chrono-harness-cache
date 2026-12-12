@@ -7,12 +7,12 @@ autotests = false
 
 [dependencies]
 hex = "0.4"
-vstd = "=0.0.0-2026-11-29-0413"
+vstd = "=0.0.0-2026-12-06-0432"
 chrono-cache = { path = "../cache" }
 
 serde_json = "1"
 sha2 = "0.11"
-verus_builtin_macros = "=0.0.0-2026-11-22-0344"
+verus_builtin_macros = "=0.0.0-2026-12-06-0432"
 
 [dev-dependencies]
 serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
