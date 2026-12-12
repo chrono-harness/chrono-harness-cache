@@ -123,6 +123,10 @@ fn source_arguments(actual: &[&str], expected: &[&str]) -> (matches: bool)
     true
 }
 
+fn cache_registration() -> &'static str { include_str!("../../../.chrono-harness/ci/check.json") }
+
+fn deployed_cache_action() -> &'static str { include_str!("../../../.github/actions/native-check/action.yml") }
+
 fn native_workflow() -> (source: &'static str) { include_str!("../../../.github/workflows/check.yml") }
 
 fn deployed_workflow() -> (source: &'static str) { include_str!("../../../.github/workflows/release.yml") }
@@ -305,6 +309,24 @@ mod native {
                 .collect();
             assert!(source_arguments(&argv, expected), "{argv:?}");
         }
+    }
+
+    #[test]
+    fn generated_cache_action_runs_the_registered_restores_and_saves() {
+        let registration: Value = serde_json::from_str(cache_registration()).unwrap();
+        let persistent = &registration["persistent_cache"];
+        let restore = persistent["restore_action"].as_str().unwrap();
+        let save = persistent["save_action"].as_str().unwrap();
+        let job = &persistent["jobs"]["check"];
+        let mut expected = vec![restore; job["caches"].as_array().unwrap().len()];
+        expected.extend(vec![save; job["save_caches"].as_array().unwrap().len()]);
+        let action: serde_yaml::Value = serde_yaml::from_str(deployed_cache_action()).unwrap();
+        let steps = action["runs"]["steps"].as_sequence().unwrap();
+        let actual: Vec<_> = steps
+            .iter()
+            .filter_map(|step| step["uses"].as_str())
+            .collect();
+        assert!(source_arguments(&actual, &expected), "{actual:?}");
     }
 
     #[test]
