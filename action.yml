@@ -1,5 +1,5 @@
 name: Install the pinned Chrono component
-description: Download the platform release recorded in this commit and verify its SHA-256.
+description: Download this component's platform assets and verify their SHA-256 digests.
 inputs:
   add-to-path:
     description: Make the verified command available on PATH in subsequent steps
@@ -14,39 +14,45 @@ outputs:
 runs:
   using: composite
   steps:
+    - id: linux-x64
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      uses: carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad
+      with:
+        file-url: https://github.com/chrono-harness/chrono-harness-distribution/releases/download/v0.1.11-alpha.4/chrono-distribution-linux-x86_64
+        file-name: chrono-distribution
+        location: ${{ github.env }}.chrono-installer
+        sha256: '08da00ef205d78fbe6737178ac28a22094af61cada0e93a659743760657da26c'
+    - id: linux-arm64
+      if: runner.os == 'Linux' && runner.arch == 'ARM64'
+      uses: carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad
+      with:
+        file-url: https://github.com/chrono-harness/chrono-harness-distribution/releases/download/v0.1.11-alpha.4/chrono-distribution-linux-aarch64
+        file-name: chrono-distribution
+        location: ${{ github.env }}.chrono-installer
+        sha256: '2c56e4eb4ff34a1af98d38a627a45d4f10b77b17f105e7e7fa3b9c99dfa8e95c'
+    - id: macos-arm64
+      if: runner.os == 'macOS' && runner.arch == 'ARM64'
+      uses: carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad
+      with:
+        file-url: https://github.com/chrono-harness/chrono-harness-distribution/releases/download/v0.1.11-alpha.4/chrono-distribution-macos-aarch64
+        file-name: chrono-distribution
+        location: ${{ github.env }}.chrono-installer
+        sha256: '9223646e96a13de52f300f4f31544ef4479da8e795abdc8050ccecec8e7eb292'
+    - name: Report an unsupported runner
+      if: steps.linux-x64.outcome == 'skipped' && steps.linux-arm64.outcome == 'skipped' && steps.macos-arm64.outcome == 'skipped'
+      shell: bash
+      run: |
+        echo "Unsupported platform $RUNNER_OS/$RUNNER_ARCH" >&2
+        exit 2
+    - name: Make the verified installer executable
+      shell: bash
+      env:
+        INSTALLER: ${{ steps.linux-x64.outputs.file-path || steps.linux-arm64.outputs.file-path || steps.macos-arm64.outputs.file-path }}
+      run: chmod 755 "$INSTALLER"
     - id: install
       shell: bash
       env:
+        INSTALLER: ${{ steps.linux-x64.outputs.file-path || steps.linux-arm64.outputs.file-path || steps.macos-arm64.outputs.file-path }}
         COMPONENT_RECIPE: ${{ github.action_path }}/mise.toml
         ADD_TO_PATH: ${{ inputs.add-to-path }}
-      run: |
-        set -euo pipefail
-        case "$RUNNER_OS/$RUNNER_ARCH" in
-          Linux/X64) platform=linux-x64 ;;
-          macOS/ARM64) platform=macos-arm64 ;;
-          *) echo "Unsupported platform $RUNNER_OS/$RUNNER_ARCH" >&2; exit 2 ;;
-        esac
-        values=$(python3 - "$COMPONENT_RECIPE" "$platform" <<'PYTHON'
-        import sys
-        import tomllib
-
-        with open(sys.argv[1], "rb") as recipe:
-            tool = tomllib.load(recipe)["tools"]["http:chrono-cache"]
-        asset = tool["platforms"][sys.argv[2]]
-        print(asset["url"])
-        print(asset["checksum"])
-        PYTHON
-        )
-        url=${values%$'\n'*}
-        checksum=${values##*$'\n'}
-        install_dir=$(mktemp -d "$RUNNER_TEMP/chrono-component.XXXXXXXX")
-        binary=$install_dir/chrono-cache
-        curl --disable --fail --silent --show-error --location --header 'Cache-Control: no-cache' \
-          "$url?request=${install_dir##*/}" --output "$binary"
-        actual=$(shasum -a 256 < "$binary")
-        test "sha256:${actual%% *}" = "$checksum"
-        chmod 755 "$binary"
-        if [[ "$ADD_TO_PATH" == true ]]; then
-          printf '%s\n' "${binary%/*}" >> "$GITHUB_PATH"
-        fi
-        printf 'executable=%s\npin=%s\n' "$binary" "$COMPONENT_RECIPE" >> "$GITHUB_OUTPUT"
+      run: '"$INSTALLER" install-component-action chrono-cache "$COMPONENT_RECIPE"'
