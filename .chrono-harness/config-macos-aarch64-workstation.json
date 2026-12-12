@@ -160,7 +160,7 @@
         "id": "chrono-ci",
         "location": ".chrono-harness/bin/chrono-ci",
         "presence": "present",
-        "sha256": "0fdc91425c921c9c094daa9ef76e9c156c401a043bbb96682dcd7bc3df27b2a1"
+        "sha256": "55c43b8b133ac9c5d23fd227180fe37e299d59437a5793fd12eb76bb1f8cc13a"
       },
       {
         "id": "chrono-judge-ci",
@@ -246,7 +246,7 @@
         "id": "chrono-host-bootstrap",
         "location": ".chrono-harness/bin/chrono-host-bootstrap",
         "presence": "present",
-        "sha256": "93cc8296af9d75af594dee1e6da0f68db61f7a59e38dd4e1d576d57fa36cbab7"
+        "sha256": "1256e644b42fe1470f6082a3f891d7b67469d38056331a451acb3c29d64935a4"
       },
       {
         "id": "sdk-usr-lib-libsystem-tbd",
@@ -1359,7 +1359,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-ci 0.1.31"
+      "expected_version": "chrono-ci 0.1.33"
     },
     {
       "id": "chrono-judge-ci",
@@ -1395,7 +1395,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-host-bootstrap 0.1.24"
+      "expected_version": "chrono-host-bootstrap 0.1.26"
     },
     {
       "id": "cargo",
