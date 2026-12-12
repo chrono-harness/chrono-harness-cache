@@ -4,8 +4,8 @@
   "enforcement": "enabled",
   "runner": {
     "path": ".chrono-harness/bin/chrono-harness",
-    "version": "0.1.35",
-    "sha256": "b534fd2c270bd88593b961beacb766aee5589a4643dcfd51303c911cf43b312a"
+    "version": "0.1.41",
+    "sha256": "e891decbb0cd46db8ff9e8fe8aee158ff811ca3037ec2e15dc0f71c1add7102e"
   },
   "registries": {
     "judges": ".chrono-harness/judges-linux-x86_64.json",
@@ -130,7 +130,7 @@
         "id": "chrono-harness",
         "location": ".chrono-harness/bin/chrono-harness",
         "presence": "present",
-        "sha256": "b534fd2c270bd88593b961beacb766aee5589a4643dcfd51303c911cf43b312a"
+        "sha256": "e891decbb0cd46db8ff9e8fe8aee158ff811ca3037ec2e15dc0f71c1add7102e"
       },
       {
         "id": "git-executable",
@@ -1155,7 +1155,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-harness 0.1.35"
+      "expected_version": "chrono-harness 0.1.41"
     },
     {
       "id": "git",

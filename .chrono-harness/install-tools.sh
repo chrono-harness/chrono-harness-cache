@@ -231,7 +231,7 @@ chrono-cache chrono-harness/chrono-harness-cache pinned
 chrono-ci chrono-harness/chrono-harness-ci v0.1.24
 chrono-diagnostics chrono-harness/chrono-harness-diagnostics pinned
 chrono-distribution chrono-harness/chrono-harness-distribution pinned
-chrono-harness chrono-harness/chrono-harness-runner v0.1.35
+chrono-harness chrono-harness/chrono-harness-runner v0.1.41
 chrono-host-bootstrap chrono-harness/chrono-harness-host-bootstrap pinned
 chrono-host-release chrono-harness/chrono-harness-host-release pinned
 chrono-inputs chrono-harness/chrono-harness-inputs v0.1.13
