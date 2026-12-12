@@ -130,7 +130,12 @@ mod native {
             .collect();
         assert_eq!(
             first,
-            ["chrono-harness", "chrono-worktree", "chrono-diagnostics", "chrono-ci"]
+            [
+                "chrono-harness",
+                "chrono-worktree",
+                "chrono-diagnostics",
+                "chrono-ci"
+            ]
         );
     }
 
