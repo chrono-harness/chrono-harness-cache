@@ -17,6 +17,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
+        - 'chrono-harness/chrono-harness-host-release@1359a65bc9d6a7376e24e8710bc6f7efa1fc3bfc'
         - 'chrono-harness/chrono-harness-host-release@component-actions/stable'
         - 'jdx/mise-action@v5.6.0'
     '.github/workflows/scoped.yml':
@@ -101,6 +102,13 @@ dependencies:
         commit: 'sha1-63501f83d800d87011ca97843e555c857c521696'
         owner_id: 359866493
         repo_id: 1467654234
+        uses:
+            - 'carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad'
+    'chrono-harness/chrono-harness-host-release@1359a65bc9d6a7376e24e8710bc6f7efa1fc3bfc':
+        ref: 'component-actions/stable'
+        commit: 'sha1-1359a65bc9d6a7376e24e8710bc6f7efa1fc3bfc'
+        owner_id: 359866493
+        repo_id: 1467658410
         uses:
             - 'carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad'
     'chrono-harness/chrono-harness-host-release@component-actions/stable':
