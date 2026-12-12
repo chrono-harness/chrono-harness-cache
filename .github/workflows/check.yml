@@ -41,7 +41,7 @@ jobs:
       - uses: chrono-harness/chrono-harness-host-bootstrap@component-actions/stable
         with:
           add-to-path: 'true'
-      - uses: jdx/mise-action@v5.4.0
+      - uses: jdx/mise-action@v5.6.0
         with:
           version: 2026.11.12
           cache: false
