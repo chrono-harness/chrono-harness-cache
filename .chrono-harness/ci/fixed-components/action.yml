@@ -14,15 +14,15 @@ runs:
     - id: diagnostics
       uses: chrono-harness/chrono-harness-diagnostics@d4e99ea00dc68209104bf9bebbcd4d59a396554a
     - id: judge-ci
-      uses: chrono-harness/chrono-harness-judge-ci@0e601dc5d8ed1ff31f28996eaf3fcfea2c1c46d7
+      uses: chrono-harness/chrono-harness-judge-ci@e49edb2f8e758919bbc847bbdb8ba8b1ea24b91b
     - id: judge-routes
       uses: chrono-harness/chrono-harness-judge-routes@354056a4ab5aba498f03aace6ec82e795ce5afcb
     - id: judge-registration
       uses: chrono-harness/chrono-harness-judge-registration@c845dfab81af6fd9ffa357412c2f95131d1f2b8c
     - id: judge-projects
-      uses: chrono-harness/chrono-harness-judge-projects@f7fcbde5a8e1d6275dd5161541fef77ef6c96c98
+      uses: chrono-harness/chrono-harness-judge-projects@414291a1df23b2fd8cf1d9468eb6e127d8367325
     - id: judge-filemap
-      uses: chrono-harness/chrono-harness-judge-filemap@3a71b4dac97409b1bcf3df5f10bc0efed7ca3fd2
+      uses: chrono-harness/chrono-harness-judge-filemap@849c7c73cf4d6a8355393ac54319c1c972c28a08
     - id: judge-cost
       uses: chrono-harness/chrono-harness-judge-cost@231362a510db34f73c5261991b944ba8f0640320
     - id: judge-mixed
