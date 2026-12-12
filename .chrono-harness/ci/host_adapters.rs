@@ -58,7 +58,7 @@ pub fn installed_config() -> (s: &'static str) {
 }
 
 pub fn deployed_tool_installer() -> (source: &'static str) {
-    include_str!("../install-tools.sh")
+    concat!(include_str!("../install-tools.sh"), "\0", include_str!("../installer/request.json"))
 }
 
 pub fn deployed_ci_installer() -> (source: &'static str) {
@@ -66,9 +66,9 @@ pub fn deployed_ci_installer() -> (source: &'static str) {
 }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "1efb9c4cd02f3793e4ae9a7ccea34d6a1c5088be89f337054ec012c364a14d52"@),
+    ensures accepted == (digest@ == "e418949140db583b64409002372a175f203215c65a64e3fbca42aaa64a544a3e"@),
 {
-    *digest == "1efb9c4cd02f3793e4ae9a7ccea34d6a1c5088be89f337054ec012c364a14d52".to_string()
+    *digest == "e418949140db583b64409002372a175f203215c65a64e3fbca42aaa64a544a3e".to_string()
 }
 
 }
@@ -78,7 +78,7 @@ mod native {
     use super::*;
 
     #[test]
-    fn deployed_tool_installer_matches_the_selected_template() {
+    fn deployed_installer_matches_the_host_request() {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(deployed_tool_installer().as_bytes())
             .iter()
