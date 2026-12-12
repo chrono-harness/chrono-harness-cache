@@ -28,7 +28,7 @@
 
 运行 `mise run harness-maintain-checks` 会核对固定汇总报告。报告创建已满 24 小时，且所有读者、交付和诊断义务都已结束时，维护释放当前引用，随后的有界轮次回收原件。
 
-在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list cache` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `mise exec -- chrono-spec list cache` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
 
 用 `chrono-cache unpack-files --archive ARCHIVE --output DIRECTORY` 将已核对的归档展开到新的暂存目录。标准输入 JSON 的 `bytes` 和 `sha256` 指定压缩包身份，`manifest_path` 和 `manifest_max_bytes` 指定首个常规成员及其大小上限。其余常规成员保留相对路径、字节和权限。成功后返回包含清单在内的 `members` 数量、压缩字节数和摘要。调用方提供已存在的父目录。提交整个暂存目录时保全同名的已有目的地。
 
@@ -39,3 +39,5 @@
 用 `chrono-cache unpack-zip-records --archive FILE --stage-parent DIR` 读取扁平 ZIP 记录。标准输入提供 `max_archive_bytes`、`max_records`、`max_record_bytes` 和 `max_bytes`。返回私有暂存路径、中央目录顺序的文件名和解压字节数。支持 stored 与 deflate 普通文件。
 
 `chrono-cache combine-record-batches --host-root DIR --stage-parent DIR` 接收有序的 `batches`，每批由 `stage-records` 的记录项组成。按批检查剩余名称和字节容量，坏批整体略过，返回其索引与原因。不同批的重名内容相同则合并，不同则持续排除。收据的 `first_seen` 保留首次入选顺序及各名称最终是否保留。
+
+`chrono-cache prepare-cargo-v1 CACHE RUNNER` 给缓存仓的原生 CI 准备工作树。它依次创建本地 bin 目录、检查并链接两个固定可执行文件、将 `.chrono-harness/ci/cargo.json` 的增量配置追加到 `GITHUB_ENV`，再从 PATH 定位并链接 rustup。链接已存在时保留已有目标及此前完成的写入，返回首次失败状态。

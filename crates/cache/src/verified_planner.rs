@@ -33,6 +33,8 @@ pub mod retention_service;
 
 #[path = "verified_cli.rs"]
 pub mod cli;
+#[path = "prepare_cargo.rs"]
+pub mod prepare_cargo;
 
 #[path = "verified_content.rs"]
 pub mod content_preflight;

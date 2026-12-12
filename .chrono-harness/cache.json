@@ -99,8 +99,11 @@
     "rustc": {
       "kind": "command",
       "command": {
-        "program": ".chrono-harness/ci/toolchain",
+        "program": ".chrono-harness/bin/rustup",
         "args": [
+          "which",
+          "--toolchain",
+          "1.95.0",
           "rustc"
         ],
         "env": {},
@@ -108,7 +111,6 @@
         "output_limit_bytes": 16384
       },
       "inherit": [
-        "CHRONO_RUSTUP",
         "HOME",
         "RUSTUP_HOME"
       ],
@@ -117,8 +119,11 @@
     "cargo": {
       "kind": "command",
       "command": {
-        "program": ".chrono-harness/ci/toolchain",
+        "program": ".chrono-harness/bin/rustup",
         "args": [
+          "which",
+          "--toolchain",
+          "1.95.0",
           "cargo"
         ],
         "env": {},
@@ -126,7 +131,6 @@
         "output_limit_bytes": 16384
       },
       "inherit": [
-        "CHRONO_RUSTUP",
         "HOME",
         "RUSTUP_HOME"
       ],

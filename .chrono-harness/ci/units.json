@@ -91,7 +91,9 @@
       "cache": ".chrono-harness/state/cache-check/full-context.json"
     },
     "worktree_origin": {
+      "source": "github-branch-publication",
       "retained_inputs": ".chrono-harness/state/inputs/retained.json",
+      "promotions": {"main": "dev"},
       "baseline_tool_recipe": ".config/mise/conf.d/chrono-harness.toml"
     }
   }

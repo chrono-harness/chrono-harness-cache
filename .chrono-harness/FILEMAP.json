@@ -182,27 +182,6 @@
       }
     },
     {
-      "path": ".chrono-harness/ci/prepare-cargo",
-      "owner": "host",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:cache-tests"
-        }
-      ],
-      "verification": {
-        "role": "program",
-        "roots": [
-          {
-            "path": "crates/cache-tests/tests/release_observation.rs",
-            "operation": "verify.cache-release"
-          }
-        ]
-      }
-    },
-    {
       "path": ".chrono-harness/ci/scoped-check.json",
       "owner": "host",
       "surface": "product",
@@ -217,13 +196,6 @@
         "role": "data",
         "roots": []
       }
-    },
-    {
-      "path": ".chrono-harness/ci/toolchain",
-      "owner": "host",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": []
     },
     {
       "path": ".chrono-harness/ci/units.json",
@@ -1083,6 +1055,156 @@
     },
     {
       "path": "crates/cache/src/cli.rs",
+      "owner": "cache",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:cache-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/cache/src/verified_planner.rs",
+            "operation": "verify.cache-planner"
+          },
+          {
+            "path": "crates/cache-tests/tests/verified_planner.rs",
+            "operation": "verify.cache-planner-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/cache/src/prepare_cargo.rs",
+      "owner": "cache",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:cache-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/cache/src/verified_planner.rs",
+            "operation": "verify.cache-planner"
+          },
+          {
+            "path": "crates/cache-tests/tests/verified_planner.rs",
+            "operation": "verify.cache-planner-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/ci/prepare-cargo-bin/linux-aarch64",
+      "owner": "cache",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:cache-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/cache/src/verified_planner.rs",
+            "operation": "verify.cache-planner"
+          },
+          {
+            "path": "crates/cache-tests/tests/verified_planner.rs",
+            "operation": "verify.cache-planner-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/ci/prepare-cargo-bin/linux-x86_64",
+      "owner": "cache",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:cache-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/cache/src/verified_planner.rs",
+            "operation": "verify.cache-planner"
+          },
+          {
+            "path": "crates/cache-tests/tests/verified_planner.rs",
+            "operation": "verify.cache-planner-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/ci/prepare-cargo-bin/macos-aarch64",
+      "owner": "cache",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:cache-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/cache/src/verified_planner.rs",
+            "operation": "verify.cache-planner"
+          },
+          {
+            "path": "crates/cache-tests/tests/verified_planner.rs",
+            "operation": "verify.cache-planner-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/ci/prepare-cargo",
+      "owner": "cache",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:cache-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/cache/src/verified_planner.rs",
+            "operation": "verify.cache-planner"
+          },
+          {
+            "path": "crates/cache-tests/tests/verified_planner.rs",
+            "operation": "verify.cache-planner-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/cache/examples/prepare-cargo.rs",
       "owner": "cache",
       "surface": "product",
       "cost": "unmeasured",
