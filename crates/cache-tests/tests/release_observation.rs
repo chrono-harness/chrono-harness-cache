@@ -130,7 +130,22 @@ fn deployed_cache_action() -> &'static str { include_str!("../../../.github/acti
 
 fn native_workflow() -> (source: &'static str) { include_str!("../../../.github/workflows/check.yml") }
 
-fn deployed_workflow() -> (source: &'static str) { include_str!("../../../.github/workflows/release.yml") }
+/// The release tag contributes everything before the first prerelease separator.
+fn version_end(bytes: &[u8]) -> (end: usize)
+    ensures end <= bytes.len(),
+        end < bytes.len() ==> bytes@[end as int] == 45,
+        forall |i:int| 0 <= i < end ==> bytes@[i] != 45,
+{
+    let mut end = 0;
+    while end < bytes.len()
+        invariant end <= bytes.len(), forall |i:int| 0 <= i < end ==> bytes@[i] != 45,
+        decreases bytes.len() - end,
+    {
+        if bytes[end] == 45 { return end; }
+        end += 1;
+    }
+    end
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -138,7 +153,13 @@ mod native {
     use super::*;
     use serde_json::Value;
     use sha2::{Digest, Sha256};
-    use std::{error::Error, fs, path::Path};
+    use std::{
+        env,
+        error::Error,
+        fs,
+        path::{Path, PathBuf},
+        process::{Command, Stdio},
+    };
 
     type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -151,6 +172,178 @@ mod native {
 
     fn document(path: &Path) -> Result<Value> {
         Ok(serde_json::from_slice(&fs::read(path)?)?)
+    }
+
+    type Run<'a> = dyn FnMut(&mut Command) -> Result<(i32, Vec<u8>)> + 'a;
+
+    fn success(cmd: &mut Command, code: i32) -> Result<()> {
+        if code != 0 {
+            return Err(format!("{cmd:?} exited {code}").into());
+        }
+        Ok(())
+    }
+
+    fn core_version(event: &str, tag: &str, run: &mut Run<'_>) -> Result<String> {
+        let raw = if exec_same_text(event, "push") {
+            tag.strip_prefix('v').unwrap_or(tag).to_owned()
+        } else {
+            let mut cmd = Command::new("cargo");
+            cmd.stderr(Stdio::inherit()).args([
+                "metadata",
+                "--locked",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--manifest-path",
+                "crates/cache/Cargo.toml",
+            ]);
+            let (code, stdout) = run(&mut cmd)?;
+            success(&mut cmd, code)?;
+            let packages: Value = serde_json::from_slice(&stdout)?;
+            let cache = packages["packages"]
+                .as_array()
+                .ok_or("missing packages")?
+                .iter()
+                .find(|p| p["name"] == "chrono-cache")
+                .ok_or("missing chrono-cache")?;
+            text(&cache["version"])?
+        };
+        Ok(raw[..version_end(raw.as_bytes())].to_owned())
+    }
+
+    fn plan(binary: &Path, host: &Path, consumer: &str) -> Command {
+        let mut cmd = Command::new(binary);
+        cmd.stderr(Stdio::inherit())
+            .args(["plan", "--host-root"])
+            .arg(host)
+            .args([
+                "--config",
+                ".chrono-harness/cache.json",
+                "--consumer",
+                consumer,
+            ]);
+        cmd
+    }
+
+    fn plans(binary: &Path, host: &Path, run: &mut Run<'_>) -> Result<()> {
+        for pass in ["first.json", "replay.json"] {
+            let mut cmd = plan(binary, host, "build");
+            cmd.args([
+                "--plan-output",
+                ".chrono-harness/state/cache/release/plan.json",
+            ]);
+            let (code, stdout) = run(&mut cmd)?;
+            fs::write(host.join(pass), stdout)?;
+            success(&mut cmd, code)?;
+        }
+        Ok(())
+    }
+
+    fn file_key(packaged: &Path, run: &mut Run<'_>) -> Result<()> {
+        let mut cmd = Command::new("cargo");
+        cmd.stderr(Stdio::inherit())
+            .env("CHRONO_CACHE_RELEASE_BINARY", packaged)
+            .args([
+                "test",
+                "--quiet",
+                "--release",
+                "--locked",
+                "--manifest-path",
+                "crates/cache-tests/Cargo.toml",
+                "--test",
+                "keys",
+                "file_key_uses_the_raw_file_bytes_and_namespace",
+                "--",
+                "--exact",
+            ])
+            .stdout(Stdio::inherit());
+        let (code, _) = run(&mut cmd)?;
+        success(&mut cmd, code)
+    }
+
+    fn prepare_probes(config: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let program = env::split_paths(&env::var_os("PATH").ok_or("missing PATH")?)
+            .map(|dir| dir.join("uname"))
+            .find(|file| {
+                file.metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+            .ok_or("uname missing")?;
+        fs::copy(
+            "crates/cache-tests/tests/fixtures/retention.json",
+            config.join("retention.json"),
+        )?;
+        let path = config.join("cache.json");
+        let mut doc = document(&path)?;
+        for (key, arg) in [("lock", "-s"), ("manifest", "-m")] {
+            doc["inputs"][key] = serde_json::json!({"kind":"command","command":{"program":program,"args":[arg],"env":{},"timeout_seconds":10,"output_limit_bytes":4096},"inherit":[],"result":"stdout"});
+        }
+        fs::write(path, format!("{doc:#}\n"))?;
+        fs::write(
+            config.join("logging.json"),
+            concat!(
+                r#"{"schema":"chrono-runtime-logging/v1","level":"debug","directory":".chrono-harness/logs/","max_bytes":1048576,"max_files":2,"keep_seconds":3600,"stderr":false}"#,
+                "\n"
+            ),
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn build() -> Result<()> {
+        let temp = PathBuf::from(env::var_os("RUNNER_TEMP").ok_or("missing RUNNER_TEMP")?);
+        let binary =
+            PathBuf::from(env::var_os("CARGO_TARGET_DIR").ok_or("missing CARGO_TARGET_DIR")?)
+                .join("release/chrono-cache");
+        let host = temp.join("cache-host");
+        let config = host.join(".chrono-harness");
+        fs::create_dir_all(&config)?;
+        for file in fs::read_dir(".github/fixtures/cache-plan")? {
+            let file = file?;
+            if file.path().extension().is_some_and(|ext| ext == "json") {
+                fs::copy(file.path(), config.join(file.file_name()))?;
+            }
+        }
+        for file in ["Cargo.lock", "Cargo.toml"] {
+            fs::copy(Path::new("crates/cache").join(file), host.join(file))?;
+        }
+        let run = &mut |cmd: &mut Command| -> Result<_> {
+            let out = cmd.output()?;
+            Ok((
+                out.status.code().ok_or("child terminated by signal")?,
+                out.stdout,
+            ))
+        };
+        let mut cmd = plan(&binary, &host, "build");
+        let (code, stdout) = run(&mut cmd)?;
+        fs::write(host.join("plan.json"), stdout)?;
+        success(&mut cmd, code)?;
+        let version = core_version(
+            &env::var("GITHUB_EVENT_NAME")?,
+            &env::var("GITHUB_REF_NAME").unwrap_or_default(),
+            run,
+        )?;
+        let (unknown, _) = run(plan(&binary, &host, "unknown")
+            .stdout(Stdio::inherit())
+            .stderr(fs::File::create(host.join("error"))?))?;
+        prepare_probes(&config)?;
+        plans(&binary, &host, run)?;
+        let dist = temp.join("dist");
+        fs::create_dir(&dist)?;
+        let packaged = dist.join(format!("chrono-cache-{}", env::var("PLATFORM")?));
+        fs::copy(&binary, &packaged)?;
+        file_key(&packaged, run)?;
+        let mut git = Command::new("git");
+        let (code, stdout) = run(git.args(["rev-parse", "HEAD"]).stderr(Stdio::inherit()))?;
+        success(&mut git, code)?;
+        check(
+            &version,
+            &host,
+            unknown,
+            &packaged,
+            std::str::from_utf8(&stdout)?.trim_end_matches('\n'),
+            &env::var("GITHUB_SHA")?,
+        )
     }
 
     pub(super) fn check(
@@ -373,17 +566,98 @@ mod native {
     }
 
     #[test]
-    fn release_observes_the_packaged_binary_and_checkout_before_upload() {
-        let workflow = deployed_workflow();
-        let copied = workflow.find("cp \"$binary\" \"$packaged\"").unwrap();
-        let observed = workflow.find("--example release_observation -- \"${product_version%%-*}\" \"$host\" \"$code\" \"$packaged\" \"$(git rev-parse HEAD)\" \"$GITHUB_SHA\"").unwrap();
-        let uploaded = workflow.find("uses: actions/upload-artifact@").unwrap();
-        assert!(copied < observed && observed < uploaded);
+    fn plan_version_and_replay_stop_before_publication() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for (event, tag, expected) in [
+            ("push", "v1.2.3-rc.1-more", "1.2.3"),
+            ("pull_request", "", "2.0.1"),
+        ] {
+            let mut invoked = false;
+            let version = core_version(event, tag, &mut |cmd| {
+                invoked = true;
+                assert_eq!(cmd.get_program(), "cargo");
+                assert_eq!(
+                    cmd.get_args().collect::<Vec<_>>(),
+                    [
+                        "metadata",
+                        "--locked",
+                        "--no-deps",
+                        "--format-version",
+                        "1",
+                        "--manifest-path",
+                        "crates/cache/Cargo.toml"
+                    ]
+                );
+                Ok((0,br#"{"packages":[{"name":"other","version":"1"},{"name":"chrono-cache","version":"2.0.1"}]}"#.to_vec()))
+            })?;
+            assert_eq!(version, expected);
+            assert_eq!(invoked, event != "push");
+        }
+        let mut calls = vec![];
+        let failed = plans(Path::new("binary"), tmp.path(), &mut |cmd| {
+            assert_eq!(cmd.get_program(), "binary");
+            calls.push(cmd.get_args().map(|a| a.to_owned()).collect::<Vec<_>>());
+            Ok((if calls.len() == 2 { 7 } else { 0 }, b"raw\n".to_vec()))
+        });
+        assert!(failed.is_err());
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], calls[1]);
+        assert_eq!(
+            calls[0],
+            [
+                "plan",
+                "--host-root",
+                tmp.path().to_str().unwrap(),
+                "--config",
+                ".chrono-harness/cache.json",
+                "--consumer",
+                "build",
+                "--plan-output",
+                ".chrono-harness/state/cache/release/plan.json"
+            ]
+        );
+        assert_eq!(fs::read(tmp.path().join("first.json"))?, b"raw\n");
+        assert_eq!(fs::read(tmp.path().join("replay.json"))?, b"raw\n");
+        let package = tmp.path().join("chrono-cache-platform");
+        assert!(
+            file_key(&package, &mut |cmd| {
+                assert_eq!(cmd.get_program(), "cargo");
+                assert_eq!(
+                    cmd.get_args().collect::<Vec<_>>(),
+                    [
+                        "test",
+                        "--quiet",
+                        "--release",
+                        "--locked",
+                        "--manifest-path",
+                        "crates/cache-tests/Cargo.toml",
+                        "--test",
+                        "keys",
+                        "file_key_uses_the_raw_file_bytes_and_namespace",
+                        "--",
+                        "--exact"
+                    ]
+                );
+                assert_eq!(
+                    cmd.get_envs().next().unwrap(),
+                    (
+                        "CHRONO_CACHE_RELEASE_BINARY".as_ref(),
+                        Some(package.as_os_str())
+                    )
+                );
+                Ok((3, Vec::new()))
+            })
+            .is_err()
+        );
+        Ok(())
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().skip(1).eq(["--build"]) {
+        return native::build();
+    }
     let [_, version, host, code, packaged, checkout, workflow_sha]: [String; 7] = std::env::args()
         .collect::<Vec<_>>()
         .try_into()
