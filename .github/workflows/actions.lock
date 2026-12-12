@@ -105,7 +105,7 @@ dependencies:
             - 'carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad'
     'chrono-harness/chrono-harness-host-release@component-actions/stable':
         ref: 'component-actions/stable'
-        commit: 'sha1-531e01eef6b09eea3406bf06dd464554a739b30b'
+        commit: 'sha1-5c2510856f031944d568c725c1772721b3b47a39'
         owner_id: 359866493
         repo_id: 1467658410
         uses:
