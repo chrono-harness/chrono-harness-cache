@@ -1,0 +1,107 @@
+{
+  "product": "crates/cache/Cargo.toml",
+  "tests": "crates/cache-tests/Cargo.toml",
+  "sources": [
+    "src/cli.rs",
+    "src/retention.rs",
+    "src/verified_cli.rs",
+    "src/prepare_cargo.rs",
+    "src/verified_planner.rs",
+    "src/verified_content.rs",
+    "src/verified_text.rs",
+    "src/attempt.rs",
+    "src/recovery.rs",
+    "src/content.rs",
+    "src/probe.rs",
+    "src/files.rs",
+    "src/archive.rs",
+    "src/record_stage.rs",
+    "src/zip_records.rs",
+    "src/lib.rs"
+  ],
+  "lines": {
+    "install": 5,
+    "runner": 8,
+    "scratch_owner": 27,
+    "scratch": 12,
+    "format_product": 35,
+    "format_tests": 36,
+    "build": 38,
+    "test": 49,
+    "select": 71,
+    "sources": 73
+  },
+  "managed": {
+    "type": "split",
+    "links": [
+      "chrono-harness",
+      "chrono-diagnostics"
+    ],
+    "owner": "chrono-cache-mock-owner",
+    "mkdir": 31,
+    "physical": 32,
+    "no_run": 40,
+    "readlink": 43,
+    "link": 44,
+    "compiler": {
+      "run": 58,
+      "collect": 65,
+      "version": "0.2026.04.24.f8e1704",
+      "revision": "f8e17045c4ac17a02e566b8997070f2eecc255be",
+      "roots": [
+        {
+          "operation": "verify.cache-planner",
+          "sources": [
+            "crates/cache/src/verified_planner.rs",
+            "crates/cache/src/archive.rs",
+            "crates/cache/src/files.rs",
+            "crates/cache/src/record_stage.rs",
+            "crates/cache/src/zip_records.rs",
+            "crates/cache/src/cli.rs",
+            "crates/cache/src/retention.rs",
+            "crates/cache/src/verified_cli.rs",
+            "crates/cache/src/prepare_cargo.rs",
+            "crates/cache/src/verified_content.rs",
+            "crates/cache/src/attempt.rs",
+            "crates/cache/src/recovery.rs",
+            "crates/cache/src/probe.rs",
+            "crates/cache/src/verified_text.rs",
+            "crates/cache/src/document.rs",
+            "crates/cache/src/content.rs",
+            "crates/cache/src/lib.rs"
+          ]
+        },
+        {
+          "operation": "verify.cache-planner-tests",
+          "sources": [
+            "crates/cache-tests/tests/verified_planner.rs",
+            "crates/cache-tests/tests/../../cache/src/verified_planner.rs",
+            "crates/cache-tests/tests/../../cache/src/archive.rs",
+            "crates/cache-tests/tests/../../cache/src/files.rs",
+            "crates/cache-tests/tests/../../cache/src/record_stage.rs",
+            "crates/cache-tests/tests/../../cache/src/zip_records.rs",
+            "crates/cache-tests/tests/../../cache/src/cli.rs",
+            "crates/cache-tests/tests/../../cache/src/retention.rs",
+            "crates/cache-tests/tests/../../cache/src/verified_cli.rs",
+            "crates/cache-tests/tests/../../cache/src/prepare_cargo.rs",
+            "crates/cache-tests/tests/../../cache/src/verified_content.rs",
+            "crates/cache-tests/tests/../../cache/src/attempt.rs",
+            "crates/cache-tests/tests/../../cache/src/recovery.rs",
+            "crates/cache-tests/tests/../../cache/src/probe.rs",
+            "crates/cache-tests/tests/../../cache/src/verified_text.rs",
+            "crates/cache-tests/tests/../../cache/src/document.rs",
+            "crates/cache-tests/tests/../../cache/src/content.rs",
+            "crates/cache-tests/tests/../../cache/src/lib.rs",
+            "crates/cache-tests/tests/continuity.rs",
+            "crates/cache-tests/tests/keys.rs",
+            "crates/cache-tests/tests/support/probe.rs",
+            "crates/cache-tests/tests/recovery.rs",
+            "crates/cache-tests/tests/custody.rs",
+            "crates/cache-tests/tests/support/cache_host.rs",
+            "crates/cache-tests/tests/support/mock_inventory.rs"
+          ]
+        }
+      ]
+    }
+  }
+}

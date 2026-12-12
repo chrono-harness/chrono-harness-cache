@@ -36,6 +36,21 @@
       "path": "check.sh",
       "presence": "present"
     },
+    "native-recipe": {
+      "kind": "file",
+      "path": ".chrono-harness/ci/native-check.json",
+      "presence": "present"
+    },
+    "native-linux": {
+      "kind": "file",
+      "path": ".chrono-harness/ci/seeds/chrono-host-bootstrap-linux-x86_64",
+      "presence": "present"
+    },
+    "native-macos": {
+      "kind": "file",
+      "path": ".chrono-harness/ci/seeds/chrono-host-bootstrap-macos-aarch64",
+      "presence": "present"
+    },
     "cargo-config": {
       "kind": "file",
       "path": ".cargo/config",
@@ -385,6 +400,9 @@
         "tests.manifest",
         "toolchain",
         "check",
+        "native-recipe",
+        "native-linux",
+        "native-macos",
         "cargo-config",
         "cargo-config-toml",
         "build",

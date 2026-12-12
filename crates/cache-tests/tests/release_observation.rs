@@ -104,6 +104,7 @@ fn release_observer_rejects_different_inputs_and_processes() {
 }
 
 fn deployed_check() -> &'static str { include_str!("../../../check.sh") }
+fn native_recipe() -> &'static str { include_str!("../../../.chrono-harness/ci/native-check.json") }
 
 /// Compare each complete source argument, including its ordering in the compiler receipt.
 fn source_arguments(actual: &[&str], expected: &[&str]) -> (matches: bool)
@@ -245,68 +246,71 @@ mod native {
 
     #[test]
     fn split_verification_binds_every_compiler_input_in_order() {
-        let script = deployed_check().replace("\\\n", " ");
-        let admissions: Vec<_> = script
-            .lines()
-            .filter_map(|line| line.strip_prefix("admit_proof "))
-            .collect();
+        assert!(deployed_check().contains(" .chrono-harness/ci/native-check.json "));
+        let recipe: Value = serde_json::from_str(native_recipe()).unwrap();
+        let admissions = recipe["managed"]["compiler"]["roots"].as_array().unwrap();
         let product = [
             "verify.cache-planner",
-            "$src/verified_planner.rs",
-            "$src/archive.rs",
-            "$src/files.rs",
-            "$src/record_stage.rs",
-            "$src/zip_records.rs",
-            "$src/cli.rs",
-            "$src/retention.rs",
-            "$src/verified_cli.rs",
-            "$src/prepare_cargo.rs",
-            "$src/verified_content.rs",
-            "$src/attempt.rs",
-            "$src/recovery.rs",
-            "$src/probe.rs",
-            "$src/verified_text.rs",
-            "$src/document.rs",
-            "$src/content.rs",
-            "$src/lib.rs",
+            "crates/cache/src/verified_planner.rs",
+            "crates/cache/src/archive.rs",
+            "crates/cache/src/files.rs",
+            "crates/cache/src/record_stage.rs",
+            "crates/cache/src/zip_records.rs",
+            "crates/cache/src/cli.rs",
+            "crates/cache/src/retention.rs",
+            "crates/cache/src/verified_cli.rs",
+            "crates/cache/src/prepare_cargo.rs",
+            "crates/cache/src/verified_content.rs",
+            "crates/cache/src/attempt.rs",
+            "crates/cache/src/recovery.rs",
+            "crates/cache/src/probe.rs",
+            "crates/cache/src/verified_text.rs",
+            "crates/cache/src/document.rs",
+            "crates/cache/src/content.rs",
+            "crates/cache/src/lib.rs",
         ];
         let tests = [
             "verify.cache-planner-tests",
-            "$tests/verified_planner.rs",
-            "$included/verified_planner.rs",
-            "$included/archive.rs",
-            "$included/files.rs",
-            "$included/record_stage.rs",
-            "$included/zip_records.rs",
-            "$included/cli.rs",
-            "$included/retention.rs",
-            "$included/verified_cli.rs",
-            "$included/prepare_cargo.rs",
-            "$included/verified_content.rs",
-            "$included/attempt.rs",
-            "$included/recovery.rs",
-            "$included/probe.rs",
-            "$included/verified_text.rs",
-            "$included/document.rs",
-            "$included/content.rs",
-            "$included/lib.rs",
-            "$tests/continuity.rs",
-            "$tests/keys.rs",
-            "$tests/support/probe.rs",
-            "$tests/recovery.rs",
-            "$tests/custody.rs",
-            "$tests/support/cache_host.rs",
-            "$tests/support/mock_inventory.rs",
+            "crates/cache-tests/tests/verified_planner.rs",
+            "crates/cache-tests/tests/../../cache/src/verified_planner.rs",
+            "crates/cache-tests/tests/../../cache/src/archive.rs",
+            "crates/cache-tests/tests/../../cache/src/files.rs",
+            "crates/cache-tests/tests/../../cache/src/record_stage.rs",
+            "crates/cache-tests/tests/../../cache/src/zip_records.rs",
+            "crates/cache-tests/tests/../../cache/src/cli.rs",
+            "crates/cache-tests/tests/../../cache/src/retention.rs",
+            "crates/cache-tests/tests/../../cache/src/verified_cli.rs",
+            "crates/cache-tests/tests/../../cache/src/prepare_cargo.rs",
+            "crates/cache-tests/tests/../../cache/src/verified_content.rs",
+            "crates/cache-tests/tests/../../cache/src/attempt.rs",
+            "crates/cache-tests/tests/../../cache/src/recovery.rs",
+            "crates/cache-tests/tests/../../cache/src/probe.rs",
+            "crates/cache-tests/tests/../../cache/src/verified_text.rs",
+            "crates/cache-tests/tests/../../cache/src/document.rs",
+            "crates/cache-tests/tests/../../cache/src/content.rs",
+            "crates/cache-tests/tests/../../cache/src/lib.rs",
+            "crates/cache-tests/tests/continuity.rs",
+            "crates/cache-tests/tests/keys.rs",
+            "crates/cache-tests/tests/support/probe.rs",
+            "crates/cache-tests/tests/recovery.rs",
+            "crates/cache-tests/tests/custody.rs",
+            "crates/cache-tests/tests/support/cache_host.rs",
+            "crates/cache-tests/tests/support/mock_inventory.rs",
         ];
         assert_eq!(admissions.len(), 2);
-        for (line, expected) in admissions
+        for (root, expected) in admissions
             .iter()
             .zip([product.as_slice(), tests.as_slice()])
         {
-            let argv: Vec<_> = line
-                .split_whitespace()
-                .map(|arg| arg.trim_matches('"'))
-                .collect();
+            let argv = std::iter::once(root["operation"].as_str().unwrap())
+                .chain(
+                    root["sources"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|path| path.as_str().unwrap()),
+                )
+                .collect::<Vec<_>>();
             assert!(source_arguments(&argv, expected), "{argv:?}");
         }
     }
