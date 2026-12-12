@@ -141,7 +141,7 @@ fn version_end(bytes: &[u8]) -> (end: usize)
         invariant end <= bytes.len(), forall |i:int| 0 <= i < end ==> bytes@[i] != 45,
         decreases bytes.len() - end,
     {
-        if bytes[end] == b'-' { break; }
+        if bytes[end] == 45 { return end; }
         end += 1;
     }
     end
