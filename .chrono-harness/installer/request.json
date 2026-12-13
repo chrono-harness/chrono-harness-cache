@@ -23,7 +23,7 @@
     {
       "command": "chrono-harness",
       "repository": "chrono-harness/chrono-harness-runner",
-      "selector": "v0.1.48"
+      "selector": "v0.1.49"
     },
     {
       "command": "chrono-host-bootstrap",
@@ -38,7 +38,7 @@
     {
       "command": "chrono-inputs",
       "repository": "chrono-harness/chrono-harness-inputs",
-      "selector": "v0.1.22"
+      "selector": "v0.1.24"
     },
     {
       "command": "chrono-instructions",
@@ -73,7 +73,7 @@
     {
       "command": "chrono-judge-registration",
       "repository": "chrono-harness/chrono-harness-judge-registration",
-      "selector": "v0.1.49"
+      "selector": "v0.1.50"
     },
     {
       "command": "chrono-judge-routes",
@@ -103,7 +103,7 @@
     {
       "command": "chrono-worktree",
       "repository": "chrono-harness/chrono-harness-worktree",
-      "selector": "v0.1.32"
+      "selector": "v0.1.33"
     }
   ],
   "selection": "receipt",
