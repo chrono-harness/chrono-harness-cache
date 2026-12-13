@@ -23,7 +23,7 @@
     {
       "command": "chrono-harness",
       "repository": "chrono-harness/chrono-harness-runner",
-      "selector": "v0.1.47"
+      "selector": "v0.1.48"
     },
     {
       "command": "chrono-host-bootstrap",
@@ -48,7 +48,7 @@
     {
       "command": "chrono-judge-ci",
       "repository": "chrono-harness/chrono-harness-judge-ci",
-      "selector": "v0.1.26"
+      "selector": "v0.1.28"
     },
     {
       "command": "chrono-judge-cost",
@@ -58,7 +58,7 @@
     {
       "command": "chrono-judge-filemap",
       "repository": "chrono-harness/chrono-harness-judge-filemap",
-      "selector": "v0.1.20"
+      "selector": "v0.1.21"
     },
     {
       "command": "chrono-judge-mixed",
@@ -68,17 +68,17 @@
     {
       "command": "chrono-judge-projects",
       "repository": "chrono-harness/chrono-harness-judge-projects",
-      "selector": "v0.1.26"
+      "selector": "v0.1.28"
     },
     {
       "command": "chrono-judge-registration",
       "repository": "chrono-harness/chrono-harness-judge-registration",
-      "selector": "v0.1.47"
+      "selector": "v0.1.49"
     },
     {
       "command": "chrono-judge-routes",
       "repository": "chrono-harness/chrono-harness-judge-routes",
-      "selector": "v0.1.18"
+      "selector": "v0.1.20"
     },
     {
       "command": "chrono-judge-workflow",
@@ -88,7 +88,7 @@
     {
       "command": "chrono-pr",
       "repository": "chrono-harness/chrono-harness-pr",
-      "selector": "v0.1.34"
+      "selector": "v0.1.35"
     },
     {
       "command": "chrono-test-git",
@@ -103,7 +103,7 @@
     {
       "command": "chrono-worktree",
       "repository": "chrono-harness/chrono-harness-worktree",
-      "selector": "v0.1.31"
+      "selector": "v0.1.32"
     }
   ],
   "selection": "receipt",
