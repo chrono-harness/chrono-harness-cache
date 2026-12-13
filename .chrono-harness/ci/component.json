@@ -5,7 +5,7 @@
     "chrono-harness=CHRONO_CI_HARNESS_EXECUTABLE",
     "chrono-worktree=CHRONO_CI_WORKTREE_EXECUTABLE",
     "chrono-diagnostics=CHRONO_CI_DIAGNOSTICS_EXECUTABLE",
-    "chrono-ci",
+    "chrono-ci=CHRONO_CI_EXECUTABLE",
     "chrono-judge-ci=CHRONO_CI_JUDGE_CI_EXECUTABLE",
     "chrono-judge-routes=CHRONO_CI_JUDGE_ROUTES_EXECUTABLE",
     "chrono-judge-registration=CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE",
@@ -19,6 +19,7 @@
     "chrono-judge-workflow=CHRONO_CI_JUDGE_WORKFLOW_EXECUTABLE"
   ],
   "fixed_lines": {
+    "chrono-ci": 71,
     "chrono-harness": 72,
     "chrono-worktree": 73,
     "chrono-diagnostics": 74,
@@ -58,8 +59,7 @@
   "filter": {
     "tools": [
       "verus",
-      "chrono-inputs",
-      "chrono-ci"
+      "chrono-inputs"
     ],
     "common_http_prefix": false,
     "awk_line": 27,

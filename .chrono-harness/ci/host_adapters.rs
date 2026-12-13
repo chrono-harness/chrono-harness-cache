@@ -85,9 +85,9 @@ fn prepare_cargo_entry() -> &'static str { include_str!("../../crates/cache/exam
 fn ci_installer_launcher() -> &'static str { include_str!("install.sh") }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "123af038ba797eaf257290371fb606c9b3eb8492a9b178337a1ca51e7f4f834a"@),
+    ensures accepted == (digest@ == "ba55fd661e5bc64204e5c739a18a5af883dcaf0546e4e236acb28e1db5e84e54"@),
 {
-    *digest == "123af038ba797eaf257290371fb606c9b3eb8492a9b178337a1ca51e7f4f834a".to_string()
+    *digest == "ba55fd661e5bc64204e5c739a18a5af883dcaf0546e4e236acb28e1db5e84e54".to_string()
 }
 
 }
@@ -170,14 +170,14 @@ mod native {
                 "CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE",
             ),
             ("chrono-judge-filemap", "CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE"),
+            ("chrono-ci", "CHRONO_CI_EXECUTABLE"),
         ] {
             let binding = format!("{command}={variable}");
             assert!(tools.iter().any(|item| item == &binding));
         }
-        assert!(tools.iter().any(|item| item == "chrono-ci"));
         assert_eq!(
             install["filter"]["tools"],
-            serde_json::json!(["verus", "chrono-inputs", "chrono-ci"])
+            serde_json::json!(["verus", "chrono-inputs"])
         );
         assert_eq!(install["system_binutils"]["version"], "2.42-4ubuntu2.11");
         let first: Vec<_> = tools[..4]
