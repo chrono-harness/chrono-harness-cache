@@ -172,7 +172,10 @@ mod native {
             let pin = pins.next().expect("missing release verifier");
             assert!(pins.next().is_none());
             assert_eq!(pin.len(), 40, "invalid {job} verifier revision {pin}");
-            assert!(pin.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+            assert!(
+                pin.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            );
             assert!(pin.bytes().any(|b| b != b'0'));
             pin
         };
