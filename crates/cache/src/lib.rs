@@ -244,7 +244,7 @@ pub fn admit_operation_ids<'a>(values: &[Option<&'a str>])
         assert(operation_prefix(values@.take(0), selected@, seen@));
     }
     while index < values.len()
-        invariant 0 < values@.len(), index <= values@.len(),
+        invariant 0 < values@.len(), index <= values@.len(), seen.well_formed(),
             values@[0].is_some(),
             operation_prefix(values@.take(index as int), selected@, seen@),
         decreases values.len() - index,

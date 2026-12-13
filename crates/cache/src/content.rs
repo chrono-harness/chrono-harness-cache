@@ -28,6 +28,7 @@ pub open spec fn entry_kind(file: bool, symlink: bool, directory: bool) -> Conte
     else { ContentEntry::Unsupported }
 }
 
+#[verifier::prophetic]
 pub open spec fn inventory_row_result<P, H, L, E, F, S>(
     path: &P, kind: ContentEntry, file: F, link: S, out: Result<InventoryRow<H,L>, InventoryError<E,&P>>,
 ) -> bool
@@ -93,6 +94,7 @@ pub ghost struct InventorySnapshot<P, D, K, H, L> {
     pub rows: Seq<(K,InventoryRow<H,L>)>,
 }
 
+#[verifier::prophetic]
 pub open spec fn inventory_step<P,D,K,H,L,E,O,W,N>(
     before: InventorySnapshot<P,D,K,H,L>, after: Result<InventorySnapshot<P,D,K,H,L>,E>,
     observe: O, open: W, next: N,
@@ -145,6 +147,7 @@ pub open spec fn inventory_step<P,D,K,H,L,E,O,W,N>(
     }
 }
 
+#[verifier::prophetic]
 pub open spec fn inventory_trace<P,D,K,H,L,E,O,W,N>(
     root: P, states: Seq<InventorySnapshot<P,D,K,H,L>>, observe: O, open: W, next: N,
 ) -> bool
@@ -157,6 +160,7 @@ pub open spec fn inventory_trace<P,D,K,H,L,E,O,W,N>(
         #[trigger] inventory_step(states[i], Ok::<InventorySnapshot<P,D,K,H,L>,E>(states[i+1]), observe, open, next)
 }
 
+#[verifier::prophetic]
 pub open spec fn complete_inventory<P,D,K,H,L,E,O,W,N>(
     root: P, physical: Result<bool,E>, observe: O, open: W, next: N,
     out: Result<Vec<(K,InventoryRow<H,L>)>,InventoryError<E,P>>,
@@ -318,6 +322,7 @@ pub fn compare_rebuilt_plan<T, P, E, B, C>(
     }
 }
 
+#[verifier::prophetic]
 pub open spec fn seal_output_result<S, W, E, H, P>(
     initial: S, opened: Result<W, E>, complete: bool, handoff: H, publish: P,
     out: (S, Result<(), E>),

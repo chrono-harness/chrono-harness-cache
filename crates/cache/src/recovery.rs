@@ -161,6 +161,7 @@ pub fn decide_recovery_cache<S, T, V, R, E>(state: S, outcome: Option<&str>,
     }
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_preflight_result<S, T, P, V, D, J>(
     initial: S, enabled: bool, consumer: Option<&str>,
     prepare: P, attempt: V, decode: D, is_object: J, out: (S, Result<T, String>),
@@ -267,6 +268,7 @@ pub fn preflight_recovery<S, T, P, V, D, J>(
 }
 
 /// 文件系统仅提供原 metadata、错误种类及原错误文本。
+#[verifier::prophetic]
 pub open spec fn recovery_removal_result<S, M, D, F>(
     initial: S, not_found: u32, metadata: M, directory: D, file: F,
     out: (S, Result<&'static str, String>),
@@ -296,7 +298,7 @@ pub open spec fn recovery_removal_result<S, M, D, F>(
                     } else {
                         file.ensures((observed,), (out.0, removed))
                     }) && match removed {
-                        Ok(()) => out.1 == Ok::<&'static str, String>("removed"),
+                        Ok(_) => out.1 == Ok::<&'static str, String>("removed"),
                         Err(error) => out.1 == Err::<&'static str, String>(error),
                     }
             },
@@ -331,7 +333,7 @@ pub fn remove_recovery_output<S, M, D, F>(
             let (state, removed) = if is_directory { directory(state) } else { file(state) };
             let ghost removal_result = removed;
             let out = match removed {
-                Ok(()) => (state, Ok("removed")),
+                Ok(_) => (state, Ok("removed")),
                 Err(error) => (state, Err(error)),
             };
             assert(if is_directory {
@@ -381,6 +383,7 @@ fn classify_recovery_probe(observation: RecoveryProbe, not_found: u32,
     }
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_entry_result<S, T, O, I, R>(
     initial: S, not_found: u32, intent_path: &str,
     output: O, intent: I, replay: R, out: (S, Result<Option<T>, RecoveryEntryError>),
@@ -475,6 +478,7 @@ pub fn select_recovery_entry<S, T, O, I, R>(
     out
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_artifact_step<S, V, A>(initial: S, index: usize,
     path: Option<&str>, validate: &V, append: &A, out: (S, Result<(), String>)) -> bool
     where V: Fn(S, &str) -> (S, Result<bool, String>),
@@ -527,6 +531,7 @@ fn collect_recovery_artifact<S, V, A>(state: S, index: usize, path: Option<&str>
     out
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_artifact_prefix<S, V, A>(paths: Seq<Option<&str>>,
     states: Seq<S>, initial: S, validate: &V, append: &A) -> bool
     where V: Fn(S, &str) -> (S, Result<bool, String>),
@@ -646,6 +651,7 @@ pub fn collect_recovery_artifacts<S, V, A>(source: S, artifacts: Option<&[Option
     out
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_planning_branch<S, X, R, P, Q, C>(state: S, row: &X,
     action: planner::RecoveryAction, prepare: &P, queue: &Q, collect: &C,
     out: (S, Result<(), String>)) -> bool
@@ -666,6 +672,7 @@ pub open spec fn recovery_planning_branch<S, X, R, P, Q, C>(state: S, row: &X,
     }
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_planning_step<S, X, V, R, D, I, A, P, Q, C>(
     source: S, index: usize, row: &X, decide: &D, initialize: &I, attach: &A,
     prepare: &P, queue: &Q, collect: &C, out: (S, Result<(), String>)) -> bool
@@ -755,6 +762,7 @@ pub fn plan_recovery_cache<S, X, V, R, D, I, A, P, Q, C>(
     out
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_plan_prefix<S, X, P>(rows: Seq<X>, states: Seq<S>,
     source: S, prepare: &P) -> bool
     where P: Fn(S, usize, &X) -> (S, Result<(), String>),
@@ -828,6 +836,7 @@ pub fn plan_recovery_caches<S, X, P>(source: S, rows: &[X], prepare: &P)
     (state, Ok(()))
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_refresh_step<S, K, T, F, C>(source: S, row: (K, T),
     apply: &F, complete: &C, out: (S, Result<(), String>)) -> bool
     where F: Fn(S, &K, T) -> (S, Result<(), String>),
@@ -863,6 +872,7 @@ fn refresh_recovery_source<S, K, T, F, C>(source: S, row: (K, T), apply: &F, com
     out
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_refresh_prefix<S, K, T, F, C>(rows: Seq<(K, T)>,
     states: Seq<S>, source: S, apply: &F, complete: &C) -> bool
     where F: Fn(S, &K, T) -> (S, Result<(), String>),
@@ -958,6 +968,7 @@ pub fn run_recovery_refreshes<S, K, T, F, C>(source: S, rows: Vec<(K, T)>,
 
 pub type RecoveryRemovalError = (&'static str, String, &'static str, String);
 
+#[verifier::prophetic]
 pub open spec fn recovery_removal_step<S, R, C, F>(
     state: S, index: usize, path: &String, remove: &R, success: &C, failure: &F,
     out: (S, Result<(), RecoveryRemovalError>),
@@ -1004,6 +1015,7 @@ fn remove_recovery_row<S, R, C, F>(
     out
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_removal_prefix<S, R, C, F>(
     paths: Seq<(String, usize, String)>, states: Seq<S>, initial: S,
     remove: &R, success: &C, failure: &F,
@@ -1017,6 +1029,7 @@ pub open spec fn recovery_removal_prefix<S, R, C, F>(
                 remove, success, failure, (states[i + 1], Ok::<(), RecoveryRemovalError>(())))
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_paths_result<S, R, C, F>(
     paths: Seq<(String, usize, String)>, initial: S,
     remove: &R, success: &C, failure: &F, out: (S, Result<(), RecoveryRemovalError>),
@@ -1035,6 +1048,7 @@ pub open spec fn recovery_paths_result<S, R, C, F>(
         }
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_removals_result<S, P, R, C, F>(
     initial: S, paths: Seq<(String, usize, String)>, publish: P,
     remove: &R, success: &C, failure: &F, out: (S, Result<(), RecoveryRemovalError>),
@@ -1582,6 +1596,7 @@ fn original_recovery_failure(result: Result<(), String>) -> (out: Option<String>
     match result { Ok(()) => None, Err(error) => Some(error) }
 }
 
+#[verifier::prophetic]
 pub open spec fn published_recovery_result<S, O, T, E, W, J, G>(
     state: S, recovery: Result<(), String>, original: O, warn: bool,
     warning: W, encode: J, recovery_error: &G, out: (S, Result<T, E>),
@@ -1633,6 +1648,7 @@ fn finish_published_recovery<S, O, T, E, W, J, G>(
     }
 }
 
+#[verifier::prophetic]
 pub open spec fn recovery_finalization_result<S, O, T, E, R, P, W, J, F, G>(
     source: S, recovery: Result<(), String>, warn: bool,
     retain: R, pointer: P, warning: W, encode: J,

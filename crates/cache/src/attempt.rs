@@ -11,6 +11,7 @@ use super::text::exec_same_text;
 use crate::verified_planner::text::exec_same_text;
 
 verus! {
+#[verifier::prophetic]
 pub open spec fn cache_record_publication_result<S, B, P, Q, F, E, W, L, R, D, O, Y>(
     initial: S, encode: E, write: W, link: L, remove: R, parent: D, open: O, sync: Y,
     out: (S, Result<(), String>)) -> bool
@@ -147,6 +148,7 @@ fn forward_attempt_result<T>(result: Result<T, String>) -> (out: Result<T, Cache
     match result { Ok(value) => Ok(value), Err(error) => Err(CacheAttemptFailure::Original(error)), }
 }
 
+#[verifier::prophetic]
 pub open spec fn cache_attempt_finalization_result<S, U, T, H, R, D, C, L>(initial: S,
     terminal: bool, result: Result<T, String>, record: R, digest: D, seal: C, release: L,
     out: (CacheAttemptStage<S, U>, Result<T, CacheAttemptFailure>)) -> bool
@@ -366,6 +368,7 @@ pub fn confirmed_probe(launch_matches: bool, exit_code: i32, exit_signal: Option
     ensures terminal == (launch_matches && (exit_code >= 0 || exit_signal.is_some()) && owned_work_joined),
 { launch_matches && (exit_code >= 0 || exit_signal.is_some()) && owned_work_joined }
 
+#[verifier::prophetic]
 pub open spec fn attempt_inventory_result<S, I, P, C>(
     initial: S, adoption: Result<Option<I>, String>, probe: P, plan: C,
     out: (S, Result<I, String>),
@@ -438,6 +441,7 @@ pub fn admit_attempt_inventory<S, I, P, C>(
     (state, Ok(inventory))
 }
 
+#[verifier::prophetic]
 pub open spec fn cache_plan_release_result<S, I, L, A, C, O, U, R>(
     initial: S, has_originals: bool, adopt: A, confirm: C, owner: O,
     consume: U, release: R, out: (S, Result<(), String>),
@@ -542,6 +546,7 @@ pub fn release_cache_plan<S, I, L, A, C, O, U, R>(
     out
 }
 
+#[verifier::prophetic]
 pub open spec fn cache_plan_publication_result<S, T, I, V, E, P, A, C, B>(
     initial: S, has_originals: bool, validate: V, encode: E, publish: P,
     adopt: A, confirm: C, bind: B, out: (S, Result<bool, String>),

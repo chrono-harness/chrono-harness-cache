@@ -2736,7 +2736,7 @@ fn recovery_removal_case(
         } else {
             wanted_call == (if is_directory { 1u8 } else { 2u8 })
                 && match if is_directory { directory_result } else { file_result } {
-                    Ok(()) => wanted == Ok::<&str, &str>("removed"),
+                    Ok(_) => wanted == Ok::<&str, &str>("removed"),
                     Err(error) => match wanted { Err(text) => text@ == error@, _ => false },
                 }
         },
@@ -2776,7 +2776,7 @@ fn recovery_removal_case(
                                 directory.ensures((observed,), (trace, removed))
                             } else { file.ensures((observed,), (trace, removed)) })
                             && match removed {
-                                Ok(()) => result == Ok::<&'static str, String>("removed"),
+                                Ok(_) => result == Ok::<&'static str, String>("removed"),
                                 Err(error) => result == Err::<&'static str, String>(error),
                             }
                     },
