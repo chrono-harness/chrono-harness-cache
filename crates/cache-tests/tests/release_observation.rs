@@ -130,6 +130,8 @@ fn deployed_cache_action() -> &'static str { include_str!("../../../.github/acti
 
 fn native_workflow() -> (source: &'static str) { include_str!("../../../.github/workflows/check.yml") }
 
+fn deployed_release() -> &'static str { include_str!("../../../.github/workflows/release.yml") }
+
 /// The release tag contributes everything before the first prerelease separator.
 fn version_end(bytes: &[u8]) -> (end: usize)
     ensures end <= bytes.len(),
@@ -153,6 +155,29 @@ mod native {
     use super::*;
     use serde_json::Value;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn source_and_publish_use_the_same_release_verifier() {
+        let workflow: serde_yaml::Value = serde_yaml::from_str(deployed_release()).unwrap();
+        let revision = |job: &str| {
+            let mut pins = workflow["jobs"][job]["steps"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter_map(|step| {
+                    step["uses"]
+                        .as_str()?
+                        .strip_prefix("chrono-harness/chrono-harness-host-release@")
+                });
+            let pin = pins.next().expect("missing release verifier");
+            assert!(pins.next().is_none());
+            assert_eq!(pin.len(), 40, "invalid {job} verifier revision {pin}");
+            assert!(pin.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+            assert!(pin.bytes().any(|b| b != b'0'));
+            pin
+        };
+        assert_eq!(revision("source"), revision("publish"));
+    }
     use std::{
         env,
         error::Error,

@@ -95,7 +95,7 @@ jobs:
           merge-multiple: true
       - name: Install the fixed release verifier
         id: release-verifier
-        uses: chrono-harness/chrono-harness-host-release@1359a65bc9d6a7376e24e8710bc6f7efa1fc3bfc
+        uses: chrono-harness/chrono-harness-host-release@dd39685f3f952db28c4d06d9a51bb68e2bae0403
       - name: Publish binaries and their checksums
         working-directory: ${{ runner.temp }}/dist
         env:
