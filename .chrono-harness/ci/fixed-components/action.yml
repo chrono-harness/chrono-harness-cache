@@ -4,27 +4,27 @@ runs:
   using: composite
   steps:
     - id: ci
-      uses: chrono-harness/chrono-harness-ci@feb30a1a65dac7436199a9a824662e18c47a4eec
+      uses: chrono-harness/chrono-harness-ci@da6917e1eec4874701909ae1bb86a8d1f660d760
     - id: host-bootstrap
-      uses: chrono-harness/chrono-harness-host-bootstrap@63501f83d800d87011ca97843e555c857c521696
+      uses: chrono-harness/chrono-harness-host-bootstrap@10517aa60c48de0cc1d8ba91dfc68d34854e011f
     - id: runner
-      uses: chrono-harness/chrono-harness-runner@ca7b2881070b58c340aca6c7fd6575d0ddbcaf5d
+      uses: chrono-harness/chrono-harness-runner@0d955c2ec320d1dc840b9294076aedaa1ff9e5e5
     - id: worktree
-      uses: chrono-harness/chrono-harness-worktree@6196529be12740d1e2fc6c3ed2ae3f4b5d0ca55f
+      uses: chrono-harness/chrono-harness-worktree@55693b696dff3499de6a1f37e065e12d4c83f3b5
     - id: diagnostics
       uses: chrono-harness/chrono-harness-diagnostics@8ae158300cf76402585229d8d07f8c1b46bed1f0
     - id: judge-ci
-      uses: chrono-harness/chrono-harness-judge-ci@2fe8f0a2eb958b63d8f6340c13a8f88a4d822208
+      uses: chrono-harness/chrono-harness-judge-ci@b549f5d97c2eee9fe46d8d49635f06aa81b91d16
     - id: judge-routes
-      uses: chrono-harness/chrono-harness-judge-routes@b07ffd479f071483f5dbd0a4ee9b4b673bf85d77
+      uses: chrono-harness/chrono-harness-judge-routes@0135512d165d05066f18c664adb8c241ff452f43
     - id: judge-registration
-      uses: chrono-harness/chrono-harness-judge-registration@1837ee14998497b7941d3265ae1c2c918674b303
+      uses: chrono-harness/chrono-harness-judge-registration@72fd5d590486e5092f461a4b55d04a0c96f82d95
     - id: judge-projects
       uses: chrono-harness/chrono-harness-judge-projects@8c9339d0c984f80745b926c1cb3af8c671ee5d9a
     - id: judge-filemap
-      uses: chrono-harness/chrono-harness-judge-filemap@8f2874a31fe9bbd465255bba501ca62106c8af2b
+      uses: chrono-harness/chrono-harness-judge-filemap@f1b52e59cdfac97661db84c3bb08776133b5d952
     - id: judge-cost
-      uses: chrono-harness/chrono-harness-judge-cost@a081356df3908cfafc0660f8d6089445ac6081f4
+      uses: chrono-harness/chrono-harness-judge-cost@f54a2a046e87f718f3a3f6ee46c9e41b082c99cb
     - id: judge-mixed
       uses: chrono-harness/chrono-harness-judge-mixed@fea5801e53a6b56417a602f157f14c5f85ee87f5
     - id: judge-workflow
