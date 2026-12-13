@@ -93,7 +93,7 @@
     {
       "id": "mixed",
       "executable": ".chrono-harness/bin/chrono-judge-mixed",
-      "sha256": "ef1381bff8f8f800c4458999e9f351dcfa1c5bde2ed921172d3e43413d36494b",
+      "sha256": "6a6bc7058062105fe014fdbcc81a01869c69d981235dde800618c6842627a0c0",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
@@ -107,7 +107,7 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.12"
+      "version": "0.1.13"
     },
     {
       "id": "workflow",
