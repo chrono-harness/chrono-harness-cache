@@ -170,14 +170,14 @@ mod native {
                 "CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE",
             ),
             ("chrono-judge-filemap", "CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE"),
-            ("chrono-ci", "CHRONO_CI_EXECUTABLE"),
         ] {
             let binding = format!("{command}={variable}");
             assert!(tools.iter().any(|item| item == &binding));
         }
+        assert!(tools.iter().any(|item| item == "chrono-ci"));
         assert_eq!(
             install["filter"]["tools"],
-            serde_json::json!(["verus", "chrono-inputs"])
+            serde_json::json!(["verus", "chrono-inputs", "chrono-ci"])
         );
         assert_eq!(install["system_binutils"]["version"], "2.42-4ubuntu2.11");
         let first: Vec<_> = tools[..4]
