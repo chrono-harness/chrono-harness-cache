@@ -65,12 +65,21 @@ pub fn deployed_ci_installer() -> (source: &'static str) {
     include_str!("component.json")
 }
 
+// The compiler reads each deployed object. ELF e_machine is a little-endian u16
+// at offset 18, and Mach-O cputype is a little-endian u32 at offset 4.
+fn machine_id<const ID: u32>() -> (id: u32)
+    ensures id == ID,
+{ ID }
 
-// These are the checkout entry points compared with the original command on each platform
-// in Cache #164. The native test binds the deployed bytes to those accepted builds.
-fn prepare_cargo_linux_arm() -> &'static [u8] { include_bytes!("prepare-cargo-bin/linux-aarch64") }
-fn prepare_cargo_linux_x64() -> &'static [u8] { include_bytes!("prepare-cargo-bin/linux-x86_64") }
-fn prepare_cargo_macos_arm() -> &'static [u8] { include_bytes!("prepare-cargo-bin/macos-aarch64") }
+fn checkout_machines() -> (machines: (u32, u32, u32))
+    ensures machines == (183u32, 62u32, 0x0100000cu32),
+{
+    let linux_arm = machine_id::<{ let b = include_bytes!("prepare-cargo-bin/linux-aarch64"); u16::from_le_bytes([b[18], b[19]]) as u32 }>();
+    let linux_x64 = machine_id::<{ let b = include_bytes!("prepare-cargo-bin/linux-x86_64"); u16::from_le_bytes([b[18], b[19]]) as u32 }>();
+    let macos_arm = machine_id::<{ let b = include_bytes!("prepare-cargo-bin/macos-aarch64"); u32::from_le_bytes([b[4], b[5], b[6], b[7]]) }>();
+    (linux_arm, linux_x64, macos_arm)
+}
+
 fn prepare_cargo_launcher() -> &'static str { include_str!("prepare-cargo") }
 fn prepare_cargo_entry() -> &'static str { include_str!("../../crates/cache/examples/prepare-cargo.rs") }
 fn ci_installer_launcher() -> &'static str { include_str!("install.sh") }
@@ -90,20 +99,22 @@ mod native {
     #[test]
     fn checkout_prepare_cargo_matches_the_three_accepted_platform_builds() {
         use sha2::{Digest, Sha256};
+        assert_eq!(checkout_machines(), (183, 62, 0x0100000c));
+        // Cache #164 exercised these exact checkout entries on all three platforms.
         for (name, bytes, expected) in [
             (
                 "linux-aarch64",
-                prepare_cargo_linux_arm(),
+                include_bytes!("prepare-cargo-bin/linux-aarch64").as_slice(),
                 "7151750caa91432a26873edd0a507ce8c4178a486027b5b186be88465324d518",
             ),
             (
                 "linux-x86_64",
-                prepare_cargo_linux_x64(),
+                include_bytes!("prepare-cargo-bin/linux-x86_64").as_slice(),
                 "ad583f1a098ea5abf9bb60ebc313e7d1eabfcf89ab378aca787ff74a80d977aa",
             ),
             (
                 "macos-aarch64",
-                prepare_cargo_macos_arm(),
+                include_bytes!("prepare-cargo-bin/macos-aarch64").as_slice(),
                 "d1404ab7ec7e9c0b8dc94d11ade4f6d8dd9f9976f5c13d37483009e2b1bd9ee0",
             ),
             (
