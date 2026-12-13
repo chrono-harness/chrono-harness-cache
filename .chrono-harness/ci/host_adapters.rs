@@ -65,6 +65,25 @@ pub fn deployed_ci_installer() -> (source: &'static str) {
     include_str!("component.json")
 }
 
+// The compiler reads each deployed object. ELF e_machine is a little-endian u16
+// at offset 18, and Mach-O cputype is a little-endian u32 at offset 4.
+fn machine_id<const ID: u32>() -> (id: u32)
+    ensures id == ID,
+{ ID }
+
+fn checkout_machines() -> (machines: (u32, u32, u32))
+    ensures machines == (183u32, 62u32, 0x0100000cu32),
+{
+    let linux_arm = machine_id::<{ let b = include_bytes!("prepare-cargo-bin/linux-aarch64"); u16::from_le_bytes([b[18], b[19]]) as u32 }>();
+    let linux_x64 = machine_id::<{ let b = include_bytes!("prepare-cargo-bin/linux-x86_64"); u16::from_le_bytes([b[18], b[19]]) as u32 }>();
+    let macos_arm = machine_id::<{ let b = include_bytes!("prepare-cargo-bin/macos-aarch64"); u32::from_le_bytes([b[4], b[5], b[6], b[7]]) }>();
+    (linux_arm, linux_x64, macos_arm)
+}
+
+fn prepare_cargo_launcher() -> &'static str { include_str!("prepare-cargo") }
+fn prepare_cargo_entry() -> &'static str { include_str!("../../crates/cache/examples/prepare-cargo.rs") }
+fn ci_installer_launcher() -> &'static str { include_str!("install.sh") }
+
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
     ensures accepted == (digest@ == "f71e5461e43cb113007d393c0bc96d5a01a0a31daceea505c4890f1a24751024"@),
 {
@@ -76,6 +95,42 @@ pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
 #[cfg(not(verus_keep_ghost))]
 mod native {
     use super::*;
+
+    #[test]
+    fn checkout_prepare_cargo_matches_the_three_accepted_platform_builds() {
+        use sha2::{Digest, Sha256};
+        assert_eq!(checkout_machines(), (183, 62, 0x0100000c));
+        // Cache #164 exercised these exact checkout entries on all three platforms.
+        for (name, bytes, expected) in [
+            (
+                "linux-aarch64",
+                include_bytes!("prepare-cargo-bin/linux-aarch64").as_slice(),
+                "7151750caa91432a26873edd0a507ce8c4178a486027b5b186be88465324d518",
+            ),
+            (
+                "linux-x86_64",
+                include_bytes!("prepare-cargo-bin/linux-x86_64").as_slice(),
+                "ad583f1a098ea5abf9bb60ebc313e7d1eabfcf89ab378aca787ff74a80d977aa",
+            ),
+            (
+                "macos-aarch64",
+                include_bytes!("prepare-cargo-bin/macos-aarch64").as_slice(),
+                "d1404ab7ec7e9c0b8dc94d11ade4f6d8dd9f9976f5c13d37483009e2b1bd9ee0",
+            ),
+            (
+                "prepare-cargo",
+                prepare_cargo_launcher().as_bytes(),
+                "efa8507080c4358ca22fa8ad65cf57aa0bdb2f4143002e9c9b380494b0b44fe6",
+            ),
+            (
+                "prepare-cargo.rs",
+                prepare_cargo_entry().as_bytes(),
+                "5c47c170b6f6d98ac5a2fd777864a179f2ed8baab75a0536d672b8f66d337636",
+            ),
+        ] {
+            assert_eq!(hex::encode(Sha256::digest(bytes)), expected, "{name}");
+        }
+    }
 
     #[test]
     fn deployed_installer_matches_the_host_request() {
@@ -92,6 +147,7 @@ mod native {
 
     #[test]
     fn hosted_check_uses_fixed_chrono_actions_and_a_verified_mise_recipe_for_verus() {
+        assert!(ci_installer_launcher().lines().any(|line| line == r#"CHRONO_PUBLIC_SH_ENTRY=$0 exec "$directory/seeds/$asset" ci-install-component-v1 "$directory/component.json" "$@""#));
         let install: serde_json::Value = serde_json::from_str(deployed_ci_installer()).unwrap();
         assert_eq!(install["recipe"], ".config/mise/conf.d/chrono-harness.toml");
         let tools = install["tools"].as_array().unwrap();
