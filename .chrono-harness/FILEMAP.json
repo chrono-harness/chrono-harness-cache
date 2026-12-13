@@ -1280,12 +1280,8 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/cache/src/verified_planner.rs",
-            "operation": "verify.cache-planner"
-          },
-          {
-            "path": "crates/cache-tests/tests/verified_planner.rs",
-            "operation": "verify.cache-planner-tests"
+            "path": ".chrono-harness/ci/host_adapters.rs",
+            "operation": "verify.deployed-host"
           }
         ]
       }
@@ -1305,12 +1301,8 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/cache/src/verified_planner.rs",
-            "operation": "verify.cache-planner"
-          },
-          {
-            "path": "crates/cache-tests/tests/verified_planner.rs",
-            "operation": "verify.cache-planner-tests"
+            "path": ".chrono-harness/ci/host_adapters.rs",
+            "operation": "verify.deployed-host"
           }
         ]
       }
@@ -1330,12 +1322,8 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/cache/src/verified_planner.rs",
-            "operation": "verify.cache-planner"
-          },
-          {
-            "path": "crates/cache-tests/tests/verified_planner.rs",
-            "operation": "verify.cache-planner-tests"
+            "path": ".chrono-harness/ci/host_adapters.rs",
+            "operation": "verify.deployed-host"
           }
         ]
       }
@@ -1355,12 +1343,8 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/cache/src/verified_planner.rs",
-            "operation": "verify.cache-planner"
-          },
-          {
-            "path": "crates/cache-tests/tests/verified_planner.rs",
-            "operation": "verify.cache-planner-tests"
+            "path": ".chrono-harness/ci/host_adapters.rs",
+            "operation": "verify.deployed-host"
           }
         ]
       }
@@ -1380,12 +1364,8 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/cache/src/verified_planner.rs",
-            "operation": "verify.cache-planner"
-          },
-          {
-            "path": "crates/cache-tests/tests/verified_planner.rs",
-            "operation": "verify.cache-planner-tests"
+            "path": ".chrono-harness/ci/host_adapters.rs",
+            "operation": "verify.deployed-host"
           }
         ]
       }
