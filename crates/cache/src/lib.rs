@@ -204,8 +204,8 @@ pub open spec fn operation_prefix(input: Seq<Option<&str>>, selected: Seq<&str>,
     seen: Set<Seq<char>>) -> bool
 {
     operation_rows(input,selected)
-        && seen == Set::new(|text: Seq<char>| exists|i: int| 0 <= i < selected.len()
-            && selected[i]@ == text)
+        && (forall|text: Seq<char>| #[trigger] seen.contains(text) <==>
+            exists|i: int| 0 <= i < selected.len() && selected[i]@ == text)
 }
 
 pub open spec fn operation_projection<'a>(values: Seq<Option<&'a str>>,
@@ -241,8 +241,7 @@ pub fn admit_operation_ids<'a>(values: &[Option<&'a str>])
     let mut seen = StringHashSet::new();
     let mut index = 0;
     proof {
-        assert(seen@ =~= Set::new(|text: Seq<char>| exists|i: int|
-            0 <= i < selected@.len() && selected@[i]@ == text));
+        assert(operation_prefix(values@.take(0), selected@, seen@));
     }
     while index < values.len()
         invariant 0 < values@.len(), index <= values@.len(),
@@ -275,30 +274,26 @@ pub fn admit_operation_ids<'a>(values: &[Option<&'a str>])
             assert forall|i: int| 0 <= i < prefix.len() implies prefix[i]@ != name@ by {
                 if prefix[i]@ == name@ { assert(previous.contains(name@)); }
             }
-            let entries = Set::new(|text: Seq<char>| exists|i: int|
-                0 <= i < selected@.len() && selected@[i]@ == text);
-            assert forall|text: Seq<char>| #[trigger] seen@.contains(text) implies
-                entries.contains(text) by {
-                if text == name@ {
-                    assert(selected@[index as int]@ == text);
-                    assert(exists|i: int| 0 <= i < selected@.len() && selected@[i]@ == text);
-                } else {
-                    assert(previous.contains(text));
-                    let i = choose|i: int| 0 <= i < prefix.len() && prefix[i]@ == text;
-                    assert(selected@[i]@ == text);
+            assert forall|text: Seq<char>| #[trigger] seen@.contains(text) <==>
+                (exists|i: int| 0 <= i < selected@.len() && selected@[i]@ == text) by {
+                if seen@.contains(text) {
+                    if text == name@ {
+                        assert(selected@[index as int]@ == text);
+                    } else {
+                        assert(previous.contains(text));
+                        let i = choose|i: int| 0 <= i < prefix.len() && prefix[i]@ == text;
+                        assert(selected@[i]@ == text);
+                    }
+                } else if exists|i: int| 0 <= i < selected@.len() && selected@[i]@ == text {
+                    let i = choose|i: int| 0 <= i < selected@.len() && selected@[i]@ == text;
+                    if i < index {
+                        assert(prefix[i]@ == text);
+                        assert(previous.contains(text));
+                    } else {
+                        assert(text == name@);
+                    }
                 }
             }
-            assert forall|text: Seq<char>| #[trigger] entries.contains(text) implies
-                seen@.contains(text) by {
-                let i = choose|i: int| 0 <= i < selected@.len() && selected@[i]@ == text;
-                if i < index {
-                    assert(prefix[i]@ == text);
-                    assert(previous.contains(text));
-                } else {
-                    assert(text == name@);
-                }
-            }
-            assert(seen@ =~= entries);
             assert(operation_prefix(values@.take(index + 1),selected@,seen@));
         }
         index += 1;

@@ -898,13 +898,14 @@ pub fn run_recovery_refreshes<S, K, T, F, C>(source: S, rows: Vec<(K, T)>,
     let mut i = 0;
     while i < count
         invariant i <= count, count == entries.len(), entries == rows@,
-            remaining@.0 == i, remaining@.1 == entries,
+            vstd::std_specs::iter::IteratorSpec::remaining(&remaining) == entries.skip(i as int),
             states.len() == i + 1, states.last() == state,
             recovery_refresh_prefix(entries, states, source, apply, complete),
             forall|state: S, key: &K, value: T| apply.requires((state, key, value)),
             forall|state: S, key: &K, status: &'static str| complete.requires((state, key, status)),
         decreases count - i,
     {
+        proof { vstd::seq_lib::lemma_seq_skip_of_skip(entries, i as int, 1); }
         let row = remaining.next().unwrap();
         let (next, result) = refresh_recovery_source(state, row, apply, complete);
         match result {
