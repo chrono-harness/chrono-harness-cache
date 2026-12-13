@@ -1077,7 +1077,8 @@
           "environment:GITHUB_RUN_ID",
           "environment:GITHUB_RUN_ATTEMPT",
           "environment:GITHUB_JOB",
-          "environment:GH_TOKEN"
+          "environment:GH_TOKEN",
+          "environment:RUNNER_TEMP"
         ]
       },
       {
