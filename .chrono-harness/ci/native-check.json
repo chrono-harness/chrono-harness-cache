@@ -46,8 +46,8 @@
     "compiler": {
       "run": 58,
       "collect": 65,
-      "version": "0.2026.04.24.f8e1704",
-      "revision": "f8e17045c4ac17a02e566b8997070f2eecc255be",
+      "version": "0.2026.12.06.d8ac11a",
+      "revision": "d8ac11accc6e2977d3f2b528d81cca437b47f18f",
       "roots": [
         {
           "operation": "verify.cache-planner",

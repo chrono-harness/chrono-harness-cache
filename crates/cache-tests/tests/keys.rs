@@ -9,6 +9,7 @@ use vstd::vpanic as panic;
 
 verus! {
 
+#[verifier::prophetic]
 pub open spec fn named_probe_result<S, I, C, R>(source: S, inspect: I, clear: C,
     reject: R, out: (S, Result<(), String>)) -> bool
     where I: FnOnce(S) -> (S, Result<(bool, bool), String>), C: FnOnce(S) -> S,

@@ -13,7 +13,7 @@ pub fn observe_manifest<A, M, F>(all_matched: &mut bool, observed: Option<A>,
     where F: FnOnce(A, M) -> bool,
     requires forall|a: A, m: M| equal.requires((a,m)),
     ensures
-        *all_matched == (*old(all_matched) && matched),
+        *final(all_matched) == (*old(all_matched) && matched),
         match (observed, marker) {
             (Some(a), Some(m)) => equal.ensures((a,m), matched),
             _ => !matched,
@@ -45,6 +45,7 @@ pub struct ArtifactIo<R, O, T, F> {
     pub render: F,
 }
 
+#[verifier::prophetic]
 pub open spec fn callable<S, P, E, R, O, T, F>(io: &ArtifactIo<R, O, T, F>) -> bool
     where R: Fn(S, &str) -> (S, Result<P, String>),
         O: Fn(S, &P) -> (S, Result<bool, (u32, E)>), T: Fn(E) -> String,
@@ -56,6 +57,7 @@ pub open spec fn callable<S, P, E, R, O, T, F>(io: &ArtifactIo<R, O, T, F>) -> b
         && (forall|parts: [&str; 4]| #[trigger] io.render.requires((parts,)))
 }
 
+#[verifier::prophetic]
 pub open spec fn formatted<F>(relative: &str, detail: &str, render: &F, error: String) -> bool
     where F: Fn([&str; 4]) -> String,
 {
@@ -70,6 +72,7 @@ pub fn content_error<F>(relative: &str, detail: &str, render: &F) -> (error: Str
     render(["E_CACHE_CONTENT: ", relative, ": ", detail])
 }
 
+#[verifier::prophetic]
 pub open spec fn artifact_result<S, P, E, R, O, T, F>(
     initial: S, relative: &str, missing_kind: u32, io: &ArtifactIo<R, O, T, F>,
     out: (S, Result<bool, String>),
@@ -146,6 +149,7 @@ fn check_artifact<S, P, E, R, O, T, F>(
     out
 }
 
+#[verifier::prophetic]
 pub open spec fn row_result<S, P, E, R, O, T, F>(
     initial: S, row: ArtifactRow, missing_kind: u32, io: &ArtifactIo<R, O, T, F>,
     out: (S, Result<bool, String>),
@@ -165,7 +169,7 @@ pub open spec fn row_result<S, P, E, R, O, T, F>(
 
 pub open spec fn missing_map<'a>(
     rows: Seq<ArtifactRow<'a>>, present: Seq<bool>,
-) -> Map<&'a str, &'a str>
+) -> Map<Seq<char>, Seq<char>>
     recommends present.len() <= rows.len(),
     decreases present.len(),
 {
@@ -174,12 +178,13 @@ pub open spec fn missing_map<'a>(
         let previous = missing_map(rows, present.drop_last());
         let row = rows[present.len() - 1];
         match row.1 {
-            Some(path) => if present.last() { previous } else { previous.insert(row.0, path) },
+            Some(path) => if present.last() { previous } else { previous.insert(row.0@, path@) },
             None => previous,
         }
     }
 }
 
+#[verifier::prophetic]
 pub open spec fn scan_prefix<S, P, E, R, O, T, F>(
     rows: Seq<ArtifactRow>, initial: S, states: Seq<S>, present: Seq<bool>,
     missing_kind: u32, io: &ArtifactIo<R, O, T, F>,
@@ -195,6 +200,7 @@ pub open spec fn scan_prefix<S, P, E, R, O, T, F>(
                 (states[i + 1], Ok::<bool, String>(present[i])))
 }
 
+#[verifier::prophetic]
 pub open spec fn scan_result<'a, S, P, E, R, O, T, F>(
     initial: S, rows: Seq<ArtifactRow<'a>>, states: Seq<S>, present: Seq<bool>,
     missing_kind: u32, io: &ArtifactIo<R, O, T, F>,
@@ -207,13 +213,14 @@ pub open spec fn scan_result<'a, S, P, E, R, O, T, F>(
     scan_prefix(rows, initial, states, present, missing_kind, io)
         && match out.1 {
             Ok(absent) => present.len() == rows.len() && out.0 == states.last()
-                && absent@ == missing_map(rows, present),
+                && absent.deep_view() == missing_map(rows, present),
             Err(error) => present.len() < rows.len()
                 && row_result(states.last(), rows[present.len() as int], missing_kind, io,
                     (out.0, Err::<bool, String>(error))),
         }
 }
 
+#[verifier::prophetic]
 pub open spec fn preflight_result<'a, S, P, E, R, O, T, F>(
     initial: S, rows: Seq<ArtifactRow<'a>>, missing_kind: u32,
     io: &ArtifactIo<R, O, T, F>, out: (S, Result<MissingArtifacts<'a>, String>),
@@ -254,7 +261,16 @@ pub fn preflight<'a, S, P, E, R, O, T, F>(
     ensures preflight_result(initial, rows@, missing_kind, io, out),
 {
     let mut state = initial;
+    proof {
+        reveal(vstd::laws_cmp::obeys_partial_cmp_spec_properties);
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<&str>());
+    }
     let mut absent = BTreeMap::new();
+    proof {
+        reveal(vstd::std_specs::btree::btree_map_deep_view_impl);
+        assert(absent.deep_view() =~= Map::<Seq<char>, Seq<char>>::empty());
+    }
     let mut index = 0;
     let ghost states = seq![initial];
     let ghost present = Seq::<bool>::empty();
@@ -262,7 +278,9 @@ pub fn preflight<'a, S, P, E, R, O, T, F>(
         invariant index <= rows.len(), states.len() == index as int + 1,
             present.len() == index, state == states.last(),
             scan_prefix(rows@, initial, states, present, missing_kind, io),
-            absent@ == missing_map(rows@, present), callable(io),
+            vstd::std_specs::btree::btree_map_inv(&absent),
+            vstd::laws_cmp::obeys_cmp_deep_eq::<&str>(),
+            absent.deep_view() == missing_map(rows@, present), callable(io),
             vstd::laws_cmp::obeys_cmp::<&str>(),
         decreases rows.len() - index,
     {
@@ -285,7 +303,7 @@ pub fn preflight<'a, S, P, E, R, O, T, F>(
             },
             Ok(exists) => exists,
         };
-        let ghost previous_absent = absent@;
+        let ghost previous_absent = absent.deep_view();
         if !exists {
             match row.1 {
                 Some(path) => { absent.insert(row.0, path); },
@@ -303,10 +321,10 @@ pub fn preflight<'a, S, P, E, R, O, T, F>(
             assert(rows@[present.len() - 1] == row);
             assert(missing_map(rows@, present) == match row.1 {
                 Some(path) => if exists { previous_absent }
-                    else { previous_absent.insert(row.0, path) },
+                    else { previous_absent.insert(row.0@, path@) },
                 None => previous_absent,
             });
-            assert(absent@ == missing_map(rows@, present));
+            assert(absent.deep_view() == missing_map(rows@, present));
             assert forall|i: int| 0 <= i < present.len() implies
                 #[trigger] row_result(states[i], rows@[i], missing_kind, io,
                     (states[i + 1], Ok::<bool, String>(present[i]))) by {
@@ -329,6 +347,7 @@ pub fn preflight<'a, S, P, E, R, O, T, F>(
     out
 }
 
+#[verifier::prophetic]
 pub open spec fn dispatch_result<'a, S, P, E, A, R, O, T, F, N, Y>(
     initial: S, rows: Seq<ArtifactRow<'a>>, missing_kind: u32,
     io: &ArtifactIo<R, O, T, F>, unavailable: N, available: Y,
@@ -402,6 +421,7 @@ pub fn dispatch_present<'a, S, P, E, A, R, O, T, F, N, Y>(
     out
 }
 
+#[verifier::prophetic]
 pub open spec fn with_artifacts_result<'a, S, P, E, A, R, O, T, F, N, Y>(
     initial: S, rows: Option<Seq<ArtifactRow<'a>>>, missing_kind: u32,
     io: &ArtifactIo<R, O, T, F>, unavailable: N, available: Y,

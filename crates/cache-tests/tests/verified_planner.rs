@@ -2736,7 +2736,7 @@ fn recovery_removal_case(
         } else {
             wanted_call == (if is_directory { 1u8 } else { 2u8 })
                 && match if is_directory { directory_result } else { file_result } {
-                    Ok(()) => wanted == Ok::<&str, &str>("removed"),
+                    Ok(_) => wanted == Ok::<&str, &str>("removed"),
                     Err(error) => match wanted { Err(text) => text@ == error@, _ => false },
                 }
         },
@@ -2776,7 +2776,7 @@ fn recovery_removal_case(
                                 directory.ensures((observed,), (trace, removed))
                             } else { file.ensures((observed,), (trace, removed)) })
                             && match removed {
-                                Ok(()) => result == Ok::<&'static str, String>("removed"),
+                                Ok(_) => result == Ok::<&'static str, String>("removed"),
                                 Err(error) => result == Err::<&'static str, String>(error),
                             }
                     },
@@ -3535,7 +3535,11 @@ fn recovery_paths_require_both_exact_prefixes() {
             && vstd::string::is_ascii(".chrono-harness/states/plan")
             && vstd::string::is_ascii(".chrono-harness")
             && vstd::string::is_ascii(""));
-        reveal_with_fuel(vstd::utf8::encode_utf8, 32);
+        reveal_strlit("配置\0\n"); reveal_strlit("计划\0\n");
+        assert(".chrono-harness/配置\0\n"@ =~= ".chrono-harness/"@ + "配置\0\n"@);
+        assert(".chrono-harness/state/计划\0\n"@ =~= ".chrono-harness/state/"@ + "计划\0\n"@);
+        vstd::utf8::encode_utf8_concat(".chrono-harness/"@, "配置\0\n"@);
+        vstd::utf8::encode_utf8_concat(".chrono-harness/state/"@, "计划\0\n"@);
         assert(forall|i: int| 0 <= i < ".chrono-harness/".spec_bytes().len()
             ==> ".chrono-harness/配置\0\n".spec_bytes()[i] == ".chrono-harness/".spec_bytes()[i]);
         assert(forall|i: int| 0 <= i < ".chrono-harness/state/".spec_bytes().len()

@@ -1718,7 +1718,11 @@
           "kind": "test-execution",
           "to": "test:cache-tests"
         }
-      ]
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     }
   ],
   "project_edges": [
@@ -2331,6 +2335,11 @@
       "kind": "test-execution",
       "from": "project:cache",
       "to": "test:cache-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:RUNNER_TEMP",
+      "to": "operation:prepare.check.ci"
     }
   ],
   "cost_models": {
