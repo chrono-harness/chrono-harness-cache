@@ -8,7 +8,7 @@
   {"requirement":"cache/cache-ownership","criterion":"5e1ade4867f5c8a06c985e3a003b1f8cb6b3910f","kind":"host","path":".chrono-harness/ci/check.json","owner":"host"},
   {"requirement":"cache/cache-ownership","criterion":"5e1ade4867f5c8a06c985e3a003b1f8cb6b3910f","kind":"test","path":"crates/cache-tests/tests/release_observation.rs","owner":"cache-tests"},
   {"requirement":"cache/cache-ownership","criterion":"5e1ade4867f5c8a06c985e3a003b1f8cb6b3910f","kind":"document","path":"README.md","owner":"host"},
-  {"requirement":"cache/cache-ownership","criterion":"5e1ade4867f5c8a06c985e3a003b1f8cb6b3910f","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"075f32457917e4fe5c461d9ac8f042a691bee56e0aded4b44fc78b61514caf29"},
+  {"requirement":"cache/cache-ownership","criterion":"5e1ade4867f5c8a06c985e3a003b1f8cb6b3910f","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"45ffa40695ded998be08f27a8bb8e05555d772dec391cb3e13f6e17e49f57ebb"},
 
   {"requirement":"cache/cold-and-exact-hit","criterion":"7875183f31a28a0e4d0dc6166fbc1d460062398b","kind":"source","path":"crates/cache/src/recovery.rs","owner":"cache"},
   {"requirement":"cache/cold-and-exact-hit","criterion":"7875183f31a28a0e4d0dc6166fbc1d460062398b","kind":"source","path":"crates/cache/src/content.rs","owner":"cache"},
@@ -72,7 +72,7 @@
   {"requirement":"cache/incremental-build-cache","criterion":"63a02fecf7935056ede1741dd1d14896cf456d3a","kind":"test","path":"crates/cache-tests/tests/custody.rs","owner":"cache-tests"},
   {"requirement":"cache/incremental-build-cache","criterion":"63a02fecf7935056ede1741dd1d14896cf456d3a","kind":"test","path":"crates/cache-tests/tests/keys.rs","owner":"cache-tests"},
   {"requirement":"cache/incremental-build-cache","criterion":"63a02fecf7935056ede1741dd1d14896cf456d3a","kind":"host","path":".github/actions/native-check/action.yml","owner":"host"},
-  {"requirement":"cache/incremental-build-cache","criterion":"63a02fecf7935056ede1741dd1d14896cf456d3a","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"075f32457917e4fe5c461d9ac8f042a691bee56e0aded4b44fc78b61514caf29"},
+  {"requirement":"cache/incremental-build-cache","criterion":"63a02fecf7935056ede1741dd1d14896cf456d3a","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"45ffa40695ded998be08f27a8bb8e05555d772dec391cb3e13f6e17e49f57ebb"},
 
   {"requirement":"cache/incremental-build-cache","criterion":"21b793a42d6dfcee37c09a0747cde22fdae98408","kind":"source","path":"crates/cache/src/lib.rs","owner":"cache"},
   {"requirement":"cache/incremental-build-cache","criterion":"21b793a42d6dfcee37c09a0747cde22fdae98408","kind":"proof","path":"crates/cache/src/verified_planner.rs","owner":"cache"},
@@ -99,7 +99,7 @@
   {"requirement":"cache/grouped-file-archive","criterion":"f0bb2da86f2187cf547643d35454a36f06ca7357","kind":"source","path":"crates/cache/src/archive.rs","owner":"cache"},
   {"requirement":"cache/grouped-file-archive","criterion":"f0bb2da86f2187cf547643d35454a36f06ca7357","kind":"test","path":"crates/cache-tests/tests/keys.rs","owner":"cache-tests"},
   {"requirement":"cache/grouped-file-archive","criterion":"f0bb2da86f2187cf547643d35454a36f06ca7357","kind":"document","path":"README.md","owner":"host"},
-  {"requirement":"cache/grouped-file-archive","criterion":"f0bb2da86f2187cf547643d35454a36f06ca7357","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"075f32457917e4fe5c461d9ac8f042a691bee56e0aded4b44fc78b61514caf29"},
+  {"requirement":"cache/grouped-file-archive","criterion":"f0bb2da86f2187cf547643d35454a36f06ca7357","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"45ffa40695ded998be08f27a8bb8e05555d772dec391cb3e13f6e17e49f57ebb"},
 
   {"requirement":"cache/grouped-file-archive","criterion":"0f7a57a58b07735ef35532e4215851ac4de75eeb","kind":"source","path":"crates/cache/src/archive.rs","owner":"cache"},
   {"requirement":"cache/grouped-file-archive","criterion":"0f7a57a58b07735ef35532e4215851ac4de75eeb","kind":"test","path":"crates/cache-tests/tests/keys.rs","owner":"cache-tests"},
@@ -108,17 +108,17 @@
   {"requirement":"cache/grouped-file-archive","criterion":"c20c2da20956dc0d828e18c8a266313e21d58a36","kind":"source","path":"crates/cache/src/record_stage.rs","owner":"cache"},
   {"requirement":"cache/grouped-file-archive","criterion":"c20c2da20956dc0d828e18c8a266313e21d58a36","kind":"test","path":"crates/cache-tests/tests/keys.rs","owner":"cache-tests"},
   {"requirement":"cache/grouped-file-archive","criterion":"c20c2da20956dc0d828e18c8a266313e21d58a36","kind":"document","path":"README.md","owner":"host"},
-  {"requirement":"cache/grouped-file-archive","criterion":"c20c2da20956dc0d828e18c8a266313e21d58a36","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"075f32457917e4fe5c461d9ac8f042a691bee56e0aded4b44fc78b61514caf29"},
+  {"requirement":"cache/grouped-file-archive","criterion":"c20c2da20956dc0d828e18c8a266313e21d58a36","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"45ffa40695ded998be08f27a8bb8e05555d772dec391cb3e13f6e17e49f57ebb"},
 
   {"requirement":"cache/grouped-file-archive","criterion":"4231f7d39211837b1d6145a406094865daa677f5","kind":"source","path":"crates/cache/src/zip_records.rs","owner":"cache"},
   {"requirement":"cache/grouped-file-archive","criterion":"4231f7d39211837b1d6145a406094865daa677f5","kind":"test","path":"crates/cache-tests/tests/keys.rs","owner":"cache-tests"},
   {"requirement":"cache/grouped-file-archive","criterion":"4231f7d39211837b1d6145a406094865daa677f5","kind":"document","path":"README.md","owner":"host"},
-  {"requirement":"cache/grouped-file-archive","criterion":"4231f7d39211837b1d6145a406094865daa677f5","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"075f32457917e4fe5c461d9ac8f042a691bee56e0aded4b44fc78b61514caf29"},
+  {"requirement":"cache/grouped-file-archive","criterion":"4231f7d39211837b1d6145a406094865daa677f5","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"45ffa40695ded998be08f27a8bb8e05555d772dec391cb3e13f6e17e49f57ebb"},
 
   {"requirement":"cache/grouped-file-archive","criterion":"71f40a2f4948bd94747231c54da620d5864b89e8","kind":"source","path":"crates/cache/src/record_stage.rs","owner":"cache"},
   {"requirement":"cache/grouped-file-archive","criterion":"71f40a2f4948bd94747231c54da620d5864b89e8","kind":"test","path":"crates/cache-tests/tests/keys.rs","owner":"cache-tests"},
   {"requirement":"cache/grouped-file-archive","criterion":"71f40a2f4948bd94747231c54da620d5864b89e8","kind":"document","path":"README.md","owner":"host"},
-  {"requirement":"cache/grouped-file-archive","criterion":"71f40a2f4948bd94747231c54da620d5864b89e8","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"075f32457917e4fe5c461d9ac8f042a691bee56e0aded4b44fc78b61514caf29"},
+  {"requirement":"cache/grouped-file-archive","criterion":"71f40a2f4948bd94747231c54da620d5864b89e8","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"45ffa40695ded998be08f27a8bb8e05555d772dec391cb3e13f6e17e49f57ebb"},
 
   {"requirement":"cache/grouped-file-archive","criterion":"4c13bf9930bd038940928a2824cfb079add30a1a","kind":"source","path":"crates/cache/src/archive.rs","owner":"cache"},
   {"requirement":"cache/grouped-file-archive","criterion":"4c13bf9930bd038940928a2824cfb079add30a1a","kind":"test","path":"crates/cache-tests/tests/keys.rs","owner":"cache-tests"},
