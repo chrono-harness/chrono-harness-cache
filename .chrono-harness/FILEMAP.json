@@ -2089,18 +2089,5 @@
       "timeout_seconds": 600,
       "output_limit_bytes": 2097152
     }
-  },
-  "configuration_edges": {
-    "schema": "chrono-filemap-configuration-edges/v1",
-    "configurations": [
-      {
-        "config": ".chrono-harness/config-linux-x86_64-ci.json",
-        "edges": []
-      },
-      {
-        "config": ".chrono-harness/config-macos-aarch64-ci.json",
-        "edges": []
-      }
-    ]
   }
 }
