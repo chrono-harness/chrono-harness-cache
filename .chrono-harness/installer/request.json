@@ -73,7 +73,7 @@
     {
       "command": "chrono-judge-registration",
       "repository": "chrono-harness/chrono-harness-judge-registration",
-      "selector": "v0.1.50"
+      "selector": "v0.1.51"
     },
     {
       "command": "chrono-judge-routes",
