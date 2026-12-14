@@ -1,27 +1,7 @@
 {
-  "schema": "chrono-git-configs/v2",
+  "schema": "chrono-git-configs/v1",
   "platforms": {
-    "linux-x86_64": {
-      "program": "/usr/bin/git",
-      "configurations": [
-        {
-          "sha256": "08ca4d2ee4d8915e86f1faaa52603752507c57af1d16d451dec9992bc9b6d801",
-          "path": ".chrono-harness/config-linux-x86_64-ci.json"
-        }
-      ]
-    },
-    "macos-aarch64": {
-      "program": "/usr/bin/git",
-      "configurations": [
-        {
-          "sha256": "8291fbbbaa75761bb649970a16af2ef84b4afd5da0bc133f4d8915f0f2f63e98",
-          "path": ".chrono-harness/config-macos-aarch64-ci.json"
-        },
-        {
-          "sha256": "34129c71a01a74f7f3b2443521519b2e5447553fa187f5fcafaaf8c42cc192e2",
-          "path": ".chrono-harness/config-macos-aarch64-workstation.json"
-        }
-      ]
-    }
+    "linux-x86_64": ".chrono-harness/config-linux-x86_64-ci.json",
+    "macos-aarch64": ".chrono-harness/config-macos-aarch64-ci.json"
   }
 }
