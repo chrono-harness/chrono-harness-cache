@@ -164,6 +164,12 @@
         "sha256": "08c2179f93d9f2a9a7ea4f77ed2c1ee1ef49f0d5ebc656e2ad5386b847367790"
       },
       {
+        "id": "proof-verus-launcher",
+        "location": ".chrono-harness/bin/verus",
+        "presence": "present",
+        "sha256": "e3ae645e2621ca57ad29425dbd440fde8ea6e9616b051daf8d08951849530cb8"
+      },
+      {
         "id": "chrono-host-bootstrap",
         "location": ".chrono-harness/bin/chrono-host-bootstrap",
         "presence": "present",
@@ -302,6 +308,7 @@
         "kind": "verus-library-verification",
         "inputs": [
           "tool:verus",
+          "input:proof-verus-launcher",
           "environment:PATH",
           "environment:RUSTUP_HOME",
           "environment:RUSTUP_TOOLCHAIN"
@@ -313,6 +320,7 @@
         "kind": "verus-library-verification",
         "inputs": [
           "tool:verus",
+          "input:proof-verus-launcher",
           "environment:PATH",
           "environment:RUSTUP_HOME",
           "environment:RUSTUP_TOOLCHAIN"

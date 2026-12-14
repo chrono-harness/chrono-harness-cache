@@ -1952,6 +1952,11 @@
     },
     {
       "kind": "runtime-input",
+      "from": "input:proof-verus-launcher",
+      "to": "project:cache"
+    },
+    {
+      "kind": "runtime-input",
       "from": "environment:PATH",
       "to": "project:cache"
     },
@@ -1968,6 +1973,11 @@
     {
       "kind": "runtime-input",
       "from": "tool:verus",
+      "to": "project:cache-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:proof-verus-launcher",
       "to": "project:cache-tests"
     },
     {
