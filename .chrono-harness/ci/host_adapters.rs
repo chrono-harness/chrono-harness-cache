@@ -85,9 +85,9 @@ fn prepare_cargo_entry() -> &'static str { include_str!("../../crates/cache/exam
 fn ci_installer_launcher() -> &'static str { include_str!("install.sh") }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "68c5fcb2153456bcce8e9d2aa592510eacd43988b0d45cefbc8cf7fd8db8f696"@),
+    ensures accepted == (digest@ == "16757d703ffb8ae934e8593b57be045e20db14266eb789e0aa324e9a79eaf2ef"@),
 {
-    *digest == "68c5fcb2153456bcce8e9d2aa592510eacd43988b0d45cefbc8cf7fd8db8f696".to_string()
+    *digest == "16757d703ffb8ae934e8593b57be045e20db14266eb789e0aa324e9a79eaf2ef".to_string()
 }
 
 }
@@ -141,7 +141,7 @@ mod native {
             .collect::<String>();
         assert!(
             installer_digest_matches(&digest),
-            "install-tools.sh differs from the selected template"
+            "install-tools.sh and installer/request.json differ from the selected template inputs"
         );
     }
 

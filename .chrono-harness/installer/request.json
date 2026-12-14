@@ -8,7 +8,7 @@
     {
       "command": "chrono-ci",
       "repository": "chrono-harness/chrono-harness-ci",
-      "selector": "v0.1.40"
+      "selector": "v0.1.41"
     },
     {
       "command": "chrono-diagnostics",
@@ -68,7 +68,7 @@
     {
       "command": "chrono-judge-projects",
       "repository": "chrono-harness/chrono-harness-judge-projects",
-      "selector": "v0.1.28"
+      "selector": "v0.1.29"
     },
     {
       "command": "chrono-judge-registration",
