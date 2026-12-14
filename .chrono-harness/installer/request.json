@@ -23,7 +23,7 @@
     {
       "command": "chrono-harness",
       "repository": "chrono-harness/chrono-harness-runner",
-      "selector": "v0.1.49"
+      "selector": "v0.1.50"
     },
     {
       "command": "chrono-host-bootstrap",
