@@ -138,8 +138,8 @@
   "mise_settings_line": 121,
   "bind_registered": false,
   "resolver": {
-    "version": "0.1.16-alpha.4",
-    "linux_sha256": "a993a03da1855439a31a1b61574968953cb5637c3c03ba27a04e51a87c6032a4",
-    "macos_sha256": "b54fe6d0d63ee7b9607866c3d063074a7d1b27f81289992f8a8bae2a6a2bd762"
+    "version": "0.1.28",
+    "linux_sha256": "66c70241fd8b1ec92fca782dd54c09743fbb6c7bcae685c08767ba724e15434f",
+    "macos_sha256": "9f083d92d3dbd76056047739951344c196fe2b48b7a66024bdb38f21b52bfabd"
   }
 }
