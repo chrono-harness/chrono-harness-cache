@@ -98,11 +98,17 @@ fn guidance(error: &str) -> &str {
     }
     match error {
         "expected chrono-cache plan" => "缺少命令或未知命令。请运行 chrono-cache --help。",
-        "expected index-digest --host-root DIR GLOB..." => "用法：index-digest --host-root DIR GLOB...",
-        "expected file-key --host-root DIR PREFIX FILE" => "用法：file-key --host-root DIR PREFIX FILE",
+        "expected index-digest --host-root DIR GLOB..." => {
+            "用法：index-digest --host-root DIR GLOB..."
+        }
+        "expected file-key --host-root DIR PREFIX FILE" => {
+            "用法：file-key --host-root DIR PREFIX FILE"
+        }
         "invalid file-key prefix" => "file-key 前缀无效，请检查前缀和换行符。",
         "patterns select no tracked file" => "模式没有匹配受 Git 跟踪的文件。",
-        "plan requires host-root/config/consumer" => "plan 需要 --host-root、--config 和 --consumer。",
+        "plan requires host-root/config/consumer" => {
+            "plan 需要 --host-root、--config 和 --consumer。"
+        }
         "plan requires unique host-root/config/consumer and optional github-output" => {
             "plan 参数必须成对出现且不能重复。请运行 chrono-cache --help。"
         }
