@@ -25,7 +25,7 @@ See [template answers](.chrono-harness/template-answers.yml) for selected tools 
 
 [Rule selection](.chrono-harness/rules.json) uses `{"mode":"all"}` for current and future rules. Use `exclude` in all mode, `only` with `include` for an allowlist, or `{"mode":"off"}` to disable inheritance. Run `mise run harness-setup` when starting work and reread this guide. Failed upstream reads leave the existing text in place. Keep local guidance outside the generated block.
 
-[English rules](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.en.json) · [中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json) · [Attribution](docs/licenses/methodology-attribution.md) · [Apache-2.0](docs/licenses/trureturing-Apache-2.0.txt)
+[English rules](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.en.json) · [中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json) · [Attribution](docs/licenses/methodology-attribution.md) · [中文来源说明](docs/licenses/methodology-attribution.zh-CN.md) · [Apache-2.0](docs/licenses/trureturing-Apache-2.0.txt)
 
 <!-- chrono-instructions:begin -->
 Generated from registered rules. Edit sources and regenerate, not this file alone. Generation proves neither compliance nor executed checks.

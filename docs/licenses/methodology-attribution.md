@@ -1,13 +1,16 @@
-# 派生指令的来源、修改与许可
+<a id="派生指令的来源修改与许可"></a>
+# Sources, modifications and licensing of derived instructions
 
-**本仓的指令经过修改、泛化和翻译，并非原指南的原样副本。** 原作版权为 Copyright 2026 The Omega Institute，采用 Apache License 2.0。[许可全文](trureturing-Apache-2.0.txt)提供中文译文，并完整保留原文和版权声明。
+[简体中文](methodology-attribution.zh-CN.md)
 
-来源为 [trureturing 在固定提交中的 CLAUDE.md](https://github.com/the-omega-institute/trureturing/blob/55f7968bb03b1422298d80fc65ac5291db9ad682/CLAUDE.md)。该提交的根目录没有 NOTICE 文件。历史逐条迁移记录归 Git／PR，不参与当前指令生成。
+**We modified, generalized and translated the original instructions.** Copyright 2026 The Omega Institute. The original uses Apache License 2.0. The [license file](trureturing-Apache-2.0.txt) includes a Chinese translation, the full original text and copyright notice.
 
-本说明适用于 `assets/instructions/catalog.json`、采用该目录的宿主所选择的派生规则，以及生成的根指南、完整方法指南和重复故障诊断技能。生成文件的说明包含修改和版权声明。规则由 chrono-harness-instructions 维护，各宿主在自己的配置中选择采用范围。
+The source is [trureturing's CLAUDE.md at a fixed revision](https://github.com/the-omega-institute/trureturing/blob/55f7968bb03b1422298d80fc65ac5291db9ad682/CLAUDE.md). That revision has no root NOTICE file. Git and PRs retain individual migration records. Generation does not consume those records.
 
-修改移除了原项目身份、数学准入和治理制度、专用工具及配额，将共同要求拆成可复用的中英文规则，再适配到当前用户要求的自主工作、明确登记模式。英文文本由作者提供，生成器不做翻译。
+This notice covers `assets/instructions/catalog.json`, derived rules selected by hosts using it, and the generated root guides, full methodology guides and recurring failure diagnosis skills. Generated notices record modifications and copyright. Chrono Harness Instructions maintains the rules. Each host chooses its own scope.
 
-分发这些派生指令资产、生成指南，或内含这些内容的二进制时，须随附许可与来源说明。复制二进制后无需源码即可运行的测试，不免除随附许可义务。准备迁移时未发现 chrono-harness 整仓的 LICENSE 或许可元数据；这里的声明不给整个项目、Rust 实现、其他宿主内容或第三方包授予或更换许可。
+We removed the original project identity, mathematical admission and governance systems, special tools and quotas. We separated common requirements into reusable Chinese and English rules and adapted them to autonomous work with explicit registration. Authors supply the English text. The generator performs no translation.
 
-这是供选择阅读的法律与来源资料，不是宿主政策源或运行输入，也不声称机器已证明翻译含义等价或已实施通用规则检查。
+Distribute the license and attribution with derived instruction assets, generated guides and binaries containing them. A successful test of a standalone binary leaves those duties intact. At migration we found no project-wide LICENSE or licensing metadata for chrono-harness. This notice grants or changes no license for the whole project, the Rust implementation, other host content or third-party packages.
+
+This optional legal and provenance material supplies neither host policy nor runtime inputs. It makes no claim of machine-proven translation equivalence or general enforcement of the rules.
