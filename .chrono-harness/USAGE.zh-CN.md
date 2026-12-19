@@ -1,0 +1,33 @@
+# chrono-harness-cache 使用说明
+
+[English](USAGE.md) · [产品指南](../README.zh-CN.md) · [中文规则入口](../CLAUDE.zh-CN.md) · [中文规范](../spec/catalog.zh-CN.json)
+
+## 安装与更新
+
+组件的用途、开发仓库和示例见 [Chrono Harness 用户与开发者入口](https://github.com/chrono-harness/chrono-harness-main)。
+
+计算、恢复和封存构建缓存。
+
+开发分支为 `dev`。日常 PR 合入开发分支，正式版从 `main` 发布。
+
+首次检出运行 `mise trust` 和 `mise run harness-setup`。本仓默认安装策略为 `pinned`。固定配方读取 [.config/mise/conf.d/chrono-harness.toml](../.config/mise/conf.d/chrono-harness.toml)。模板答案 `tool_versions` 可以为每个工具选择 stable、preview 或精确标签。临时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` 会为已选组织工具安装各自最新测试版，也可以把 `preview` 换成 `stable` 或精确的 `v` 标签。再次运行普通安装即可恢复本仓选择。各分支、标签和 detached HEAD 使用相同规则。
+
+开始任务时运行 `mise run harness-setup` 刷新根指南，成功后重新阅读本仓的 `AGENTS.md` 或 `CLAUDE.md`。完整规则和本仓开发步骤见根 [CLAUDE.md](../CLAUDE.md)。
+
+本仓固定的 v0.1.35 支持用 `mise exec -- chrono-pr pr-reminders` 查看本地提醒，再运行 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询 GitHub。
+
+## 本仓验证
+
+本机工具按实际调用所需的功能准入。有版本下限时，登记功能和最低版本。安装仍核对发行文件摘要，检查仍保存实际运行记录。变更这项冻结决定须由用户明确授权。[冻结决定](https://github.com/chrono-harness/chrono-harness-main/issues/276)
+
+产品位于 [`crates/cache`](../crates/cache)。原生测试位于 [`crates/cache-tests`](../crates/cache-tests)。在仓库根目录运行 `mise exec -- ./check.sh` 执行本仓的检查。 入口按 Git 变更选择本仓的证明和原生消费者。GitHub 的 Ubuntu 单元保存逐项原件，macOS 作业按实际 SDK 与编译配置恢复和封存 Cargo 缓存。
+
+原生检查入口用 `chrono-host-bootstrap native-scratch run PROGRAM [ARG ...]` 启动编译或测试。子程序从 `CHRONO_NATIVE_SCRATCH` 取得本次专用目录。成功且读者退出后即可回收；失败或中断的目录保留 86400 秒，仍持租约时继续保全。需要留存的诊断应在窗口内转存并核对摘要。 `build` 和 `verify` 共用调用者指定的 Cargo target。`mise run harness-maintain-checks` 处理本仓原生临时目录和报告。
+
+## 模板语言
+
+直接阅读另一种语言可用页首链接。要切换模板的项目语言，在干净的工作区运行以下命令选择英文或简体中文。将生成文件和答案一起提交。
+
+```sh
+uvx --from copier==9.19.1 copier update --vcs-ref :current: --answers-file .chrono-harness/template-answers.yml --skip-answered --ask language
+```

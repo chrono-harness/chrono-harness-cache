@@ -946,6 +946,42 @@ fn file_key_uses_the_raw_file_bytes_and_namespace() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn cli_localizes_guidance_without_changing_keys_or_failure_status() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("lock"), b"abc").unwrap();
+    let invoke = |locale: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .env("CHRONO_CLI_LOCALE", locale)
+            .current_dir(root.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for (locale, heading, error) in [
+        ("en", "Plan", "expected chrono-cache plan"),
+        ("zh-CN", "规划", "未知命令"),
+        ("other", "Plan", "expected chrono-cache plan"),
+    ] {
+        let help = invoke(locale, &["--help"]);
+        assert!(help.status.success());
+        assert!(help.stderr.is_empty());
+        let text = String::from_utf8(help.stdout).unwrap();
+        assert!(text.contains(heading) && text.contains("file-key --host-root"));
+        let bad = invoke(locale, &["unknown"]);
+        assert_eq!(bad.status.code(), Some(2));
+        assert!(bad.stdout.is_empty());
+        assert!(String::from_utf8(bad.stderr).unwrap().contains(error));
+        let key = invoke(locale, &["file-key", "--host-root", ".", "test", "lock"]);
+        assert!(key.status.success());
+        assert_eq!(
+            key.stdout,
+            b"test-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n"
+        );
+    }
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn cli_rejects_unknown_actions_and_ambiguous_options() {
     for args in [
         vec![],

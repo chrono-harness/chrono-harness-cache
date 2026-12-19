@@ -4,21 +4,21 @@
   "requirements": [
     {
       "id": "cache/cache-ownership",
-      "title": "登记缓存生产者与观察保存边界",
-      "behavior": "v2 缓存订阅引用现役操作。恢复前确认生产操作仍在计划内。仅消费者增减时保留未变产物的兼容身份。实际恢复与保存观察取自原生 action 日志，运行所需原件由其生产者保存。",
+      "title": "Register cache producers and the limits of save observations",
+      "behavior": "A v2 subscription references active operations. Before restoring, verify that the producer is still in the plan. Adding or removing consumers alone preserves compatibility for unchanged outputs. Native action logs record actual restore and save observations. Producers retain the originals the run needs.",
       "acceptance": [
-        "操作已退出计划时，订阅在恢复前报错；仅增加消费者可复用同一键。",
-        "保存步骤成功仅报告该步骤退出。需要排障时能查原生日志及 GitHub API，GitHub 按平台策略管理后端留存。"
+        "Reject a subscription before restore if its operation left the plan. Adding only a consumer allows reuse of the same key.",
+        "A successful save step establishes only how the step exited. Operators can investigate using native logs and the GitHub API. GitHub manages backend retention under its platform policy."
       ],
-      "details": "普通 CI 使用其已有失败诊断上传，发布诊断走单独 artifact，正式资产的归档目录保持登记布局。",
+      "details": "Ordinary CI uses its existing failure diagnostics upload. Releases use a separate diagnostics artifact and preserve the registered archive layout for official assets.",
       "requires": []
     },
     {
       "id": "cache/cold-and-exact-hit",
-      "title": "验证冷缓存和精确命中",
-      "behavior": "宿主分别在冷缓存和相同输入的精确命中下记录原生恢复或保存观察，核对本轮实际使用的执行物。",
+      "title": "Verify cold starts and exact hits",
+      "behavior": "For a cold start and an exact hit with identical inputs, the host records native restore or save observations separately and checks the executables actually used on each run.",
       "acceptance": [
-        "两轮都能从原回执核实选中的判官与测试确实运行，命中轮的键和执行物摘要与声明匹配。"
+        "Original receipts show that selected judges and tests ran both times. On the hit, the key and executable digests match their declarations."
       ],
       "requires": [
         "cache/rust-host-adoption"
@@ -30,10 +30,10 @@
     },
     {
       "id": "cache/compatible-source-change",
-      "title": "源码变化后沿原入口增量重建",
-      "behavior": "当前源码与同一兼容域中的先前编译缓存匹配时恢复依赖、指纹及增量数据，并由登记构建命令生成当前候选产物。",
+      "title": "Rebuild incrementally after a source change",
+      "behavior": "When current sources match a previous build cache in the same compatibility domain, restore dependencies, fingerprints and incremental data, then run the registered build command to produce the current candidate.",
       "acceptance": [
-        "修改候选源码后核对匹配键、构建回执和最终可执行文件身份，可观察增量重建且实际执行当前候选。"
+        "Change the candidate source and inspect the matched key, build receipt and final executable identity. Observe an incremental rebuild and execution of the current candidate."
       ],
       "requires": [
         "cache/rust-host-adoption"
@@ -45,10 +45,10 @@
     },
     {
       "id": "cache/concurrent-cache-save",
-      "title": "隔离并行输出并保存已完成的编译产物",
-      "behavior": "并行作业和重跑使用各自的活目录，生产者结束后保存已登记且完整的可重建产物。后续检查失败仍保留原出处、退出和本轮证据。",
+      "title": "Isolate concurrent outputs and save completed builds",
+      "behavior": "Concurrent jobs and reruns have separate live directories. Save only registered, complete, reproducible outputs after producers finish. Preserve provenance, exit status and run evidence even if a later check fails.",
       "acceptance": [
-        "让两个作业并行，并使其中一项测试在编译成功后失败。可核实输出相互隔离、保存对象来自已完成构建、失败测试保留非零结果。"
+        "Run two jobs concurrently and fail a test after one build succeeds. Verify isolated outputs, saved artifacts from the completed build and the nonzero test result."
       ],
       "requires": [
         "cache/rust-host-adoption"
@@ -60,21 +60,21 @@
     },
     {
       "id": "cache/file-key",
-      "title": "从单个文件生成带前缀的缓存键",
-      "behavior": "file-key --host-root DIR PREFIX FILE 读取宿主内的普通文件，输出前缀、连字符、文件原始字节的小写 SHA-256 和换行。",
+      "title": "Derive a prefixed key from one file",
+      "behavior": "file-key --host-root DIR PREFIX FILE reads a regular file inside the host and emits the prefix, a hyphen, the lowercase SHA-256 of the raw file bytes and a newline.",
       "acceptance": [
-        "已知文件和修改后的文件分别得到对应字节的精确摘要。",
-        "前缀含换行、文件缺失或相对路径越过宿主时，退出 2，标准输出为空。"
+        "A known file and its modified version each produce the exact digest of their respective bytes.",
+        "A newline in the prefix, a missing file or a relative path escaping the host yields exit 2 and empty stdout."
       ],
       "requires": []
     },
     {
       "id": "cache/failed-restore",
-      "title": "不可用或损坏缓存的恢复",
-      "behavior": "缓存未命中、不可用或损坏时保留原生结果和实际处理动作，沿同一构建入口重建；宿主选用清理策略时仅处理明确登记及具备排除条件的输出。",
+      "title": "Recover from an unavailable or corrupt cache",
+      "behavior": "On a miss, outage or corruption, retain the native result and actual recovery action. Rebuild through the same entry point. If the host selects cleanup, restrict it to explicitly registered outputs with the required exclusion guarantees.",
       "acceptance": [
-        "故障后的成功重建可追溯原失败。",
-        "重建失败或候选执行物仍不匹配时检查非零，旧产物不能被当作当前成功。"
+        "A successful rebuild can be traced to the original failure.",
+        "If the rebuild fails or the executable still mismatches the candidate, the check exits nonzero. An old artifact cannot establish current success."
       ],
       "requires": [
         "cache/rust-host-adoption"
@@ -86,10 +86,10 @@
     },
     {
       "id": "cache/incompatible-build-input",
-      "title": "拒绝跨编译兼容域复用",
-      "behavior": "工具链、target、profile、features 或其他适用构建输入变化时，拒绝使用不匹配的旧缓存和直接执行物，按登记入口冷构建或重建。",
+      "title": "Reject reuse across incompatible builds",
+      "behavior": "When the toolchain, target, profile, features or other relevant build inputs change, reject mismatched caches and executables. Build cold or rebuild through the registered entry point.",
       "acceptance": [
-        "为同一项目切换一项兼容输入后，旧命中无法通过当前绑定，构建可从当前输入恢复。"
+        "Change one compatibility input for the same project. The previous hit fails the current binding check and a build can proceed with current inputs."
       ],
       "requires": [
         "cache/rust-host-adoption"
@@ -101,24 +101,24 @@
     },
     {
       "id": "cache/incremental-build-cache",
-      "title": "在登记边界内复用增量编译产物",
-      "behavior": "宿主声明依赖下载、项目编译产物或可执行文件的生产、消费和兼容条件。缓存键绑定适用的项目和操作、格式、OS、架构、target、编译器、profile、features、flags、依赖、锁文件及已登记的 SDK、工具和环境输入。Rust 项目启用并持久保存实际增量产物。",
+      "title": "Reuse incremental builds within registered boundaries",
+      "behavior": "The host declares production, consumption and compatibility conditions for downloads, build outputs or executables. Keys bind applicable projects and operations, format, OS, architecture, target, compiler, profile, features, flags, dependencies, lockfiles and registered SDK, tool and environment inputs. Rust projects enable and persist actual incremental outputs.",
       "acceptance": [
-        "冷缓存、精确命中和兼容命中均实际运行全部已选择检查。兼容旧源码时运行原构建命令，直接执行判官前核候选源码、依赖、输入和实际执行物摘要。",
-        "独立 job 的活输出互相隔离，恢复在构建前，保存等生产者及写入结束。缓存中没有本轮治理裁决、上下文、租约或测试结果。",
-        "显式 json-value 输入按 RFC 6901 pointer 选择值。未选字段和纯格式变化保持键稳定，选中构建参数变化改变键，缺字段或无效指针失败。",
-        "同一 provider 中，每个缓存 ID 至多有一个保存 job。省略 save_caches 时保存该 job 选中的全部缓存，空数组只恢复；两个 job 声明保存同一缓存时，生成或校验在写入投影前报 E_CACHE_SAVE_OWNERSHIP，并列出缓存与冲突作业。指定保存者被跳过或保存条件未满足时，本轮没有新归档。"
+        "Run every selected check on cold starts, exact hits and compatible hits. Rebuild compatible older sources with the original command. Verify candidate sources, dependencies, inputs and actual executable digest before running a judge directly.",
+        "Independent jobs isolate live outputs. Restore before building and save after producers and writers finish. Exclude current governance decisions, contexts, leases and test results from caches.",
+        "Explicit json-value inputs select values by RFC 6901 pointer. Unselected fields and formatting leave keys stable. Changing a selected build parameter changes the key. Missing fields and invalid pointers fail.",
+        "Each cache ID has at most one saving job per provider. Omitting save_caches saves all caches selected by that job. An empty array only restores. If two jobs claim a cache, generation or verification reports E_CACHE_SAVE_OWNERSHIP with the cache and both jobs before writing projections. A skipped owner or unmet save condition produces no new archive."
       ],
-      "details": "已登记源码时间调整仅在兼容命中且已核输入原字节时执行。每个缓存的恢复者和保存者由宿主明确指定，互斥生产域分开。运行日志记录请求键、匹配键、核验、重建和保存观察，未确认的后端保存状态保留 unknown。",
+      "details": "Adjust registered source timestamps only after a compatible hit and verification of raw input bytes. The host assigns restorers and savers explicitly per cache and separates mutually exclusive production domains. Log requested and matched keys, verification, rebuild and save observations. An unconfirmed backend save remains unknown.",
       "requires": []
     },
     {
       "id": "cache/rust-host-adoption",
-      "title": "在真实 Rust 宿主验证跨运行缓存",
-      "behavior": "实际 Rust 宿主在多次 CI 运行里消费登记的编译缓存，并演示一次失败恢复。",
+      "title": "Verify reuse across runs in a Rust host",
+      "behavior": "An actual Rust host consumes the registered build cache across CI runs and demonstrates failure recovery.",
       "acceptance": [
-        "对固定输入取得实际恢复键、编译命令和候选执行物身份。",
-        "引入可观察的恢复失败后，沿相同入口核实重建、原始异常和后续测试结果。"
+        "For fixed inputs, obtain the actual restored key, build command and candidate executable identity.",
+        "Introduce an observable restore failure. Verify the rebuild through the same entry point, the original error and subsequent test results."
       ],
       "requires": [
         "cache/incremental-build-cache"
@@ -129,15 +129,15 @@
     },
     {
       "id": "cache/grouped-file-archive",
-      "title": "按组封装同一运行的缓存文件",
-      "behavior": "按调用方顺序将清单和普通文件写入 gzip 压缩 tar，成功后原子发布归档及其字节数、SHA-256 和分组压缩字节数。",
+      "title": "Archive files by group within a run",
+      "behavior": "Write the manifest and regular files in caller order to a gzip-compressed tar. On success publish the archive atomically and report its byte count, SHA-256 and compressed bytes per group.",
       "acceptance": [
-        "跨工具读取成员顺序、正文、权限和清单；相同输入可重复封装。",
-        "输入路径、成员身份或复制失败时拒绝并保留原有归档。",
-        "stage-records 逐一验证源路径、常规文件、大小和指定的 SHA-256。相同名称和内容仅入选一次，出现不同内容的名称在该批持续排除。超过字节数或名称数上限时回收未完成暂存。",
-        "unpack-zip-records 按输入字节、成员数和解压容量接收扁平 ZIP。成员身份、完整性或容量不符时回收未完成输出。",
-        "combine-record-batches 对整批核验输入和剩余容量，拒绝的批次不产生部分输出。输出给出首次见到的顺序及冲突后的最终成员。",
-        "install-groups 默认等待目标目录的排他锁。命令末尾带 --try-lock 时，遇到已持有的锁立即退出 2，保全暂存和目标文件。锁释放后可以用相同输入重新安装。"
+        "Read member order, contents, permissions and manifest with another tool. Identical inputs pack reproducibly.",
+        "Reject invalid paths, member identities or copy failures and preserve the previous archive.",
+        "stage-records verifies each source path, regular file type, size and supplied SHA-256. Select identical names and contents once. Exclude names with conflicting contents throughout the batch. Reclaim unfinished staging when byte or name limits are exceeded.",
+        "unpack-zip-records accepts flat ZIP files within input byte, member count and expanded size limits. Reclaim incomplete output on member identity, integrity or capacity failures.",
+        "combine-record-batches validates inputs and remaining capacity per whole batch. A rejected batch produces no partial output. Report first-seen order and final members after conflicts.",
+        "install-groups waits for an exclusive destination directory lock by default. With --try-lock last, a held lock immediately returns exit 2 and preserves staged and destination files. Retry with identical inputs after release."
       ],
       "requires": [],
       "evidence": [

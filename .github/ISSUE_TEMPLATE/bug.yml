@@ -1,19 +1,22 @@
-name: 报告缺陷
-description: 现有行为与预期不符。
+name: Report a bug
+description: Describe behavior that differs from what you expected.
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: '[简体中文](https://github.com/chrono-harness/chrono-harness-cache/issues/new?template=bug.zh-CN.yml)'
   - type: textarea
     id: observed
     attributes:
-      label: 实际发生了什么？
-      description: 给出版本、可重复的步骤和实际结果。
+      label: What happened?
+      description: Include the version, steps to reproduce and actual result.
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: 预期结果与验收项
-      description: '在方框后写出按复现步骤应观察到的结果，每项单独一行。例如 `- [ ] 输入不存在的文件路径时，命令返回非零退出码`。'
+      label: Expected result and acceptance criteria
+      description: 'Write one observable result per checkbox. For example, `- [ ] A missing file makes the command exit nonzero`.'
       value: '- [ ] '
     validations:
       required: true

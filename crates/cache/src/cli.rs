@@ -87,6 +87,62 @@ impl Sink {
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn chinese() -> bool {
+    std::env::var_os("CHRONO_CLI_LOCALE").is_some_and(|value| value == "zh-CN")
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn guidance(error: &str) -> &str {
+    if !chinese() || error.starts_with('{') {
+        return error;
+    }
+    match error {
+        "expected chrono-cache plan" => "缺少命令或未知命令。请运行 chrono-cache --help。",
+        "expected index-digest --host-root DIR GLOB..." => "用法：index-digest --host-root DIR GLOB...",
+        "expected file-key --host-root DIR PREFIX FILE" => "用法：file-key --host-root DIR PREFIX FILE",
+        "invalid file-key prefix" => "file-key 前缀无效，请检查前缀和换行符。",
+        "patterns select no tracked file" => "模式没有匹配受 Git 跟踪的文件。",
+        "plan requires host-root/config/consumer" => "plan 需要 --host-root、--config 和 --consumer。",
+        "plan requires unique host-root/config/consumer and optional github-output" => {
+            "plan 参数必须成对出现且不能重复。请运行 chrono-cache --help。"
+        }
+        _ => error,
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn help() -> String {
+    let (intro, recovery) = if chinese() {
+        (
+            "规划、恢复和封存构建缓存。",
+            "归档和记录命令从标准输入读取 JSON。失败时退出 2。请核对输入和原始错误。",
+        )
+    } else {
+        (
+            "Plan, restore and seal build caches.",
+            "Archive and record commands read JSON on stdin. On exit 2 check the inputs and original error.",
+        )
+    };
+    format!(
+        "{intro}
+chrono-cache plan --host-root DIR --config FILE --consumer ID [--plan-output FILE] [--github-output FILE]
+chrono-cache recover --host-root DIR --config FILE --plan FILE --steps-env NAME
+chrono-cache seal --host-root DIR --config FILE --plan FILE --steps-env NAME --work ID --github-output FILE
+chrono-cache file-key --host-root DIR PREFIX FILE
+chrono-cache index-digest --host-root DIR GLOB...
+chrono-cache pack-files --host-root DIR --output ARCHIVE
+chrono-cache unpack-files --archive ARCHIVE --output DIRECTORY
+chrono-cache install-groups --stage STAGED --host-root LIVE [--try-lock]
+chrono-cache stage-records --host-root DIR --stage-parent DIRECTORY
+chrono-cache combine-record-batches --host-root DIR --stage-parent DIRECTORY
+chrono-cache unpack-zip-records --archive FILE --stage-parent DIR
+chrono-cache prepare-cargo-v1 CACHE RUNNER
+{recovery}
+CHRONO_CLI_LOCALE=en|zh-CN\n"
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn drive(args: &[OsString], sink: &mut Option<Sink>) -> io::Result<u8> {
     let mut decoded = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
@@ -107,7 +163,10 @@ fn drive(args: &[OsString], sink: &mut Option<Sink>) -> io::Result<u8> {
     let run = || {
         let (written, result) = decision::output(
             Ok(()),
-            crate::dispatch(&decoded),
+            match decoded.as_slice() {
+                [flag] if flag == "--help" || flag == "-h" => Ok(help()),
+                _ => crate::dispatch(&decoded),
+            },
             |_, output| {
                 let mut stdout = io::stdout().lock();
                 stdout
@@ -117,7 +176,7 @@ fn drive(args: &[OsString], sink: &mut Option<Sink>) -> io::Result<u8> {
                     .inspect_err(|error| eprintln!("{error}"))
             },
             |written, error| {
-                eprintln!("{error}");
+                eprintln!("{}", guidance(error));
                 written
             },
         );
