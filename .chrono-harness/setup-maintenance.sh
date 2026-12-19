@@ -13,7 +13,8 @@ set -- .chrono-harness/worktree.json .chrono-harness/cleanup.json .chrono-harnes
 result=0
 git ls-files --error-unmatch -- "$@" >/dev/null 2>&1 && git diff --quiet HEAD -- "$@" || result=$?
 case $result in
-    0) mise exec -- chrono-worktree host-maintenance-install --host-root . \
+    0) sh .chrono-harness/ci/install.sh
+       mise exec -- chrono-worktree host-maintenance-install --host-root . \
            --label-prefix chrono.worktree --worker-pin .chrono-harness/maintenance-worker.toml ;;
     1) printf '%s\n' 'Commit the maintenance inputs and rerun setup.' >&2 ;;
     *) exit "$result" ;;
