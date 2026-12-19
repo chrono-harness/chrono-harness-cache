@@ -93,7 +93,7 @@ features:
 - verus
 generate_check: false
 github_templates: true
-language: zh-CN
+language: en
 local_check_retention: true
 manage_roadmap: false
 native_check_keep_seconds: 86400

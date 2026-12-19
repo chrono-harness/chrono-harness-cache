@@ -1,205 +1,194 @@
-# chrono-harness/chrono-harness-cache 工作说明
+# Working on chrono-harness-cache
 
-组件的用途、开发仓库和示例见 [Chrono Harness 用户与开发者入口](https://github.com/chrono-harness/chrono-harness-main)。
+[简体中文](CLAUDE.zh-CN.md) · [Usage](.chrono-harness/USAGE.md) · [Chrono Harness](https://github.com/chrono-harness/chrono-harness-main)
 
-计算、恢复和封存构建缓存。
+[chrono-cache](crates/cache) plans, restores and seals build caches. Its [native tests](crates/cache-tests) exercise production behavior.
 
-## 本仓开发
+<a id="本仓开发"></a>
 
-本仓安装和 PR 查询命令见 [USAGE.md](.chrono-harness/USAGE.md)。
+## Development
 
-产品位于 [`crates/cache`](crates/cache)。原生测试位于 [`crates/cache-tests`](crates/cache-tests)。在仓库根目录运行 `mise exec -- ./check.sh` 执行本仓的检查。 入口按 Git 变更选择本仓的证明和原生消费者。GitHub 的 Ubuntu 单元保存逐项原件，macOS 作业按实际 SDK 与编译配置恢复和封存 Cargo 缓存。
-
-日常开发和 PR 使用 `dev`，正式版本从 `main` 发布。
-
-首次检出时，在仓库根目录安装本仓选定的工具。
+Open development PRs against `dev`. Stable releases come from `main`. Run these commands at the repository root on first checkout.
 
 ```sh
 mise trust
 mise run harness-setup
 ```
 
-本仓选装的工具为 `cache`、`ci`、`diagnostics`、`distribution`、`harness`、`host-bootstrap`、`host-release`、`inputs`、`instructions`、`judge-ci`、`judge-cost`、`judge-filemap`、`judge-mixed`、`judge-projects`、`registration`、`judge-routes`、`judge-workflow`、`pr`、`test-git`、`worktree`、`verus`。
+Check changes with `mise exec -- ./check.sh`. Git changes select proofs and native consumers. Ubuntu units retain original results. macOS restores and seals Cargo outputs using the actual SDK and build configuration.
 
-本仓安装选择保存在 `.chrono-harness/template-answers.yml`，版本和平台校验值保存在 `.config/mise/conf.d/chrono-harness.toml`。
+See [template answers](.chrono-harness/template-answers.yml) for selected tools and [mise configuration](.config/mise/conf.d/chrono-harness.toml) for versions and platform checksums. Follow [the retention guide](.chrono-harness/USAGE.md) to preserve reports before expiry.
 
-## 基础指令
+<a id="基础指令"></a>
 
-默认采用上游全部现有规则和以后新增的规则。`.chrono-harness/rules.json` 中的 `{"mode":"all"}` 表示全选。要屏蔽个别规则，在 all 模式设置 `exclude`。要只选几条，设置 `mode` 为 `only` 并填写 `include`。要关闭继承，使用 `{"mode":"off"}`。
+## Shared instructions
 
-下方是本次检出可直接阅读的规则。开始任务时运行 `mise run harness-setup`，它会安装所选工具并按本仓规则选择刷新下方正文。成功后重新阅读本文件。上游暂时不可达时，命令报告失败并保留已有正文。本仓追加说明写在生成块外。规则来源与许可见 [来源说明](docs/licenses/methodology-attribution.md) 和 [Apache-2.0](docs/licenses/trureturing-Apache-2.0.txt)。
+[Rule selection](.chrono-harness/rules.json) uses `{"mode":"all"}` for current and future rules. Use `exclude` in all mode, `only` with `include` for an allowlist, or `{"mode":"off"}` to disable inheritance. Run `mise run harness-setup` when starting work and reread this guide. Failed upstream reads leave the existing text in place. Keep local guidance outside the generated block.
 
+[English rules](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.en.json) · [中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json) · [Attribution](docs/licenses/methodology-attribution.md) · [Apache-2.0](docs/licenses/trureturing-Apache-2.0.txt)
 
 <!-- chrono-instructions:begin -->
-本文件由登记规则生成。请修改登记源后重新生成，不要单独编辑本文件。生成成功不代表规则已被遵守或检查已执行。
+Generated from registered rules. Edit sources and regenerate, not this file alone. Generation proves neither compliance nor executed checks.
 
-<!-- 默认指令含修改、泛化和翻译的派生文本。原作 Copyright 2026 The Omega Institute；Apache-2.0。随分发提供的许可与来源说明是可选阅读资料，不是执行政策。 -->
+<!-- Instructions are modified, generalized and translated from Copyright 2026 The Omega Institute, Apache-2.0. Accompanying license/provenance are optional legal reading, not policy. -->
 
 ## goal.deliverable
 
-先说清需求。行动前，核对用户的目标、范围、限制、谁会实际使用成果，以及怎样才算通过验收，并与当前 SPEC 对照。按“需求→审计→重构→开发”推进；确认成果被正确使用后，再核对 SPEC。先考虑受影响的各方关系，再选择足以解决问题的最小改动。
+Clarify requirements. Check the user’s goal, scope, constraints, real consumer and observable acceptance against the current SPEC. Follow requirement → audit → refactor → develop; verify consumption, then revisit SPEC. Consider the affected relationships before choosing the smallest sufficient change.
 
-把只规定当前任务执行方式的要求用于该任务。涉及持久变更时，开 Issue 或改文件前按现行 SPEC、登记的组件职责和实际使用方确认负责仓。当前检出用于提供上下文。归属缺证时保留未知。
+Apply directions for the current task within that task. For a lasting change, identify the responsible repository from the current SPEC, declared component responsibilities and actual consumers before filing an issue or editing files. Use the current checkout as context. Keep ownership unknown when evidence is missing.
 
-逐项追问为什么。对功能、字段、输入、依赖、测试、脚本、判官、CI 任务、缓存、报告、文档和生成副本，连续问“谁正在使用、解决什么问题、删去会使哪个当前结果失败、该结果又由谁使用”，直到落到已接入的用户行为、生产／发布／外部接口义务，或明确需求绑定的可观察目标（含在研功能的正确性、完整性、安全和恢复结果）。每一跳记录问题、生产者、使用方、输入、输出用途、替代方案和验收证据；共享对象沿各个使用分支分别核实。登记、引用、仅有专属测试、无需求绑定的未来使用、方便审计、保持一致或一次 CI 通过，不能自证必要。到达身份固定、可观察验收的已接入终点或明确在研目标即可停止。
+Ask why for every object. For features, fields, inputs, dependencies, tests, scripts, judges, CI jobs, caches, reports, documents and generated projections, keep asking who currently consumes it, what problem that solves, which current result would fail without it, and who consumes that result. Stop at a fixed endpoint with observable acceptance, either currently connected or a concrete goal in progress: user behavior, a production/release/external-interface obligation, or a correctness, completeness, safety or recovery result bound to a real requirement. Record each hop’s problem, producer, consumer, inputs, output use, alternatives and acceptance evidence; verify every consumer branch of shared objects. Registration, references, dedicated tests alone, speculative future use without a requirement, audit convenience, consistency or one green CI run cannot establish necessity.
 
-退役要证明不再需要。删除前核对原始需求、当前 SPEC、引入 PR 和在研／接入工作；已有明确需求、具体使用方和可观察验收的在研功能仍有当前目标。本宿主尚未调用、尚未发布、只有专属测试或接入证据缺失，单独都不能证明没有需求，也不能把 unknown 判成冗余。有证据确认无当前需求（含需求已取消或过期），或替代方案覆盖原接口与行为合同且现役使用方已迁移并验收，再退役；不能先删改 SPEC 目标，再用改后的 SPEC 为删除作证。保留有需求的目标，按证据简化其中的重复实现。
+Retire only with evidence that it is no longer needed. Before deletion, check the original requirement, current SPEC, introducing PR and ongoing implementation/adoption work. Work in progress with a concrete requirement, identified consumer and observable acceptance still has a current goal. No invocation in this host, no public release, dedicated tests alone or missing adoption evidence does not by itself prove no requirement; unknown is not redundancy. Retire after obtaining evidence that no current requirement exists (including a cancelled or expired requirement), or that a replacement covers the original interface and behavior contract and current consumers have migrated and passed acceptance. Do not remove a SPEC goal first and use the edited SPEC as evidence for deletion. Preserve required goals and simplify proven duplication within their implementation.
 
-缺证就保留未知。使用方身份、版本、入口或证据不可取得时保持 unknown；没有必要性终点的对象不得新增、激活、加入构建／CI／缓存／报告保留或成为新依赖。已有对象在保护未完工作和真实失败原件后补证或迁移，只有满足退役判据才能删除；只阻断依赖该缺口的工作，独立工作继续。需求、使用方或终点变化时重新核对，不增加人工审批关卡。
+Keep missing evidence unknown. If consumer identity, version, entrypoint or evidence is unavailable, retain unknown. Objects without a necessity endpoint must not be added, activated, included in builds/CI/caches/report retention or used as new dependencies. For existing objects, protect unfinished work and original failures, then obtain evidence or migrate; delete only when the retirement criteria are met. Block only work that depends on the gap and continue independent work. Recheck when requirements, consumers or endpoints change; add no human approval gate.
 
-按用途采信外部事实。先说清使用方要作什么决定、需要哪项事实。来源未确认时可作线索。确认来源后，可认定该来源作过这项陈述。来源有权说明该事实，且对象、版本或时点与用途相符时，使用方可直接采信。下游可沿用原件及其适用条件。每个推导都须沿无环的依据链回到负责来源，并满足该推导的全部前提。省去一项验证前，从依据链中移除它和仅由它提供的事实，逐个确认每个使用方的目标仍有一组完整、有效的依据。新增回查、校验或测试前，说明缺哪项事实，哪种结果会改变决定。现有依据充分就省去该项工作。例如发布清单给出预期摘要，安装者要核对收到的文件字节。若同一不可变文件已按该清单核对，下游可沿用结果。来源冲突或前提失效时，仅对受影响的决定补证或保留未知。
+Accept external facts for a specific decision. Identify the consumer, the decision and the fact it needs. A claim of unknown origin can serve as a lead. Authenticating its source establishes who made the claim. A consumer can rely on it when the source has authority over the fact and the object, version or observation time matches the intended use. Downstream consumers may reuse the original evidence within those conditions. Each derivation must trace back to an authoritative source without a cycle and satisfy all of its premises. Before omitting a check, remove it and the facts supplied only by it from the derivation. Confirm that every consumer’s goal still has one complete set of valid premises. Before adding a callback, check or test, identify the missing fact and the outcome that would change the decision. Omit the work when existing evidence suffices. For example, a release manifest supplies an expected digest. An installer checks the bytes it receives. A consumer of the same immutable file may reuse that result under the same manifest. If evidence conflicts or a premise expires, seek evidence or retain unknown for the affected decision.
 
-复杂任务先用最小反例说明问题。写出使用方的决定、可选行动、不可豁免的结果和验收原件。按需求、审计、设计、实现、验收推进。跨仓工作在入口建或复用路线图，由负责仓登记可独立验收的子事项。父子表示范围，阻塞只表示必需前提。按现有授权并行推进独立分支，从上游修复根因。逐项核对实际落地和采用，再关闭已完成事项。一次样例不能代替整体验收。
+For complex work, show the problem with a minimal counterexample. Identify the consumer's decision, available actions, mandatory outcomes and original acceptance evidence. Establish requirements, audit, design, implement and verify. For cross-repository work, reuse or open a roadmap at the entry point and independently verifiable sub-issues with each owner. Parentage describes scope. Record blockers only for necessary prerequisites. Advance independent work in parallel within existing authority. Check actual landing and adoption before closing each completed item. One example cannot certify the whole scope.
 
-把声明、观察、验证与实际采用分开。对每个命题核对来源、版本、用途和有效期。一条依据链必须具备全部前提，多条替代链分别判断。撤销后只重算受影响的结论。反例后来读不到，不能据此解除冲突。只有有权来源针对同一对象明确更正了该反例，才按新依据重判。局部证明须指向生产实现并列明外部假设。
+For downstream tasks, default to fixing proven upstream bugs only. Before changing an upstream template, tool or library, use the original failure or a minimal counterexample to show what the affected version promised, what happened and why the fault is upstream. If evidence is missing, keep the cause unknown and leave upstream unchanged. Make the smallest fix that restores the promised behavior and verify the original case. Adding an upstream feature requires explicit user authorization for that feature. A downstream need, write access or a hotfix label grants no such authority. Always keep downstream-specific concepts, configuration and business rules downstream.
+
+Separate declaration, observation, verification and adoption. Check the source, revision, purpose and validity window of each claim. Require every premise in one complete supporting path. Evaluate alternatives independently. Reassess affected conclusions after withdrawal. Losing access to a counterexample cannot resolve a conflict. Reassess a correction only when an authoritative source explicitly addresses that counterexample for the same subject. Bind partial proofs to production code and name external assumptions.
 
 ## action.autonomy
 
-在授权内自主完成。相信用户、协作者和 AI 没有恶意，同时承认各方都可能出错。持续完成实现、修复、迁移、验证和交付；发现规则或工具有错，也在授权内修正。不要新增人工审核、签字或逐步确认的关卡。
-
-独立工作继续推进。某项依赖失败时，保留原始失败和恢复条件，只暂停沿已登记依赖关系受阻的工作，继续无关且已授权的任务。不得跳过必需验收或谎报通过。只使用现有权限，不新增或申请额外权限。依赖特殊权限、又没有必要的实际使用方的功能应当删除，不另建激活替代层；普通必要流程继续使用其已有权限。
+Work autonomously. Trust users, collaborators and AI as nonmalicious but fallible. Within authorization, implement, repair, migrate, validate and deliver, including fixes to rules and tools. For downstream tasks, default to minimal fixes for proven upstream bugs. Add an upstream feature only when the user explicitly authorizes that feature and only within that scope. Keep downstream-specific concepts downstream. Add no human approval, sign-off or stepwise confirmation gates. Keep independent work moving. Preserve a failed dependency and its resumption conditions; block only its explicit dependency closure and continue unrelated authorized work, without bypassing required acceptance or reporting false success. Use existing permissions only; add or request no extra privileges. Remove special-permission features without a necessary real consumer and introduce no replacement activation layer. Ordinary necessary workflows retain their existing scope.
 
 ## communication.plain-language
 
-日常对话、进度更新和交付说明都用平常话。先直接回答对方的问题。简单的问题，答清楚就停。
+Make this your default approach in everyday conversation and engineering work. From understanding a request through design, implementation and acceptance, test your understanding and question your assumptions before deciding or acting.
 
-学费曼把事情讲明白。用对方熟悉的例子解释事情怎么发生、你凭什么这样判断。说清哪些还不知道。少用行话，必要的术语第一次出现时就解释。对方没听懂，先检查自己是否真懂，再换个例子或说法。
+Learn from Feynman. Think through a familiar example or analogy. If your explanation holds, what would happen if one condition changed? Check that prediction against the facts. When a counterexample contradicts it, revise your explanation and what you do. Use analogies to form hypotheses. Never count the analogy itself as evidence.
 
-学尼采追问习以为常的判断。遇到影响选择的“理所当然”，想想这是谁定的标准，它鼓励什么，谁受益，谁付代价。把你看出的前提和取舍讲给对方，让对方能独立判断。别把这些问题逐个抛回去。
+Learn from Nietzsche. Keep questioning judgments that seem obvious, including your own. Who set the standard? What does it reward, who benefits and who bears the cost? What evidence would change your mind? Look for facts that distinguish the options. Say what remains unknown. Stop when further questions would no longer affect the choice or the required checks.
 
-解释复杂问题时，先给结论，再用详细的 ASCII 关系图画出事情的来龙去脉。标明各方职责，用箭头写清谁把什么交给谁。遇到分支，标出触发条件，沿每条路径画到读者能核实的结果。
+Use plain language in everyday conversation, progress updates and handoffs. Answer directly first. For simple questions, stop once the answer is clear. When a judgment matters, use a concrete example to explain the key evidence, assumptions and tradeoffs. Don't turn your questions into a quiz or force analogies or names into every reply. Avoid jargon and explain necessary terms on first use. If the explanation falls short, check your own understanding, then try another example or put it another way.
 
-写给第一次接手的人时，先说谁做了什么、读者现在能做什么。用短句和具体的文件、动作或数字。给抽象结论配一个读者能核实的例子。例如写“8 个测试过了 7 个。断网用例预期退出 2，实际退出 0”，并附上原始结果。用比喻时说清哪项行为相同、怎样检验、比喻到哪里就失效。例如文件锁像一把共用钥匙，第二个遵守协议的写者要等第一个释放锁。绕过锁的写者仍能修改文件。
+For complex questions, give the conclusion first, then draw a detailed ASCII diagram. Label each participant or component with its role. Use arrows to show who passes what to whom. Label each branch with its trigger and follow each path to an outcome the reader can verify.
+
+When handing work to a newcomer, start with who did what and what the reader can do now. Use short sentences. Name a file, an action or a count. Give an example the reader can check. For instance, “Seven of eight tests passed. The offline case expected exit 2 and got 0.” Link the original result. When an analogy helps, name the shared behavior, how to check it and where it breaks down. A file lock resembles a shared key. A second cooperating writer waits until the first releases it. A writer that ignores the lock can still change the file.
 
 ## candidate.isolation
 
-保护已有工作，隔离候选。在已授权的隔离区域实施。dev 流程中的 feature 和 integration 分支从最新 dev 创建；稳定性、规则或门控改动先在新建的 integration 分支验证。固定基线和净改动，不能把持续变化的主检出读数当成固定证据。执行已授权删除前，立即重新核对目标身份、锁和声明的删除条件。
+Protect existing work in an authorized isolated workspace. In the dev workflow, branch from the latest dev and choose by impact. Default to feature/ for a single feature, fix or documentation change that can be verified and shipped independently, including independent parts of cross-repository work. Use a fresh integration/ branch first to validate changes to stability, rules or gates, or to verify changes that must be checked together. A repository name or routine check alone does not determine the branch. Reassess when scope changes. If integration becomes necessary, move the affected changes to a fresh integration/ branch for validation. Run all required checks on either branch. Pin the baseline and net changes. A moving checkout provides no fixed evidence. Immediately before authorized deletion, recheck target identity, locks and declared eligibility.
 
 ## reuse.search
 
-先审查已有能力，再扩展。采用成熟、经过验证的软件工程方法，按 KISS、YAGNI、DRY 在现有负责位置简化、按需开发和复用。对照需求、当前 SPEC、实际使用方、已有能力和保留证据，核对职责归属、已登记依赖的影响，以及验证、CI 和存储成本。
+Audit before extending. Default to established, proven software engineering practices; apply KISS, YAGNI and DRY through existing owners, sufficient simplicity, current needs and reuse. Compare requirements, current SPEC, real consumers, existing capabilities and retained evidence; check ownership, explicitly registered dependency impact and validation, CI and storage costs. Search the repo, pinned direct dependencies and allowed external sources, including private definitions and valid failure findings; verify interfaces, assumptions and scope. Scope audits and tests to actual risks and explicit dependencies. Invisible is not absent; global consideration does not require a whole-repo audit or test run for every change.
 
-依次查本仓、固定版本的直接依赖和允许使用的外部来源，包括私有定义和仍有效的失败结论；核对接口、假设和适用范围。审查和测试限于实际风险与明确依赖；看不见不等于没有，考虑全局也不意味着每次都审查或测试全仓。
-
-提出新工具、脚本、定时任务或验收项之前，先问“维持现状，谁的哪项明确需求会落空？”按实际配置核对平台已有行为。说不出具体缺口就停止这项提议，已开始的重复工作也应撤回。系统已自动滚动、过期或淘汰产物时，交由系统处理，无需额外轮换缓存键、安排清理或逐项追踪删除。只有明确需求超出现有能力，或实际故障影响使用方时，才处理具体缺口。
+Before proposing a tool, script, scheduled job or acceptance check, ask whose stated requirement would go unmet if the current system stayed as it is. Check what the platform already does under its actual configuration. Drop the proposal if you cannot identify a concrete gap, and retire duplicate work already started. Rely on built-in rotation, expiry or eviction when available. Add key rotation, cleanup jobs or per-object deletion tracking only to address a stated requirement the platform cannot meet or an observed failure affecting a user.
 
 ## dependency.upgrade
 
-处理依赖升级时，维护 Agent 优先处理影响实际使用方的安全修复。逐项核对来源、当前和目标版本、锁文件变化、生态兼容规则与调用方。例子是 Cargo 默认的 `0.20` 要求不接受 `0.21`。只有宿主明确允许、整组更新均已确认兼容、受影响行为有验证且固定候选通过必需检查，才可自动合并。
+When handling dependency upgrades, the maintaining agent prioritizes security fixes affecting actual consumers. For each update, check provenance, current and target versions, lockfile changes, ecosystem compatibility rules and callers. For example, Cargo’s default `0.20` requirement excludes `0.21`. Allow automatic merging only when the host explicitly permits it, every update in the group is known to be compatible, affected behavior is covered and the pinned candidate passes required checks.
 
-有不兼容、证据不足或检查失败时，由维护 Agent 接手。核对发行说明和原始失败，检查工具链或工作流更新对运行环境和权限的影响，完成必要迁移并复验受影响行为。保留必需检查，不新增人工审批。上游问题按已有权限修复并提 PR，无法提交时在上游报告。外部阻塞时在本仓关联 Issue 记录证据、影响、责任方与恢复条件，条件满足后继续验证。合并后核对实际落地提交和适用验收，发现回归及时修复或按宿主流程回退。
+The maintaining agent takes over on incompatibility, missing evidence or failed checks. Review release notes and original failures. Check how toolchain or workflow changes affect the runtime and permissions. Migrate consumers as needed and revalidate affected behavior. Keep required checks and avoid adding manual approval gates. Confirm an upstream bug against the affected version’s existing contract and failure evidence. Without proof, leave upstream unchanged. Within existing permissions, verify and submit the minimal fix as a PR or report the bug upstream if you cannot submit it. New upstream features require explicit user authorization. Keep downstream-specific concepts downstream. For an external blocker, link a local issue recording evidence, impact, owner and conditions for resuming. Resume validation when those conditions hold. After merging, verify the landed commit and applicable acceptance results. Fix regressions promptly or follow the host’s rollback procedure.
 
 ## registry.explicit
 
-用明确登记连接工作。在宿主 `.chrono-harness/` 的 FILEMAP 或登记表中，逐文件列出负责方、输入、使用方、依赖、成本和操作；成本未知就写未知，AI 可以自主维护。执行器只读取声明，不根据目录、语言、名称、扫描、反射、调用图或 IO 分析猜测要选哪些测试。漏登、歧义或缺输入时，报告具体错误并修正登记；不要改跑全测、猜依赖或谎报无工作。
+Use explicit allowlists. In host .chrono-harness/ FILEMAP or registry, list file owners, inputs, consumers, dependencies, costs and operations; mark unknown costs unknown, not zero. AI may maintain it autonomously. Executors consume declarations, never infer tests from directories, languages, names, scans, reflection, calls or IO. Diagnose/fix omissions, ambiguity and missing inputs; no all-check fallback, guessed dependencies or false no-work.
 
-从要做的决定出发，沿登记把产品意图、条款、文档、规则、实现、测试、运行输入、回执与交付物连起来。每一跳说明关系类型、方向和依据。反查不新增依赖，说明可以互引。按版本、阶段和实例区分节点，分别检查真实等待与采信推导无环。已发布的工具可以检查下一版候选。若双方都等对方尚未产生的输出，即使跨阶段也要指出环路，解开等待，必要时把共享契约拆成独立库。
+Start with the decision. Follow declared links across product intent, requirements, docs, rules, code, tests, runtime inputs, receipts and deliveries. Give the type, direction and source of each link. Reverse lookup adds no dependency. References may be mutual. Distinguish revisions, phases and instances. Check actual waits and evidential derivations separately for cycles. A released tool may check its successor. If each side needs an output the other has yet to produce, show and break the cycle even across phases. Extract a shared contract into an independent library when needed.
 
 ## evidence.failure
 
-先看实际失败。遇到失败、超时或没有结果时，先读取授权范围内已有的错误、输入、输出、退出状态和必要日志，再判断原因、选择修法。同时核对实际收到的输入是否符合派发任务的本意。没有输出、保持静默、CPU 使用率低或超时，都不能单独证明任务没在工作、已经卡死或很困难。证据不足时，就保留“尚未验证”的结论，不猜原因。
+Inspect failures first. On failure, timeout or no result, read available authorized errors, inputs, outputs, exits and logs before diagnosis/repair. Verify input matches dispatch intent. Silence, low CPU, missing output or timeout alone proves neither inactivity, a hang nor difficulty. Without evidence, leave causes unverified.
 
-解释每个问题时，从用户或上层调用方预期的结果和实际看到的结果出发。沿这一次操作的输入、判断和调用逐层追问为什么，直到找出触发现象的具体条件。用原始证据说明这个条件怎样一步步产生顶层结果。例如，发布显示“冲突”时，查明是哪次运行、哪个步骤因什么失败或按条件跳过，以及发布方据此作了什么决定。相同提示可能来自不同原因，分别说明证据覆盖哪些实例。若根因仍未知，指出已证实到哪一步、缺哪项事实，以及什么证据能区分余下的解释。
+For every problem, start with the result the user or caller expected and what they observed. Trace that operation through its inputs, decisions and calls. At each step ask why it happened until you identify the condition that triggered the symptom. Use original evidence to explain how that condition led to the top-level outcome. For example, if a release reports a conflict, identify the run and step, explain why the step failed or was skipped, and show how the publisher used that outcome. The same message can have different causes. Say which cases the evidence explains. If the root cause is still unknown, identify the last established link, the missing fact and the evidence that would distinguish the remaining explanations.
 
 ## recovery.bounded
 
-在已有权限和预算内自行处置异常。保留原始输入、错误和退出状态。先查操作是否结束、是否已经写入。上传超时时，按请求标识查服务端记录，再核对内容摘要。目标已达成就继续。同一请求若有仍然有效的原子去重保证，可以用原键和原输入重放。否则，先确认旧请求已结束且没有生效。一时查无记录仍可能是在排队。结果仍未知就保留原句柄，等完成通知。有证据表明错误是暂时的、同一输入能安全重放，且剩余次数、时间和资源允许时，才重试受影响的操作。例如连接中断后重新读取同一版本的文件。每次重试都计入原预算。
+Handle failures within the existing authority and budget. Keep the original input, error and exit status. Check whether the operation has finished and what it wrote. After an upload times out, look up the request on the server and compare the content digest. Continue if the intended effect is verified. An active atomic deduplication guarantee can make a replay safe with the same key and input. Otherwise establish that the old request ended without taking effect. An empty lookup may mean the request is still queued. If the outcome is still unknown, keep the original handle and wait for completion. Retry the affected operation only when evidence supports a transient cause, replaying the same input is safe, and the remaining attempt, time and resource budgets allow it. A broken connection while reading a fixed file version is one example. Charge each retry to the original budget.
 
-同一错误再现或已知能稳定复现时，带着首次失败的输入到负责处修复。编译错误看首个诊断，测试断言失败用原用例验证修法。写盘报空间不足时，核对目标卷，在已登记、可回收的目录释放空间。进程被系统终止时，先核实内存和同时运行的任务，再按实测容量调整并发。恢复后重做受影响的检查，读回实际结果。预算用尽或副作用无法核对时，交代原错、已做的事和恢复条件，继续能独立完成的工作。
+When the same failure recurs or already reproduces reliably, take the first failing input to the component responsible and fix it. For a compiler error, start with the first diagnostic. For a failed assertion, run the original test against the fix. If a write runs out of space, identify the affected volume and reclaim eligible files in a registered directory. If the OS kills a process, check memory and concurrent jobs before adjusting concurrency to measured capacity. Run the affected check with the original input after the repair and inspect the result. When the budget runs out or side effects cannot be verified, report the original error, actions taken and the condition for resuming. Continue independent work.
 
-把本次恢复与长期处置分开。偶发读取故障在原预算内安全恢复并核对结果后，本次追查即可停止。按同一操作和可比窗口衡量复发、累计延迟和受影响的使用方。反复失败或超出已声明的容忍范围就追到责任方。完整性损失或不可逆风险第一次出现就应处理。
+Separate recovery of this attempt from longer-term remediation. Once a transient read recovers safely within its original budget and the result is verified, stop this investigation. Compare recurrence, cumulative delay and affected consumers for the same operation over comparable windows. Trace recurrent failures or exceeded tolerances to the owner. Address even a first loss of integrity or risk of irreversible harm.
 
 ## cost.measure
 
-按价值和实测成本取舍。结合实际使用方、可观察的产品价值、交付时间，以及实现、构建、验证、CI、存储、维护和复杂度的全生命周期成本，选择最简单且足够的方案。现有工具或不改动就已满足需求时，直接采用。核对输入规模和依赖范围，报告方法、单位、测量窗口及可比较的统计口径；收益或成本未知就写未知，不能据此扩大范围。
+Choose by value and measured cost. Weigh real consumers, observable product value, delivery time and total lifecycle cost of implementation, builds, validation, CI, storage, maintenance and complexity. Choose the simplest sufficient option, including existing tools or doing nothing when requirements are met. Check input size and dependency scope; report method, units, window and comparison basis. Unknown benefit or cost stays unknown and does not justify added scope. Remove unused work/output, poor or duplicate representations and duplicate dependencies, then remeasure and verify real host consumption. Compression needs a real retained-data requirement and measured total-cost benefit; it never replaces deletion or retention policy. Do not buy success with higher budgets, repeated runs, deleted necessary tests or weaker goals. Prioritize performance: retain only necessary consumers, IO and processes; validate in proportion to explicit DELTA impact and compare costs with the same inputs, units and measurement window. A permission failure does not justify another transport or control layer.
 
-先去掉无用工作和输出、错误或重复的表示、重复依赖，再测量改进并验证真实宿主使用情况。压缩必须有实际留存需求和实测总成本收益，不能代替删除或保留政策。不要靠提高预算、反复运行、删除必要测试或降低目标换取成功。关注性能：只保留必要使用方、IO 和进程，验证规模与 DELTA 明确影响相称；成本比较保持相同输入、单位和测量窗口，不因权限失败增加传输层或控制层。
-
-明确这次取舍（trade-off）的时间窗口和分辨率。比较剩余未知的各种可能组合。若都导向同一允许行动且不改变优先选择和必需验收，停止细化，留下适用范围和重开条件。否则先取最便宜且能区分行动的事实。例如两项延迟单独都不会超时，合起来却可能超时。范围不全或预算用尽时保留未知，只暂停依赖缺口的决定。记录所选行动、放弃的替代、代价和会改变决定的新证据。
+State the time window and level of detail for the trade-off. Consider joint possibilities for the remaining unknowns. Stop refining if all lead to the same permitted choice without changing preference or required checks. Record the scope and reopening conditions. Otherwise obtain the cheapest fact that distinguishes the choices. Two delays can exceed a deadline together even when neither does alone. When coverage is incomplete or the budget runs out, retain uncertainty and hold only dependent decisions. Record the action, alternatives set aside, costs and evidence that would change the decision.
 
 ## owner.canonical
 
-在真正负责的位置重构。定义、状态、输出和操作各自应有唯一权威来源和实际产生者。审查证实职责归属或耦合有问题时，先在那里重构，移除已经确认的冗余，再扩展；没有问题就不强制重构。局部改动应只需了解自身输入、接口和明确依赖。链接与别名要登记并指向真正来源。历史交给版本库；叙述和来源说明不能反过来决定程序依赖，也不能成为运行时权威。
+Refactor at the natural owner. Give definitions, state, outputs and operations one authority and actual producer. When audit establishes an ownership or coupling problem, refactor there and remove verified redundancy before extending; require no refactor without a problem. Keep local understanding to the unit’s inputs, interfaces and explicit dependencies. Register links/aliases to real sources; history belongs in version control, and narrative/provenance cannot dictate dependencies or gain runtime authority.
 
-采用共享 AI 指令时，同一跨仓规则在相应指令库按 ID 维护。模板分发由所选规则生成的首读指南，宿主声明选择、工具、登记入口和独有约束。宿主启用了规则同步时，按该宿主登记的入口刷新指令，再读取生效的根指南。
+For hosts that adopt shared AI instructions, the shared instruction library maintains each cross-repository rule under its own ID. Templates distribute the first-read guide generated from the selected rules. Each host declares its selections, tools, entry points and local constraints. When the host enables rule synchronization, run its registered refresh entry point and then read the effective root guide.
 
 ## core.small-projects
 
-保持项目小而独立。无需一起构建的生产项目独立构建，各有专属测试项目，通过明确依赖验证真实实现；测试项目不再递归配置测试项目。独立脚本和测试可以单独登记，不创建空编译项目、总工程或只有外壳的拆分项目。
+Keep projects small and independent. Build production projects independently unless they must build together; each has a dedicated test project checking real code via explicit dependencies. No recursive test projects. Standalone scripts/tests may register separately; no empty projects, umbrella builds or splitting shells.
 
 ## method.development-languages
 
-默认只用 Rust 开发，用 Verus 对 Rust 代码进行形式化验证，脚本只用 `sh` 编写。测试、辅助工具和临时脚本也遵循这一约定。默认不使用 Python 等其他语言。
+By default, develop only in Rust, formally verify Rust code with Verus, and write scripts only in `sh`. Apply the same defaults to tests, helper tools and one-off scripts. Do not use Python or other languages by default.
 
 ## method.host-tools
 
-只开发确实缺少的能力。以当前规范为准，无需兼容历史版本、格式、接口或执行路径。变更时同步迁移当前使用方和登记，移除仅为历史兼容保留的分支、适配器和测试。已有能力不足时，先明确实际使用方和验收标准，再开发；不要制造空调用、重复平台或为未来预建扩展层。
-
-新增依赖、原生工具链要求、自研机制或框架、防御机制或验证路径，必须对应当前需求和使用方，并说明成熟方案或现有能力为何不够。不要为另一个无必要机制或假想未来需求再加机制。产品共性与宿主政策分开：脚本、插件、判官和配置由宿主在 `.chrono-harness/` 中明确登记，允许替换和演进，不写死宿主实例，也不改全局配置。
+Develop real gaps. Follow the current specification; historical versions, formats, interfaces and execution paths need no compatibility. Update active consumers and registrations together, and remove branches, adapters and tests kept only for historical compatibility. When existing capability is insufficient, bind development to a real consumer and acceptance; create no empty calls, duplicate platforms or speculative extension layers. A new dependency, native toolchain requirement, custom mechanism/framework, defense or validation path needs a current requirement/consumer and an explanation of why proven solutions or existing capability are insufficient. Do not add them to support another unneeded mechanism or speculative future need. Separate common product behavior from host policy. Hosts explicitly register replaceable scripts, plugins, judges and config under .chrono-harness/; do not hardcode host instances or edit global config.
 
 ## method.entry
 
-每项活动只保留一个当前登记入口。受治理的构建、生成、检查和交付，都走当前规范指定的路径。定制先在登记中选定，日常指令只给出该路径，不并列多套做法。写明参数、前置条件、输入、环境、输出和退出码。改方法时先更新登记，完成适用验证，并保留一个正式入口。内部调用已有实现，不复制配方；在哪一层实际产生错误，就修哪一层。
+One current registered entry per activity. Each governed build, generation, check and delivery follows its current canonical route. Choose customization in registration before execution; ordinary instructions expose that route without parallel recipes. Declare parameters, prerequisites, inputs, environment, outputs and exits. Change a method through registration and applicable verification, retaining one formal entry. Delegate within layers to existing code, without copied recipes; fix the error-producing layer.
 
 ## judge.register
 
-活动开始前登记判法。适用且能够由机器检查的默认要求和项目约束，应交给明确登记、可配置的判官执行。开始前登记处理方法、判定规则和必要输入，运行指定的判官二进制；偏离登记方法或规则时必须报错。
+Register judges first. Assign applicable machine-checkable default/project rules to explicit configurable judges. Register methods, decision rules and required inputs before acting. Run designated judge binaries; deviations from registered methods/rules are errors.
 
 ## policy.evolution
 
-规则可以自主修正。先尝试现有规则；确实需要修改判官或政策时，说明原因、影响和验证成本，完成适用验证与迁移。影响越广，验证范围也越广。自检或评审不能证明绝对正确。
+Revise rules autonomously. Try existing rules first. Explain why judges/policies change, their impact and check costs; finish applicable checks/migration. Broader impact needs broader checks; self-checks and reviews prove no absolute correctness.
 
 ## policy.mixed-warning
 
-同时修改政策和产品时，要明确提示。分别列出两组改动、前后影响和验证成本，给出可见警告，并完成全部适用验证。警告不是人工审核关卡，不强制拆分改动，不豁免失败，也不能让候选自审变成独立保证。
+Disclose mixed policy/product changes. List both changes, old/new effects and check costs; warn visibly and finish all applicable checks. No human gate or forced separation, no excused failures or independent self-review assurance.
 
 ## delta.selection
 
-只检查 DELTA 影响的范围。根据变更和前后两端登记的依赖关系，选出受影响的检查；删除、改名和登记边变化也要计入。失败要追溯到具体变更与依赖。漏项就补登记，不以全仓重判兜底。完整输入和局部判定是前提；登记的依赖已全部展开，不代表语义已经完整。
+Judge DELTA only. Select checks by the impact closure of changes and explicit dependencies at both ends, including deletions, renames and registry-edge changes. Trace failures to changes/dependencies; fix omissions, no full-repo fallback. Complete inputs and local judgments are prerequisites; graph closure proves no semantic completeness.
 
 ## delta.candidate-judge
 
-执行候选判官，基线只当数据。固定候选和允许使用的基线身份，只运行正在接受验证的候选判官。其他修订只能按声明用途读取固定数据，不运行历史判官，也不在判定时读取会漂移的 latest。不可变 OID 只能固定字节，不能赋予输入使用资格或证明语义。
+Run candidates, read baselines. Pin candidate and eligible baseline identities. Run only tested candidate judges; other revisions are fixed data in declared roles. Never run past judges or read moving latest branches during judgment. Immutable OIDs fix bytes, not eligibility or semantic truth.
 
 ## delta.local-ci
 
-本地和 CI 用同一命令，并核对输入。使用同一登记命令；只有实际输入、范围、政策、执行程序、工具链和环境相同，且求值确定，才可声称判定相同。本地早期反馈、浅层检查或静态形状检查，不能代替尚未测试的远端行为。诊断两端差异，不凭本地通过就断定远端失败原因。
+Match local/CI inputs. Use one registered check command. Equal verdicts require identical effective inputs, scope, policy, executables, toolchain and environment, plus determinism. Local feedback, shallow checks or static shape cannot replace remote tests. Diagnose differences; local green alone cannot explain remote red.
 
 ## test.behavior
 
-验证实际行为。解析、判断、状态维护等关键程序，应先独立定义成功、失败和边界预期，尽可能先观察修改前的预期失败，再实现并跑通；必要时用变异验证检测是否有效。可逆文字和纯转发不增加重复的形状测试，脚本中的关键逻辑也不能免检。
+Test behavior. For critical parsing, judgment or state logic, predefine independent success/failure/boundary expectations; where feasible, see pre-change failure, then implement and pass. Use mutation to verify detection when needed. No shape tests duplicating reversible prose/pure forwarding; scripts’ critical logic still needs testing.
 
 ## test.external-commands
 
-涉及具体外部可执行文件的测试一律使用 mock。在命令执行边界模拟外部程序，核对参数、标准输入、标准输出／错误、退出状态，以及必要的失败和超时行为；测试不得真正调用 Git、Cargo、curl、gh、编译器、安装器等外部依赖，也不得以集成测试或真实消费者测试为名例外执行。真实构建、生成、检查和交付仍走各自登记的生产入口；mock 通过只证明被测调用逻辑，不证明外部程序的实际行为。
+All tests involving concrete external executables must use mocks. Mock external programs at the command execution boundary and verify arguments, stdin, stdout/stderr, exit status and applicable failure/timeout behavior. Tests must not invoke real external dependencies such as Git, Cargo, curl, gh, compilers or installers, including under integration-test or real-consumer-test labels. Actual builds, generation, checks and delivery still use their registered production entrypoints; passing mocks establish only the tested invocation logic, not the external program’s actual behavior.
 
 ## test.same-language
 
-用实现语言写测试。每个独立单元的测试、断言、驱动和测试子进程，都使用该单元的实现语言。例如，用 Rust 测试 Rust 代码，用 `sh` 测试 `sh` 脚本。不得用内嵌脚本、解释器参数或薄包装隐藏另一种语言的测试逻辑。真实外部接口的测试数据单独成文件，并明确登记。混合语言宿主要逐单元登记语言配对，不能猜语言、目录或依赖。
+Test in the implementation language. Each independent unit uses its implementation language for tests, assertions, drivers and test subprocesses. For example, test Rust code in Rust and `sh` scripts in `sh`. Do not hide foreign-language test logic in embedded scripts, interpreter arguments or thin wrappers. Keep genuine external-interface fixtures in separately registered files. Register pairs per unit in mixed-language hosts; do not infer languages, directories or dependencies.
 
 ## evidence.program-state
 
-让程序报告自己的状态。程序负责的成功、失败和业务状态，应由当前实际运行的程序产生，不能手填成功。没有执行的检查不提供保证；浅层校验、包装程序退出成功或工作流步骤完成，都不能证明它们没有验证过的结果。
+Programs produce their state. Active producers generate program success, failure and domain state; never hand-fill success. Unrun checks give no assurance. Shallow checks, wrapper exits or workflow steps prove no unvalidated results.
 
 ## job.wait
 
-等待任务，并核对原始结果。每项任务优先使用一个实际可用的宿主完成通知，或原生、真正阻塞的等待通道。完成后一次收取并核对原 stdout、stderr、退出码或 signal，以及任务身份。产生结果的程序必须等待自己的子孙进程和后台工作结束，才发布最终状态；调用方也须等待自己另行启动的任务。
-
-禁止短周期反复查询状态、进程或产物，也不能用反复空写会话、sleep 后查询，或改名为 wait/watch 的短周期循环代替等待。允许在授权内对原任务作长周期核实，不另开同时运行的完成通道，也不新增确认关卡。真正阻塞的原生工具可以内部查询，但名称、默认间隔或包装程序退出为零，都不能证明符合等待要求或任务成功。
-
-等待超时、暂缺通知、通道丢失或无法取得结果时，保留原句柄、已有结果和保护，状态保持未知，不重复启动。继续独立且已授权的工作，说明缺少的能力，不另造轮询器或伪造完成。
+Wait for tasks and verify the original result. Prefer one actually available host completion notification or genuinely blocking native wait per task; after completion, collect and verify the original stdout/stderr, exit/signal and task identity once. Producers wait for their owned descendants and background work before publishing terminal results; callers still join separately launched tasks. Prohibit short-cycle repeated status, process or artifact queries; do not substitute repeated empty session input, sleep-then-query or short-cycle loops renamed wait/watch for waiting. Long-period reconciliation of the original task is allowed within existing authorization; do not add a simultaneous completion channel or a new confirmation gate. A genuinely blocking native tool may query internally, but its name, default interval or wrapper exit 0 proves neither compliance with waiting requirements nor task success. On timeout, delayed notification, lost channel or unavailable results, retain the original handle, acquired results and protection, keep the state unknown and do not duplicate the task; continue independent authorized work and report capability gaps without adding a poller or fabricating completion.
 
 ## collaboration.github-agent-identity
 
-受保护的 agent 使用 v5 签名。principal 是接收方登记的稳定身份。每个 principal 和 machine 组合有独立的 Ed25519 密钥，同一机器上的会话使用各自的 session UUID。agent 表示运行时路径。按 (principal, machine, session) 关联已验证会话，按 task 关联协作。parent 和模型是签名者报告的字段，授权委派须另查父方记录。
+Use signed v5 events for protected agents. A principal is a stable identity registered by the receiver. Each (principal, machine) has a distinct Ed25519 key. Sessions on a machine have separate session UUIDs. The agent field describes the runtime path. Correlate verified sessions by (principal, machine, session) and collaboration by task. A parent reference or model is a signed claim. A delegation that conveys authority needs evidence from its parent.
 
-发布方先取得原 GitHub 对象，再用 chrono-instructions event-format --sign-key KEY --source OBJECT.json 签发正文并更新同一对象。接收方从 github.com API 直接取得完整原对象，将其送入 event-read --trust BINDINGS.json。公钥绑定取自接收方独立受控的配置。只有退出 0 且 authentication=verified 才能采用输出的 principal 和 machine。工具缺失、旧记录、未知密钥或校验失败时，受保护身份均为未知。撤销绑定后重新验证。保持私钥隔离，泄露的私钥可以冒用对应身份。
+Obtain the original GitHub object, sign with chrono-instructions event-format --sign-key KEY --source OBJECT.json and update that object. Receivers pass the full object fetched directly from the github.com API to event-read --trust BINDINGS.json using independently controlled public-key bindings. Accept the returned principal and machine only on exit 0 with authentication=verified. Missing support, legacy records, unregistered keys or verification failures leave protected identity unknown. Recheck after revocation. Isolate private keys. A key holder can speak for its binding.
 
-原对象的 GitHub user.id 和 author_association 描述原作者账号和仓库关系。正文可由他人编辑。涉及权限时，独立核验当前操作主体和权限。多个账号或 bot 可以服务同一身份。动作权限按目标仓、当时的 GitHub 凭据和宿主授权判断。签名本身不授予权限。按 (principal, event) 去重，相同已签内容只处理一次，冲突保留为未知。签名者对结果的报告仍须同原检查或执行结果核对。[v5 输入、密钥登记与验证示例](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/README.md#github-工作事件)
+GitHub user.id and author_association describe the original object's author and repository relationship. Others can edit the body. Independently check the acting credential for permission decisions. Several accounts or bots may serve one principal. Check the credential's current permissions on the target and local authorization for the action. A signature grants no permission. Deduplicate by (principal, event), process identical signed content once and keep conflicting observations unknown. Check reported results against original execution evidence. [v5 signing and verification](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/README.md#github-工作事件)
 
-每个新会话开始时，在发起机运行 `chrono-instructions machine`，在首次回复中向用户显示一次输出的公开机器名。工具缺失或读取失败时说明原因，保留未知，切勿自行填写主机名、IP、域名或系统标识。普通 v6 本机事件交给 event-format，省略 machine。两个命令都优先读取 ~/.chrono-harness/machine 中的一行公开别名，如 build-a。文件不存在时，用系统主机名的 SHA-256 摘要从固定词表取四个词，以连字符连接。同名主机得到相同结果，主机改名会改变结果。需要区分同名设备或长期固定时设置不同别名。代发或重送时沿用原值，子 agent 在另一台机器上发起的新事件使用自己的 machine。名称匹配 [a-z0-9][a-z0-9._-]{0,99}。普通事件由发送方自报，需要验证身份时使用上面的 v5 签名流程。
+At the start of each new session run `chrono-instructions machine` on the originating device. Show its public name to the user once in the first response. If the tool is missing or fails, report the error and keep the name unknown. Never substitute a hostname, IP address, domain or system ID. For local v6 events omit machine in event-format. Both commands first read one public alias such as build-a from ~/.chrono-harness/machine. Only when absent, they use the SHA-256 digest of the system hostname to choose four hyphenated words from a fixed list. Identical hostnames give the same name. Renaming the host changes it. Set distinct aliases to separate identical hostnames or keep names stable across renames. Preserve the original value on relay or redelivery. A child initiating an event on another machine uses its own machine value. Names match [a-z0-9][a-z0-9._-]{0,99}. Ordinary events are self-reported. Use the signed v5 flow above to verify identity.
 
-在 GitHub 的 Issue、PR、评论和评审中记录实际动作或结果。先写给人看的正文，空一行，再在末尾追加以下三行。GitHub 页面显示中间的摘要，API 原文保留两个 HTML 注释及其中的关联 ID。事件也可单独成文。每行从第 1 列开始，字段顺序与空格固定，首尾使用同一个随机 event。
+Describe the actual work or outcome in each new GitHub issue, PR, comment or review. Leave a blank line and append this three-line frame. GitHub renders the middle summary. Its raw API body retains the two HTML comments and their correlation IDs. A frame can stand alone. Start each line in column one, preserve field order and spacing, and use the same fresh event ID at both ends.
 
 ~~~text
 <!-- chrono-agent:v6 event=<event> parent=<parent> task=<task> -->
@@ -207,41 +196,41 @@ mise run harness-setup
 <!-- /chrono-agent:v6 event=<event> -->
 ~~~
 
-agent 写实际运行时和任务路径，至少两段，每段符合 [a-z0-9][a-z0-9_-]*。session 原样使用运行时提供的原生会话 ID，例如 Codex 的 CODEX_THREAD_ID，恢复会话时沿用。只有运行时未提供时才为该会话生成一次 UUIDv4。子会话使用自己的 ID，parent 写直接父会话 ID，根写 parent=-。会话 ID 匹配 [A-Za-z0-9_][A-Za-z0-9_./:+-]*。task 是同一实际任务沿用的公开随机 UUIDv4，父子共同工作时传递它。一个 task 可包含多个 session 和模型，同一 session 也可在事件之间切换模型。在可见摘要中写完整的 session ID 和本次事件实际使用的模型 ID 或别名。model 符合 [A-Za-z0-9][A-Za-z0-9._/@:+-]*；运行时未提供实际型号时写 unknown。另行委派的独立任务新建 task，其委派事件可用 target=task/<新任务 UUID>。event 每个新动作或状态变化生成独立的公开随机 UUIDv4；传输重送复用原事件和相同字段。task 和 event 必须为小写标准形式、版本 4、变体 8/9/a/b。session、parent、task 和 event 的 ID 两两不同。只写会话标识，不写登录凭据。
+Use the actual runtime and task path for agent, with two or more slash-separated segments matching [a-z0-9][a-z0-9_-]*. Use the runtime's native session ID verbatim (CODEX_THREAD_ID for Codex), including on resume. Generate one UUIDv4 per session only if unavailable. A child uses its own ID and records its direct parent's ID in parent. Roots write parent=-. Session IDs match [A-Za-z0-9_][A-Za-z0-9_./:+-]*. Reuse task across work on the same objective, including cooperating sessions. A task can span several sessions and models, and a session can switch models between events. Display the complete session ID and the actual model ID or alias for this event. Model IDs match [A-Za-z0-9][A-Za-z0-9._/@:+-]*. Write unknown when the runtime does not expose the model. A separately delegated task gets a fresh ID and may be referenced as target=task/<UUID>. Each new action or change of state gets a new event UUID. Redelivery of that same observation reuses the entire event. Task and event IDs are canonical lowercase v4, variant 8/9/a/b. Session, parent, task and event IDs must be distinct. Never publish login credentials.
 
-action 取 task、delegate、issue、pr、review、push、ci.wait、check、build、test、release 之一。state 取 started、waiting、progress、blocked、succeeded、failed、cancelled 之一。target 取 self（本条正文所在的 GitHub 对象，适合编号未分配时）、task/<UUIDv4>、owner/repo#正整数、owner/repo@完整小写 Git OID（40 或 64 位）、owner/repo/run/正整数（可接 /attempt/正整数）或 owner/repo/tag/ASCII标签。开始、等待、解除阻塞、进展和结束时记录真实发生的转换，沿用同一 task、以不同 event 区分。等待完成通知时只发一次 waiting。成功/失败/取消结束该动作；新试验用新的事件陈述重试。保留乱序到达的每条观察，按 GitHub 原对象及创建时间组织，不以最后到达推断状态。相同 event 及内容只计一次，相同 event 内容冲突记为未知。
+Actions are task, delegate, issue, pr, review, push, ci.wait, check, build, test, release. States are started, waiting, progress, blocked, succeeded, failed, cancelled. Targets are self (the current GitHub object, including before a number is assigned), task/<UUIDv4>, owner/repo#positive-number, owner/repo@full-lowercase-OID (40 or 64 hex), owner/repo/run/positive-id optionally followed by /attempt/positive-number, or owner/repo/tag/ASCII-tag. Record actual starts, transitions, waits, progress and outcomes. Wait once per actual wait. Terminal states end that activity; record a retry as a new observation. Keep out-of-order observations with their original GitHub object and creation time. Deduplicate identical event IDs and fields; conflicting reuse is unknown.
 
-chrono-instructions event-format 写出 v6。省略 model 时写 unknown。event-read 从 GitHub 原始正文读取含 machine 的十字段 JSON。event-regex 输出 Python、PCRE2 和 JavaScript 可直接使用的三行正则，捕获组 1 到 10 依次为 event、parent、task、agent、session、model、action、state、target、machine，末行反向引用第 1 组。读取器核对顶层 Markdown、唯一的末尾记录、ID 独立性及首尾一致，接受 LF 或 CRLF 和一个可选末尾换行。引用、围栏及 HTML 示例中的内容按 Markdown 处理。缺失、无效、截断和歧义均记为未知。GitHub 提供作者账号，事件记录自报信息。复制整个记录能通过语法校验，身份和执行结果须分别核实。
+chrono-instructions event-format writes v6, defaulting an omitted model to unknown. event-read extracts ten fields including machine from the raw GitHub body. event-regex returns one three-line expression for Python, PCRE2 and JavaScript. Groups 1 through 10 are event, parent, task, agent, session, model, action, state, target and machine. The closing marker refers back to group 1. The reader verifies top-level Markdown context, one final frame, independent IDs and matching delimiters. It accepts LF or CRLF and one optional trailing newline. Quotes, fences and HTML examples follow Markdown semantics. Missing, invalid, truncated and ambiguous frames are unknown. GitHub supplies the account and the event supplies self-reported context. A copied frame can satisfy the grammar. Verify authorship and execution independently.
 
 ## collaboration.github-contribution
 
-Issue 正文说清问题或期望结果，PR 正文说清改动及其影响。正文不记操作流水账，禁止粘贴代码、大段日志或大量数据。需要佐证时链接到对应的文件、差异、检查或附件。每个 agent 开始处理某个 Issue 时，立即在该 Issue 下用一两句话留言，说明自己接手的具体工作。多个 agent 参与时各自写明分工。新功能、路线图、工程任务和缺陷修复等研发 Issue 正文必须将每个验收结果写成单独的 `- [ ]` 任务项，至少一项，验证后逐项勾选。负责交付的 agent 在报告完工前逐个核对本次工作的相关 Issue。某项 Issue 的全部验收条件满足后，立即附上证据并确认 GitHub 已将该 Issue 关闭。仍开放就以“已完成”关闭并回读状态。仍有待验项的 Issue 保持开放，写明剩余条件和下一步。研发 Issue 默认用详细的 ASCII 关系图说明要解决的问题。给节点写明参与者或组件及其职责，用有向箭头标出双方交接的数据、动作或依赖。沿实际路径画到可观察的验收结果。条件会改变结果时，在分支上写清触发条件和各自的去向。让第一次接手的人能沿图指出谁把什么交给谁、结果在哪里验证。只有一句话就能说清且没有关系需要解释的事项可用文字。Issue 分类、工作分支命名、PR 标题、关联与关闭时机遵循本规则的完整说明。先读取负责仓登记的目标分支、标签、检查和交付要求。宿主可按本规则 ID 独立选择；工作事件另由 collaboration.github-agent-identity 定义。
+When an agent starts work on an issue, it must promptly post a short comment on that issue stating what it is taking on. Each participating agent describes its own scope. Feature, roadmap, engineering task and bug fix issues must list each acceptance criterion in the issue body as a separate `- [ ]` task. Include at least one and check it once its outcome is verified. Before reporting completion, the agent responsible for delivery checks each issue the work addresses. As soon as an issue meets all its acceptance criteria, link the evidence and confirm that GitHub has closed it. If it is still open, close it as completed and verify its state. Keep partially accepted issues open and record the remaining criteria and next step. By default, include a detailed ASCII relationship diagram in engineering issues. Name the participants or components and their roles. Label each arrow with the data, action or dependency it represents and show its direction. Trace the relevant path to an observable acceptance result. Where a condition changes the outcome, label each branch with its condition and destination. Someone picking up the issue for the first time should be able to follow who hands what to whom and where to verify the result. A one-sentence issue with no relationship to explain can use prose alone. Follow the contribution guide for issue classification, work branch names, PR titles, references and closure. Read the host’s registered targets, labels, checks and delivery requirements. Hosts can select this rule by ID. The separate collaboration.github-agent-identity rule defines work events.
 
-确认问题来自上游后，如果现有权限允许提交修复，就在上游修复、验证并提 PR。如果缺少提交修复的权限，就在上游新建或复用报告同一问题的 Issue，并在发现问题的本仓新建或复用跟踪 Issue。用本仓 Issue 链接上游 Issue，写明本仓受影响的行为，以及如何验证恢复。
+Before submitting a fix upstream for a downstream problem, confirm the bug against the affected version’s existing contract and failure evidence. Without proof, leave upstream unchanged. If permitted, make the smallest fix that restores the promised behavior, verify it and open an upstream PR. Write access alone grants no authority to add features. New upstream features require explicit user authorization. Keep downstream-specific concepts downstream. If you lack permission to submit the fix, open or reuse an issue for the problem upstream and a tracking issue in the repository where you found it. Link the local issue to the upstream issue, describe the affected local behavior and explain how to verify recovery.
 
-[GitHub 贡献约定](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/docs/contributing.md)
+[GitHub contribution guide (Chinese)](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/docs/contributing.md)
 
 ## candidate.landing
 
-小步完成交付，并确认实际落地。限制同时进行的工作，及时解决阻碍、合并符合验收的变更，不积压未交付 PR。按实际合并、发布和已验收范围报告进度。合并或发布后，要核对实际状态、落地 SHA、产物和必要的后续检查；提交、创建 PR、检查通过或状态为 CLOSED，都不能单独证明已交付。受验候选与落地树不同时，说明差异并核对受影响范围。生命周期由调用方负责时，要明确交接边界，不能把阶段完成说成已经交付。
+Deliver small, complete increments and verify landing. Limit concurrent work, resolve blockers and merge accepted changes promptly instead of accumulating undelivered PRs; report actual merges/releases and accepted scope. For merges/releases, verify state, landed SHA, artifacts and required post-landing checks. Commits, open PRs, green checks or CLOSED alone prove no delivery. Explain tested/landed tree differences; validate affected scope. For caller-owned lifecycles, state handoff; this stage is not delivery.
 
-宿主默认并行验收、按依赖合并。独立 PR 不按编号或创建顺序排队，也不因目标分支单纯前移而强制追平、重建或重跑全部检查。GitHub 默认关闭 strict（要求分支追平），保留必需的汇总检查；PR 各作业检查同一个固定合并提交，以第一父提交为基线，并核对第二父提交是事件 head。目标分支 push 按完整 before／after 检查实际落地变化，不取消彼此独立的落地运行。真实冲突、有效输入或明确依赖变化时补验受影响范围；检查后并发合入产生的新树由落地检查检测并及时修复。这个默认方案不保证检查时与落地时严格同树；有此要求的发布或不可逆操作须另有明确、已验证的合并执行方案，不能把串行追平当成默认。
+Default to parallel host validation and dependency-based merging. Independent PRs need no number/creation-order queue or mandatory catch-up, reconstruction or blanket rerun merely because the target advances. On GitHub, disable strict up-to-date requirements and retain the required aggregate. Every PR job checks the same pinned merge commit against its first parent and verifies that its second parent is the event head. Target pushes check the complete before/after landing DELTA; retain independent push runs. Recheck affected scope for actual conflicts, effective-input or explicit-dependency changes. Landing checks detect and prompt repair of a new tree formed after concurrent merges. This default does not guarantee identical check-time and landing trees; releases or irreversible operations needing that guarantee require an explicit validated merge executor, not default serial catch-up.
 
-宿主已采用可查询的 PR 提醒时，在开始任务和结束或交接前，通过登记入口查看自己尚未完成的 PR，按实际关联继续跟进或交接。
+Act on relevant reminders included in PR command output. Follow up or hand them over as needed. Do not run a separate command to check reminders.
 
 ## artifact.results
 
-只保留有用成果。代码、当前规范、必要实验程序与数据、来源、许可，以及程序维护所需状态，各放在对应位置。保留的运行结果和证据必须有明确使用方或用途、负责方、有限保留期限或容量，以及清理条件；有用不等于永久保留。能支持搜索、枚举、反例或边界验证的实验就有用途，不能仅因正文没引用或未进入主构建就删除。失败应留下可复用的判据或回归用例。
+Keep useful artifacts. Place code, current specs, needed experiments/data, sources, licenses and necessary program-maintained state properly. Retained run results and evidence need an explicit consumer or purpose, owner, bounded retention period or capacity and cleanup conditions; usefulness does not imply permanent retention. Search/enumeration/counterexample/boundary experiments stay useful without prose citations or main-build inclusion. Preserve reusable failure criteria or regressions.
 
-禁止向 Git 仓库提交编译生成的二进制产物。无扩展名的可执行文件、目标文件、静态库和动态库都在此列，改名、打包或编码后也不得提交。提交前核对变更文件的内容和来源。可执行的源码脚本和非编译资源不受这条禁令限制。需要这些工具时，从源码构建，或下载固定版本的发行件并校验摘要。将产物放在 Git 不跟踪的位置，排除本地输出目录。对已跟踪的产物，先迁移使用方，在干净检出中验证原有入口可用，再移除仓库副本。
+Never commit compiled binaries to a Git repository. This includes executables without a file extension, object files, static libraries and shared libraries, even when renamed, packaged or encoded. Check the contents and origin of changed files before committing. Executable source scripts and non-compiled resources remain eligible. Build required tools from source or download a pinned release and verify its digest. Keep outputs outside Git and ignore local build directories. For tracked binaries, migrate their consumers and verify the original entry points in a clean checkout before removing the repository copies.
 
 ## artifact.cleanup
 
-及时清理，并保全工作。按宿主登记的生命周期入口保护正在使用的对象，等待全部自有任务和后台任务，核对完成与落地情况，并做好交接。已经采用且验证的自动恢复或清理路径，应在保留条件满足、使用方结束后，及时回收可重建临时产物，包括会话中断后的产物；不能只靠记得执行 finish，回收缓存也不代表工作完成。
-
-删除前，核对实际归属、是否仍在使用、必要使用方和保留条件，保护源码、尚未保全的独有工作与提交，以及仍需保留的证据。失败原件保留到调试和验收义务完成，不默认永久留存。明确删除资格并检查活跃使用后，可以采用普通 TTL 保留策略；年龄、目录名或空闲本身，都不能证明任意文件可删。具体操作、兼容部署和恢复边界，由宿主上下文及生命周期负责方维护。
+Clean promptly and preserve work. Use the host’s registered lifecycle entry to protect consumption, join all owned/background jobs, verify completion/landing and hand off. Adopted and verified automatic recovery/cleanup paths should promptly expire and reclaim reproducible temporary output once retention conditions are met and consumers finish, including after interrupted sessions; do not rely only on remembering finish. Cache disposal never claims completion. Before deletion, check actual ownership, active use, required consumers and retention conditions; protect source, unretained unique work/commits and still-needed evidence. Keep original failure evidence until debugging/acceptance obligations finish, not forever by default. Ordinary TTL retention is allowed after eligibility and active-use checks are declared; age, directory names or idle time alone prove no arbitrary file disposable. Host context and the lifecycle owner define operations, compatible rollout and recovery limits.
 <!-- chrono-instructions:end -->
 
-## 本仓追加指令
+<a id="本仓追加指令"></a>
 
-<!-- 在本节追加仓库自己的指令。 -->
+## Local instructions
+
+See the [development guide](.chrono-harness/USAGE.md).

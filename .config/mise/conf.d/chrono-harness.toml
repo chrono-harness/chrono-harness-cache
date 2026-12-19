@@ -1,6 +1,6 @@
 
 [env]
-CHRONO_INSTRUCTIONS_LOCALE = "zh-CN"
+CHRONO_INSTRUCTIONS_LOCALE = "en"
 # Resolve and verify the selected tools before task execution installs anything.
 [settings.task]
 run_auto_install = false

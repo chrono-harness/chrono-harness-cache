@@ -1,11 +1,14 @@
-name: 提出问题
-description: 需要理解用法、行为或设计选择。
+name: Ask a question
+description: Get help with usage, behavior or design decisions.
 labels: [question]
 body:
+  - type: markdown
+    attributes:
+      value: '[简体中文](https://github.com/chrono-harness/chrono-harness-cache/issues/new?template=question.zh-CN.yml)'
   - type: textarea
     id: question
     attributes:
-      label: 想了解什么？
-      description: 描述你的使用场景和具体问题。
+      label: What would you like to understand?
+      description: Describe your situation and ask a specific question.
     validations:
       required: true

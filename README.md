@@ -1,43 +1,72 @@
 # chrono-harness-cache
 
-计算、恢复和封存构建缓存。
+[简体中文](README.zh-CN.md) · [Development guide](.chrono-harness/USAGE.md) · [Product SPEC](spec/catalog.json)
 
-用 `chrono-cache index-digest --host-root DIR GLOB...` 计算所选 Git 索引项的 SHA-256。每个参数使用 Git glob 语义。摘要涵盖文件模式、对象 ID、暂存编号、原始路径和 NUL 分隔符。没有命中或 Git 读取失败时返回 2。
+Use `chrono-cache` to plan, restore and seal build caches. A hit can save compilation time. The current build and checks still establish whether the candidate works.
 
-兼容已有单文件缓存键时，运行 `chrono-cache file-key --host-root DIR PREFIX FILE`。它读取宿主下的相对文件，输出由前缀、连字符和原始文件字节的 SHA-256 组成的一行。
+Use `chrono-cache --help` for command syntax. Set `CHRONO_CLI_LOCALE=zh-CN` for Chinese help and usage errors. Unset or unrecognized values select English. Keys, JSON diagnostics and underlying errors retain their original format.
 
-用 `chrono-cache pack-files --host-root DIR --output ARCHIVE` 传送已经选定的缓存文件。标准输入为 JSON，`fingerprint` 是写入 gzip 文件名的 64 位小写十六进制摘要，`manifest_path` 和 `manifest` 指定 tar 的首个条目及其 UTF-8 正文。`groups` 按顺序提供 `{"id":"group","paths":["relative/file"]}`。成员保留正文与权限。成功后 stdout 返回归档 `bytes`、`sha256` 和各组刷新压缩流后的 `group_sizes`。归档写入已存在的输出目录，输入或封装失败时保留旧归档。
+## Make your first key
 
-缓存计划的 `planner.version` 给出规划程序的产品版本，`planner.sha256` 标识生成计划的可执行文件。发行的预览后缀表示通道，同一候选晋升正式版时沿用相同的产品版本。
+From this checkout run the following commands.
 
-使用 `cargo build --locked --manifest-path crates/cache/Cargo.toml` 构建。运行 `mise trust` 后执行 `mise exec -- ./check.sh`，根据 Git 变更选择已登记的格式、构建、测试及证明。
+```sh
+mise trust
+mise run harness-setup
+mise exec -- chrono-cache file-key --host-root . cargo crates/cache/Cargo.lock
+```
 
-本仓可从 crates.io 和本仓源码分别构建产品与测试。只读取文件或声明值的规划可直接运行。命令探测、原件保管和恢复使用已安装的 `chrono-harness retained-artifacts-v1`；启用宿主日志时，`chrono-diagnostics cli-events-v1` 将本命令的 PID、业务事件、原始错误与退出码写入同一个滚动日志。
+Expect one line starting with `cargo-` followed by 64 lowercase hexadecimal digits. A missing file or a path escaping the host exits 2 with empty stdout. Check the relative path and prefix before retrying.
 
-缓存库测试用 Rust 替身驱动保管与日志协议，覆盖声明的消费者、动作参数变化、源文件刷新和恢复。旧组合 CI 的检测、Verus 下载及发布配方对应的六项采用检查归实际宿主，新组合采用缓存时需按其配方验收。
+- `chrono-cache file-key --host-root DIR PREFIX FILE` reads a relative regular file inside the host and returns the prefix, a hyphen and the SHA-256 of the raw bytes. Use this for an existing single-file key.
+- `chrono-cache index-digest --host-root DIR GLOB...` hashes the Git index entries selected by Git glob arguments. Quote patterns to prevent shell expansion. SHA-256 covers file modes, object IDs, stage numbers, raw paths and NUL separators. No matches or Git read failure exits 2.
 
-本仓从 dev 的预发布标签和指向 main 的正式标签发布 Linux x86_64、Linux arm64、macOS arm64 二进制及 SHA256SUMS。发布时，各平台用实际编译的命令读取 Cargo.lock 和 Cargo.toml，核对缓存计划选择的生产操作和缓存键，并验证未登记消费者会被拒绝。
+## Plan and recover a build
 
-本仓的 macOS 原生检查通过 `.chrono-harness/ci/check.json` 登记唯一保存作业。宿主安装的 `chrono-ci generate` 和 `verify` 生成、核对 `.github/actions/native-check/action.yml`。本机和 Ubuntu 的按变更检查依据 `.chrono-harness/FILEMAP.json` 选择两条 Verus 根及 Rust 消费者，汇总读取单元原件。GitHub 调用该脚本的 `build` 阶段编译产品与全部测试并封存输出，之后调用 `verify` 执行本轮测试和证明。计划按 `.chrono-harness/cache.json` 绑定本仓锁文件、清单、源文件、编译器、平台、链接器、SDK 和生效的增量设置。相同编译配置下可以恢复旧源码的 Cargo 产物，然后重跑构建、测试和证明。
+This repository's [macOS job](.github/actions/native-check/action.yml) starts with `chrono-cache plan --host-root . --config .chrono-harness/cache.json --consumer native-check`. Check the operations and inputs in the [registration](.chrono-harness/cache.json). For CI, use `--plan-output` under `.chrono-harness/state/` and pass keys and paths via `--github-output`.
 
-缓存登记证明从 JSON 适配器取得字段和注册表查找结果，从标准库取得路径比较与集合运算。清单证明从文件系统适配器取得按系统顺序返回的目录项、文件类型、权限、摘要、符号链接目标及原始错误。成功返回的清单按相对路径组装为 JSON 对象。两条证明根记录在 [.chrono-harness/FILEMAP.json](.chrono-harness/FILEMAP.json)，分别检查生产决策和独立预期。
+1. Confirm the producer is still in the plan. `planner.version` identifies the product version and `planner.sha256` the executable that produced the plan. Preview suffixes identify a channel. Promotion retains the product version.
+2. Restore before building. Use `recover` with the original step observations. On a miss or corruption, preserve the error, discard only registered failed restores under host policy and rebuild. With compatible build settings, Cargo can restore outputs from earlier sources and rebuild incrementally.
+3. Run the selected checks even on a hit. After producers finish, `seal` verifies the manifest before the designated job saves the archive. Inspect native logs and the GitHub API to confirm backend storage.
 
-依赖包和索引在 `target/cargo-home/registry`，编译产物在 `target/native-cargo`，本轮检查原件在 `.chrono-harness/state/cache`，分别由恢复步骤、Cargo 和本轮诊断消费。托管作业使用 GitHub Actions 原生缓存恢复与保存；缓存保留和回收由 GitHub 平台管理。每个托管 job 使用独立检出。成功作业的计划和恢复报告随本轮检出回收；失败作业把诊断原件上传至 GitHub，保留 1 天。遇到非零或校验错误，GitHub 作业日志保存本次处理结果。
+## Pack and install files
 
-本地分单元检查把报告原件写入准备目录，固定报告路径保存含路径和 SHA-256 的引用。需要保留某次检查时，在 24 小时窗口内把报告、引用以及报告登记的所有原件转存到检出外，保留相对路径，并在接收端读回。runner 的 `retention` 接口可以按原报告和槽位身份释放已转存的一代。正在读取、仍有外部交付义务或尚未完成归档的原件继续由其使用方保护。
+Provide JSON on stdin. Keep a private staging area until verification succeeds.
 
-运行 `mise run harness-maintain-checks` 会核对固定汇总报告。报告创建已满 24 小时，且所有读者、交付和诊断义务都已结束时，维护释放当前引用，随后的有界轮次回收原件。
+- `chrono-cache pack-files --host-root DIR --output ARCHIVE` writes a gzip tar in an existing output directory. Set `fingerprint` to the 64-digit lowercase hexadecimal digest for the gzip filename. `manifest_path` and `manifest` define the first tar entry and its UTF-8 body. Supply ordered `groups` such as `[{"id":"group","paths":["relative/file"]}]`. Members keep contents and permissions. stdout reports archive `bytes`, `sha256` and `group_sizes` after flushing each compressed group. Input or packing failure preserves the old archive.
+- `chrono-cache unpack-files --archive ARCHIVE --output DIRECTORY` extracts a verified archive to a fresh staging directory under an existing parent. Supply compressed `bytes` and `sha256`, then `manifest_path` and `manifest_max_bytes` for the first regular member. Other regular files retain paths, bytes and permissions. Success returns `members` including the manifest, compressed size and digest. Publishing the entire directory preserves an existing destination.
+- `chrono-cache install-groups --stage STAGED --host-root LIVE [--try-lock]` installs verified regular files into an existing cache on the same filesystem. Supply `{"groups":[{"id":"module","paths":["out/a","out/a.hash"]}]}`. By default the command waits for the exclusive destination lock. A final `--try-lock` exits 2 immediately on contention with empty stdout and both directories intact. Retry once the lock is released. Under the lock it compares existing files, links missing members of compatible groups and preserves conflicting local content. On failure it removes new links and empty directories by identity. Results list usable groups in `restored` and new files in `installed`.
 
-在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `mise exec -- chrono-spec list cache` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
-
-用 `chrono-cache unpack-files --archive ARCHIVE --output DIRECTORY` 将已核对的归档展开到新的暂存目录。标准输入 JSON 的 `bytes` 和 `sha256` 指定压缩包身份，`manifest_path` 和 `manifest_max_bytes` 指定首个常规成员及其大小上限。其余常规成员保留相对路径、字节和权限。成功后返回包含清单在内的 `members` 数量、压缩字节数和摘要。调用方提供已存在的父目录。提交整个暂存目录时保全同名的已有目的地。
-
-用 `chrono-cache install-groups --stage STAGED --host-root LIVE [--try-lock]` 将私有暂存目录中已验证的普通文件安装到已有缓存目录。标准输入形如 `{"groups":[{"id":"module","paths":["out/a","out/a.hash"]}]}`。两处目录须在同一文件系统上。命令默认等待目标目录的排他锁。在末尾加上 `--try-lock` 时，若锁已被持有，命令立即报错并退出 2，标准输出为空，暂存和目标文件均不受影响。取得锁后，程序逐一比较组内已有文件的内容，为相容的组链接所缺成员，并保留冲突组的本地内容。失败时按文件身份回收本次创建的链接和空目录。输出给出可用组的 `restored` 列表及本次新增的文件数 `installed`。
+## Stage and combine records
 
 `chrono-cache stage-records --host-root DIR --stage-parent DIRECTORY` reads ordered JSON `records` with a relative `path` and optional lowercase `sha256` per record, plus `max_record_bytes`, `max_bytes` and `max_records`. Records are grouped by filename. Identical copies contribute once. Different contents under the same name exclude that name for the rest of the batch. Excluded names still count towards the name limit. Success returns the private stage path, selected count and byte count. An empty selection returns a null path. A failed validation removes the incomplete stage. A completed stage contains snapshots of the selected files.
 
-用 `chrono-cache unpack-zip-records --archive FILE --stage-parent DIR` 读取扁平 ZIP 记录。标准输入提供 `max_archive_bytes`、`max_records`、`max_record_bytes` 和 `max_bytes`。返回私有暂存路径、中央目录顺序的文件名和解压字节数。支持 stored 与 deflate 普通文件。
+`chrono-cache unpack-zip-records --archive FILE --stage-parent DIR` reads flat ZIP files with stored or deflated regular members. Supply `max_archive_bytes`, `max_records`, `max_record_bytes` and `max_bytes` on stdin. The result includes the private stage path, names in central directory order and expanded byte count.
 
-`chrono-cache combine-record-batches --host-root DIR --stage-parent DIR` 接收有序的 `batches`，每批由 `stage-records` 的记录项组成。按批检查剩余名称和字节容量，坏批整体略过，返回其索引与原因。不同批的重名内容相同则合并，不同则持续排除。收据的 `first_seen` 保留首次入选顺序及各名称最终是否保留。
+`chrono-cache combine-record-batches --host-root DIR --stage-parent DIR` accepts ordered `batches` of stage-records entries. It checks remaining name and byte limits for the whole batch, skips a bad batch and reports its index and reason. Identical files merge across batches. Conflicting names stay excluded. The receipt's `first_seen` records initial selection order and whether each name survived.
 
-`chrono-cache prepare-cargo-v1 CACHE RUNNER` 给缓存仓的原生 CI 准备工作树。它依次创建本地 bin 目录、检查并链接两个固定可执行文件、将 `.chrono-harness/ci/cargo.json` 的增量配置追加到 `GITHUB_ENV`，再从 PATH 定位并链接 rustup。链接已存在时保留已有目标及此前完成的写入，返回首次失败状态。
+## Build, verify and release
+
+Build with `cargo build --locked --manifest-path crates/cache/Cargo.toml`. After setup, run `mise exec -- ./check.sh`. Git changes select registered formatting, builds, tests and proofs. Product and test builds use this checkout and crates.io.
+
+Plans reading only files or declared values run directly. Command probes, custody of originals and recovery use the installed `chrono-harness retained-artifacts-v1`. With host logging, `chrono-diagnostics cli-events-v1` records the PID, business events, original errors and exit code in one rolling log.
+
+Rust doubles exercise custody and logging, registered consumers, changes to action arguments, source refresh and recovery. The six adoption checks for earlier combined CI detection, Verus downloads and publishing belong to the actual hosts. Verify new combinations with their own recipes.
+
+[The CI registration](.chrono-harness/ci/check.json) designates one macOS saving job. Installed `chrono-ci generate` and `verify` produce and check the native action. GitHub runs `build` to compile the product and tests and seal outputs, then `verify` for current tests and proofs. The cache binds locks, manifests, sources, compiler, platform, linker, SDK and effective incremental settings.
+
+Local and Ubuntu checks use [FILEMAP](.chrono-harness/FILEMAP.json) to select Rust consumers and two Verus roots covering production decisions and independent expectations. Aggregation reads unit originals. The registration proof assumes JSON field extraction, registry lookups and standard path and set operations. The manifest proof takes directory entries in system order, types, permissions, digests, symlink targets and raw errors from the filesystem adapter. Successful manifests are JSON objects keyed by relative path.
+
+`chrono-cache prepare-cargo-v1 CACHE RUNNER` creates local bin, checks and links two pinned executables, appends incremental settings from `.chrono-harness/ci/cargo.json` to `GITHUB_ENV` and finds and links rustup via PATH. Existing links and earlier writes survive a conflict. The first failure determines status.
+
+Preview tags on dev and stable tags pointing to main publish Linux x86_64, Linux arm64 and macOS arm64 binaries plus SHA256SUMS. On each platform the built command reads Cargo.lock and Cargo.toml, checks the selected producer and cache key and verifies rejection of an unregistered consumer.
+
+## Preserve diagnostics
+
+Restore steps consume packages and indexes in `target/cargo-home/registry`, Cargo uses `target/native-cargo`, and diagnostics use `.chrono-harness/state/cache`. Hosted jobs have isolated checkouts. GitHub Actions restores, saves and manages cache retention. Successful plans and reports leave with the checkout. Failed jobs upload diagnostics for one day. Job logs record nonzero and verification errors.
+
+Local units write originals in preparation directories. Fixed report references hold paths and SHA-256. Within 24 hours copy the report, references and every listed original outside the checkout, preserve relative paths and read them back. Runner `retention` can release the transferred generation by original report and slot identity. Readers, external handoffs and unfinished archives protect originals.
+
+`mise run harness-maintain-checks` checks the fixed summary. After 24 hours and completion of reader, delivery and diagnostic obligations, maintenance releases the reference. Subsequent bounded passes reclaim originals.
+
+Update behavior, acceptance and prerequisites in the implementation PR. From the organization entry repository run `mise exec -- chrono-spec list cache`. [SPEC protocol](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
