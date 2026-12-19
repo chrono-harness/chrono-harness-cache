@@ -118,4 +118,4 @@ tool_versions:
     chrono-judge-routes: v0.1.21
     chrono-judge-workflow: v0.1.16
     chrono-pr: v0.1.35
-    chrono-worktree: v0.1.34
+    chrono-worktree: v0.1.36

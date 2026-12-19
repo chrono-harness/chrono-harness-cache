@@ -103,7 +103,7 @@
     {
       "command": "chrono-worktree",
       "repository": "chrono-harness/chrono-harness-worktree",
-      "selector": "v0.1.34"
+      "selector": "v0.1.36"
     }
   ],
   "selection": "receipt",

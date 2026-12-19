@@ -24,9 +24,9 @@ pub fn deployed_maintenance() -> (source: &'static str) {
 }
 
 pub fn maintenance_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "43cbb0841c3ba7a5b56982de8ec3c6a8b89bdf0ae5efc811103936bbf03e76fe"@),
+    ensures accepted == (digest@ == "9f9266980667e120b253d2a2c1328ea5d6344d5c654d3d071902adb49255141d"@),
 {
-    *digest == "43cbb0841c3ba7a5b56982de8ec3c6a8b89bdf0ae5efc811103936bbf03e76fe".to_string()
+    *digest == "9f9266980667e120b253d2a2c1328ea5d6344d5c654d3d071902adb49255141d".to_string()
 }
 
 pub fn mise_manifest() -> (s: &'static str) {
@@ -97,9 +97,9 @@ fn prepare_cargo_entry() -> &'static str { include_str!("../../crates/cache/exam
 fn ci_installer_launcher() -> &'static str { include_str!("install.sh") }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "59ca83b4c00073bf3ee74cc4475d1b0ce4c92e073c3066c3ee70f2ec86f5da51"@),
+    ensures accepted == (digest@ == "bb483ee295236733834137f1df1a979a74210a894f275a40e9c5e43e60ffc373"@),
 {
-    *digest == "59ca83b4c00073bf3ee74cc4475d1b0ce4c92e073c3066c3ee70f2ec86f5da51".to_string()
+    *digest == "bb483ee295236733834137f1df1a979a74210a894f275a40e9c5e43e60ffc373".to_string()
 }
 
 }
