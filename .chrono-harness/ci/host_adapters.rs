@@ -6,15 +6,27 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
-/// A mise setup installs tools first and refreshes the rules only when selected.
+/// Schedule maintenance after installing the selected tools and rules.
 pub fn setup_sequence(commands: &[String], instructions: bool) -> (accepted: bool)
-    ensures accepted == (commands.len() == (if instructions { 2usize } else { 1usize })
+    ensures accepted == (commands.len() == (if instructions { 3usize } else { 2usize })
         && commands@[0]@ == "sh .chrono-harness/install-tools.sh"@
-        && (!instructions || commands@[1]@ == "mise exec -- chrono-instructions sync-rules --host-root ."@)),
+        && (!instructions || commands@[1]@ == "mise exec -- chrono-instructions sync-rules --host-root ."@)
+        && commands@[commands@.len() - 1]@ == "sh .chrono-harness/setup-maintenance.sh"@),
 {
-    if commands.len() != (if instructions { 2usize } else { 1usize }) { return false; }
+    if commands.len() != (if instructions { 3usize } else { 2usize }) { return false; }
     commands[0] == "sh .chrono-harness/install-tools.sh".to_string() && (!instructions
         || commands[1] == "mise exec -- chrono-instructions sync-rules --host-root .".to_string())
+        && commands[commands.len() - 1] == "sh .chrono-harness/setup-maintenance.sh".to_string()
+}
+
+pub fn deployed_maintenance() -> (source: &'static str) {
+    include_str!("../setup-maintenance.sh")
+}
+
+pub fn maintenance_digest_matches(digest: &String) -> (accepted: bool)
+    ensures accepted == (digest@ == "43cbb0841c3ba7a5b56982de8ec3c6a8b89bdf0ae5efc811103936bbf03e76fe"@),
+{
+    *digest == "43cbb0841c3ba7a5b56982de8ec3c6a8b89bdf0ae5efc811103936bbf03e76fe".to_string()
 }
 
 pub fn mise_manifest() -> (s: &'static str) {
@@ -135,6 +147,11 @@ mod native {
     #[test]
     fn deployed_installer_matches_the_host_request() {
         use sha2::{Digest, Sha256};
+        let timer = Sha256::digest(deployed_maintenance().as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert!(maintenance_digest_matches(&timer), "setup-maintenance.sh differs from the selected template");
         let digest = Sha256::digest(deployed_tool_installer().as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -366,10 +383,13 @@ mod native {
             ),
             selected
         ));
-        let install_only =
-            "[tools]\n[tasks.harness-setup]\nrun = 'sh .chrono-harness/install-tools.sh'";
+        let install_only = "[tools]\n[tasks.harness-setup]\nrun = ['sh .chrono-harness/install-tools.sh', 'sh .chrono-harness/setup-maintenance.sh']";
         assert!(setup_matches(install_only, false));
         assert!(!setup_matches(install_only, true));
+        assert!(!setup_matches(
+            &install_only.replace(", 'sh .chrono-harness/setup-maintenance.sh'", ""),
+            false
+        ));
         let reverse = "[tools.'http:chrono-instructions']\n[tasks.harness-setup]\nrun=['mise exec -- chrono-instructions sync-rules --host-root .','sh .chrono-harness/install-tools.sh']";
         assert!(!setup_matches(reverse, true));
         let extra = "[tools]\n[tasks.harness-setup]\nrun = ['sh .chrono-harness/install-tools.sh', 'another-command']";
