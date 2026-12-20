@@ -7,6 +7,16 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn seal_step(method: bool, requested: Option<&str>, id: &str, saved: Option<bool>, bootstrap: bool)
+    -> (step: Option<&'static str>)
+    ensures step == if !method || (requested matches Some(name) && name@ != id@) || saved == Some(false) {
+        None
+    } else if bootstrap { Some("--bootstrap") } else { Some("--work") },
+{
+    if !method || matches!(requested, Some(name) if name != id) || saved == Some(false) { None }
+    else if bootstrap { Some("--bootstrap") } else { Some("--work") }
+}
+
 #[cfg_attr(not(verus_keep_ghost), derive(serde::Serialize))]
 #[cfg_attr(not(verus_keep_ghost), serde(tag = "kind", rename_all = "lowercase"))]
 pub enum InventoryRow<H, L> {
@@ -384,6 +394,7 @@ pub(crate) const MARKER: &str = ".chrono-cache-content-v1.json";
 pub(crate) const METHOD: &str = "producer-manifest/v1";
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e77d69215c9d1930b78227305246a2293ebd436d4debcf448202865d6484301d Construct the JSON manifest from native artifact and producer observations.
 fn content_manifest(
     cache: &str,
     producer: &Value,
@@ -397,6 +408,7 @@ fn content_manifest(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 246c951af34b813430596d56542c468d414e73ccd0b7c3d46c065ebf5751e972 Supply filesystem observations and serialization to walk_inventory.
 fn inventory(root: &Path) -> Result<Value, String> {
     let physical = fs::symlink_metadata(root)
         .map(|metadata| metadata.is_dir())
@@ -471,6 +483,7 @@ fn inventory(root: &Path) -> Result<Value, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ec857c5ef4c0a40819ff706a3645a78bbcafcd7ab92388b42b71bf47322cee72 Compare the reconstructed native JSON plan via compare_rebuilt_plan.
 pub(crate) fn matches_registered_plan(
     root: &Path,
     config: &super::Config,
@@ -489,6 +502,7 @@ pub(crate) fn matches_registered_plan(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e161ac9be2e1a87d218a0e0f2394e64bd1fb5352427bde25a25d944a1d51e5c2 Read the host config and retained plan for matches_registered_plan and attempt validation.
 pub(crate) fn revalidate(
     root: &Path,
     config_path: &str,
@@ -511,6 +525,7 @@ pub(crate) fn revalidate(
 
 /// Keep the producer manifest and observed inventory before recovery removes outputs.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ce2f110f3bdf4145876d2de5af9f3b358c8dbbced757b9833d9018f5b80a0462 Supply native inventories and decoded markers to observe_manifest and publish the original evidence bytes.
 pub(crate) fn verify(
     root: &Path,
     directory: &str,
@@ -584,27 +599,19 @@ pub(crate) fn verify(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 423585b5a8911f485a0192f319d532ebac367948320f5c9abb90405965f6facd Read plan and producer outcomes into option_allowed, seal_step and producer_can_seal. Provide native files to with_artifacts and publish_seal_outputs.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let mut options = BTreeMap::new();
     for pair in args.chunks(2) {
-        if pair.len() != 2
-            || ![
-                "--host-root",
-                "--config",
-                "--plan",
-                "--cache",
-                "--steps-env",
-                "--work",
-                "--bootstrap",
-                "--save-caches",
-                "--save-after-bootstrap",
-                "--github-output",
-            ]
-            .contains(&pair[0].as_str())
-            || options.insert(pair[0].as_str(), pair[1].as_str()).is_some()
-        {
+        if !super::option_allowed(
+            &pair[0],
+            true,
+            pair.len(),
+            options.contains_key(pair[0].as_str()),
+        ) {
             return Err("E_CACHE_CONTENT: invalid or duplicate seal option".into());
         }
+        options.insert(pair[0].as_str(), pair[1].as_str());
     }
     let required = |key| {
         options
@@ -669,19 +676,16 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         "native_steps":super::retain_original(&root,&directory,"producer-steps",steps_raw.as_bytes())?,"caches":{}});
     let mut outputs = String::new();
     for (index, (id, cache)) in caches.iter().enumerate() {
-        if cache["content_verification"] != METHOD
-            || options
-                .get("--cache")
-                .is_some_and(|selected| *selected != id)
-            || saves.as_ref().is_some_and(|saves| !saves.contains(id))
-        {
+        let Some(step) = seal_step(
+            cache["content_verification"] == METHOD,
+            options.get("--cache").copied(),
+            id,
+            saves.as_ref().map(|items| items.contains(id)),
+            bootstrap_saves.contains(id),
+        ) else {
             continue;
-        }
-        let work = if bootstrap_saves.contains(id) {
-            required("--bootstrap")?
-        } else {
-            required("--work")?
         };
+        let work = required(step)?;
         let outcome = steps[work]["outcome"].as_str();
         if !super::verified_planner::producer_can_seal(cache["save_on_failure"] == true, outcome) {
             return Err(format!(

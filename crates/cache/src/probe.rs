@@ -60,6 +60,7 @@ pub enum ResultKind {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1bebffd3665f2eed5dcd2f27edeb80a1e5c07fffc40646d46506a093a3392a19 Supply native process, launch and original-file receipts to admit_probe and probe_path_end.
 pub fn observe(
     root: &Path,
     command: &CommandSpec,

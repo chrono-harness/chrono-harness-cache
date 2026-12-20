@@ -3,6 +3,27 @@
 use vstd::prelude::*;
 
 verus! {
+pub fn batch_fits(live: usize, batch: usize, limit: usize) -> (fits: bool)
+    ensures fits == (live + batch <= limit),
+{
+    live <= limit && batch <= limit - live
+}
+
+pub fn live_records(live: usize, before: Option<Option<u64>>, after: Option<Option<u64>>)
+    -> (count: Option<usize>)
+    ensures count == match (before, after) {
+        (None, Some(Some(_))) => if live == usize::MAX { None } else { Some((live + 1) as usize) },
+        (Some(Some(_)), Some(None)) => if live == 0 { None } else { Some((live - 1) as usize) },
+        _ => Some(live),
+    },
+{
+    match (before, after) {
+        (None, Some(Some(_))) => live.checked_add(1),
+        (Some(Some(_)), Some(None)) => live.checked_sub(1),
+        _ => Some(live),
+    }
+}
+
 pub enum RecordAction { Keep, Insert, Conflict }
 
 pub fn record_action(conflicted: bool, present: bool, identical: bool) -> (step: RecordAction)
@@ -57,6 +78,7 @@ mod native {
         max_bytes: u64,
     }
 
+    // verus-boundary 45d3dd87f36c1f2d70dc7549ee3354a568fab3f6b7ba720a6075a8b82051aff3 Copy a bounded record from its opened file while checking native metadata and optional digest.
     fn snapshot(
         root: &File,
         record: &Record,
@@ -97,6 +119,7 @@ mod native {
         Ok((candidate, before.len()))
     }
 
+    // verus-boundary aee5bf5874a6fc5157873a543ca29da9f87061dd5206c9e410c247825c83d7a5 Read both native file handles in lockstep for a byte comparison.
     fn equal_bytes(existing: &Path, candidate: &mut File, size: u64) -> Result<bool> {
         let mut previous = File::open(existing)?;
         if previous.metadata()?.len() != size {
@@ -118,6 +141,7 @@ mod native {
         Ok(true)
     }
 
+    // verus-boundary 2124f6e0678eb2c478252f045215707f49959009b3ec8e5c5258bda4b8f11c74 Apply record_action and record_total to the staged directory and native record index.
     fn merge_record(
         name: &str,
         mut candidate: tempfile::NamedTempFile,
@@ -148,6 +172,7 @@ mod native {
         Ok(())
     }
 
+    // verus-boundary 1eaa849db5ab4063213b7d9dfa2e57b52a6e4a96c4b434ad9d6d7dc6cceb2936 Decode the record list and open the private staging directory for snapshot and merge_record.
     pub(super) fn stage(args: &[String]) -> Result<String> {
         let [host, root, parent_flag, parent] = args else {
             return Err("expected stage-records --host-root DIR --stage-parent DIR".into());
@@ -208,6 +233,7 @@ mod native {
         max_bytes: u64,
     }
 
+    // verus-boundary 8932b8d78d5bed20d6ad78ec7bcdfc955f011eff53edd582a9b10929d724e07f Supply staged batch sizes to batch_fits and live_records while encoding native batch diagnostics.
     pub(super) fn combine(args: &[String]) -> Result<String> {
         let [host, root, parent_flag, parent] = args else {
             return Err(
@@ -234,7 +260,7 @@ mod native {
         for (index, batch) in spec.batches.into_iter().enumerate() {
             // New batch totals are checked before deduplication against earlier batches.
             let pending = (|| -> Result<Vec<_>> {
-                if batch.len() > spec.max_records - live {
+                if !super::batch_fits(live, batch.len(), spec.max_records) {
                     return Err("batch exceeds remaining record count".into());
                 }
                 let mut seen = std::collections::BTreeSet::new();
@@ -287,11 +313,8 @@ mod native {
                     usize::MAX,
                     spec.max_bytes,
                 )?;
-                match (before, names.get(&name)) {
-                    (None, Some(Some(_))) => live += 1,
-                    (Some(Some(_)), Some(None)) => live -= 1,
-                    _ => (),
-                }
+                live = super::live_records(live, before, names.get(&name).copied())
+                    .ok_or("invalid live record count")?;
             }
         }
         let first_seen = order
@@ -308,11 +331,13 @@ mod native {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c6aa1b2a1d4e29ba74c0dc9bb79272c53af1b6ee14068793b4e9e85fd0887af2 Forward the native staging result to the CLI.
 pub(crate) fn dispatch(args: &[String]) -> std::result::Result<String, Box<dyn std::error::Error>> {
     native::stage(args)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary fa0c6ea59a344daa93de5f1dbe59f5b07a79ce97feffb1978f9565aac88c06bd Forward the native merge result to the CLI.
 pub(crate) fn combine(args: &[String]) -> std::result::Result<String, Box<dyn std::error::Error>> {
     native::combine(args)
 }

@@ -3,6 +3,27 @@
 use vstd::prelude::*;
 
 verus! {
+pub fn zip_header(same_name: bool, same_method: bool, encrypted: bool) -> (ok: bool)
+    ensures ok == (same_name && same_method && !encrypted),
+{
+    same_name && same_method && !encrypted
+}
+
+/// The native decoder supplies ranges sorted by local header offset.
+pub fn ranges_disjoint(ranges: &[(u64,u64)]) -> (ok: bool)
+    ensures ok == (forall|i:int| 0 < i < ranges.len() ==> ranges@[i-1].1 <= ranges@[i].0),
+{
+    let mut i = 1usize;
+    while i < ranges.len()
+        invariant 1 <= i, forall|j:int| 0 < j < i ==> ranges@[j-1].1 <= ranges@[j].0,
+        decreases ranges.len()-i,
+    {
+        if ranges[i-1].1 > ranges[i].0 { return false; }
+        i += 1;
+    }
+    true
+}
+
 pub fn zip_member(kind: u32, method: u16, encrypted: bool, size: u64, limit: u64) -> (ok: bool)
     ensures ok == ((kind == 0 || kind == 8) && (method == 0 || method == 8)
                     && !encrypted && size <= limit),
@@ -35,6 +56,7 @@ mod native {
         max_records: usize,
     }
 
+    // verus-boundary c190ace81434d339c83332504ba0f98bd8ab265a51b6e83e75ae402eb2805c6a Read rawzip metadata into zip_member, record_total, zip_header and ranges_disjoint and copy verified compressed input into a temporary directory.
     pub(super) fn unpack(args: &[String]) -> Result<String> {
         let [archive_flag, path, parent_flag, parent] = args else {
             return Err("expected unpack-zip-records --archive FILE --stage-parent DIR".into());
@@ -91,10 +113,11 @@ mod native {
                 .ok_or("ZIP records exceed capacity")?;
             let local = archive.get_entry(entry.wayfinder())?;
             let header = local.local_header();
-            if header.file_path().as_bytes() != name.as_bytes()
-                || header.compression_method() != entry.compression_method()
-                || header.flags().is_encrypted()
-            {
+            if !super::zip_header(
+                header.file_path().as_bytes() == name.as_bytes(),
+                header.compression_method() == entry.compression_method(),
+                header.flags().is_encrypted(),
+            ) {
                 return Err("ZIP record differs from its local header".into());
             }
             let (_, end) = local.compressed_data_range();
@@ -123,7 +146,7 @@ mod native {
             return Err("ZIP entry count differs".into());
         }
         ranges.sort_unstable();
-        if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        if !super::ranges_disjoint(&ranges) {
             return Err("overlapping ZIP records".into());
         }
         let receipt =
@@ -133,6 +156,7 @@ mod native {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 62a8d7dd5876e3a0a1d34eb666d15795c296f02384685f633e9b190f35100343 Forward the native ZIP decoder result to CLI dispatch.
 pub(crate) fn dispatch(args: &[String]) -> std::result::Result<String, Box<dyn std::error::Error>> {
     native::unpack(args)
 }

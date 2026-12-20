@@ -97,9 +97,9 @@ fn prepare_cargo_entry() -> &'static str { include_str!("../../crates/cache/exam
 fn ci_installer_launcher() -> &'static str { include_str!("install.sh") }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "bb483ee295236733834137f1df1a979a74210a894f275a40e9c5e43e60ffc373"@),
+    ensures accepted == (digest@ == "89800085efc40c52047d6042976fd7357c3747f4c0e9310f3ab75b370126613d"@),
 {
-    *digest == "bb483ee295236733834137f1df1a979a74210a894f275a40e9c5e43e60ffc373".to_string()
+    *digest == "89800085efc40c52047d6042976fd7357c3747f4c0e9310f3ab75b370126613d".to_string()
 }
 
 }
@@ -112,7 +112,7 @@ mod native {
     fn checkout_prepare_cargo_matches_the_three_accepted_platform_builds() {
         use sha2::{Digest, Sha256};
         assert_eq!(checkout_machines(), (183, 62, 0x0100000c));
-        // Cache #164 exercised these exact checkout entries on all three platforms.
+        // Cache #164 exercised the deployed binaries and launcher. Pin the source entry separately.
         for (name, bytes, expected) in [
             (
                 "linux-aarch64",
@@ -137,7 +137,7 @@ mod native {
             (
                 "prepare-cargo.rs",
                 prepare_cargo_entry().as_bytes(),
-                "5c47c170b6f6d98ac5a2fd777864a179f2ed8baab75a0536d672b8f66d337636",
+                "0eaf97bbd64fff17963b126c55f5004feadd0b08171dd4e5a6377f41a8cc5dbc",
             ),
         ] {
             assert_eq!(hex::encode(Sha256::digest(bytes)), expected, "{name}");

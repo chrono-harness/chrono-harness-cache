@@ -11,8 +11,14 @@ use vstd::string::StringSliceAdditionalSpecFns;
 #[path = "archive.rs"]
 mod archive;
 #[cfg(verus_keep_ghost)]
+#[path = "main.rs"]
+mod binary;
+#[cfg(verus_keep_ghost)]
 #[path = "files.rs"]
 mod files;
+#[cfg(verus_keep_ghost)]
+#[path = "../examples/prepare-cargo.rs"]
+mod prepare_binary;
 #[cfg(verus_keep_ghost)]
 #[path = "record_stage.rs"]
 mod record_stage;
@@ -30,6 +36,13 @@ pub mod diagnostics_service;
 #[cfg(verus_keep_ghost)]
 #[path = "retention.rs"]
 pub mod retention_service;
+#[cfg(not(verus_keep_ghost))]
+pub mod retention_service {
+    pub use crate::retention::{
+        ProgramPath, command_field, command_limits, complete_response, limits_adopted,
+        program_path, retain_session,
+    };
+}
 
 #[path = "verified_cli.rs"]
 pub mod cli;

@@ -22,6 +22,68 @@ pub enum RegistrationError {
     MissingCacheInputs,
 }
 
+pub open spec fn literal_byte(byte: u8) -> bool {
+    byte != 0 && byte != 10 && byte != 13 && byte != 92 && byte != 42 && byte != 63 && byte != 91 && byte != 93
+}
+
+pub fn literal_path(bytes: &[u8]) -> (valid: bool)
+    ensures valid == (bytes.len() > 0 && forall|j:int| 0 <= j < bytes.len() ==> literal_byte(#[trigger] bytes@[j])),
+{
+    if bytes.len() == 0 { return false; }
+    let mut i = 0usize;
+    while i < bytes.len()
+        invariant i <= bytes.len(), forall|j:int| 0 <= j < i ==> literal_byte(#[trigger] bytes@[j]),
+        decreases bytes.len()-i,
+    {
+        if matches!(bytes[i], 0 | 10 | 13 | 92 | 42 | 63 | 91 | 93) { return false; }
+        i += 1;
+    }
+    true
+}
+
+pub fn selected_edge(kinds: &[String], kind: Option<&str>, reached: bool) -> (follow: bool)
+    ensures follow == (reached && (kind matches Some(k) && exists|i:int| 0 <= i < kinds.len() && kinds@[i]@ == k@)),
+{
+    reached && matches!(kind,Some(k) if for_consumer(kinds,k))
+}
+
+pub fn option_allowed(key: &str, seal: bool, count: usize, duplicate: bool) -> (ok: bool)
+    ensures ok == (count == 2 && !duplicate && (key@ == "--host-root"@ || key@ == "--config"@
+        || key@ == "--github-output"@ || (if seal {
+            key@ == "--plan"@ || key@ == "--cache"@ || key@ == "--steps-env"@
+            || key@ == "--work"@ || key@ == "--bootstrap"@ || key@ == "--save-caches"@
+            || key@ == "--save-after-bootstrap"@
+        } else { key@ == "--consumer"@ || key@ == "--plan-output"@ }))),
+{
+    count == 2 && !duplicate && (key == "--host-root" || key == "--config" || key == "--github-output"
+        || (if seal {
+            key == "--plan" || key == "--cache" || key == "--steps-env" || key == "--work"
+            || key == "--bootstrap" || key == "--save-caches" || key == "--save-after-bootstrap"
+        } else { key == "--consumer" || key == "--plan-output" }))
+}
+
+pub fn for_consumer(consumers: &[String], name: &str) -> (selected: bool)
+    ensures selected == (exists|i:int| 0 <= i < consumers.len() && consumers@[i]@ == name@),
+{
+    let mut i = 0usize;
+    while i < consumers.len()
+        invariant i <= consumers.len(), forall|j:int| 0 <= j < i ==> consumers@[j]@ != name@,
+        decreases consumers.len()-i,
+    {
+        if consumers[i].as_str() == name { return true; }
+        i += 1;
+    }
+    false
+}
+
+pub fn compatible_keys(prefix: String, compatible: bool) -> (keys: Vec<String>)
+    ensures keys@ == if compatible { seq![prefix] } else { Seq::empty() },
+{
+    let mut keys = Vec::new();
+    if compatible { keys.push(prefix); }
+    keys
+}
+
 pub open spec fn registration_error(current: bool, has_caches: bool, primary: bool,
     failed: bool, unconfirmed: bool) -> Option<RegistrationError>
 {
@@ -462,6 +524,7 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2d9d9a492826484c617559d01bef5ae73188e5b7d03bdd5f5b3e8bce44f1b416 Read the running executable path and its native file identity.
 pub(crate) fn current_executable_identity() -> Result<Value, String> {
     let executable =
         fs::canonicalize(std::env::current_exe().map_err(|e| format!("E_CACHE_EXECUTABLE: {e}"))?)
@@ -476,6 +539,7 @@ pub(crate) fn current_executable_identity() -> Result<Value, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0ec7cf3530363dc318e1e58d760ed1afe739a834fab231e369f2cce3173f8aa7 Provide the retained file descriptor, readback and byte writes to retain_original_bytes.
 pub(crate) fn retain_original(
     root: &Path,
     directory: &str,
@@ -610,6 +674,7 @@ pub enum Restore {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6832318d10d3ca721ad82e288d33b76b12f96ee03a1092d992d4234a18efcbc0 Render the failing registered_name input in the host diagnostic.
 fn name(value: &str) -> Result<(), String> {
     if !registered_name(value.as_bytes()) {
         return Err(format!("E_CACHE_CONFIG: invalid registered name {value:?}"));
@@ -618,6 +683,7 @@ fn name(value: &str) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e7564efb462e15d977fd846ee408c34861cd4870bb00b31c0858dd781ecb56ac Enumerate native name references and report the first duplicate BTreeSet insertion.
 fn unique(values: &[String]) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     for value in values {
@@ -630,8 +696,9 @@ fn unique(values: &[String]) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ec7e5ef28da619942494447951a3b5cc5564c85b48640ea4383c757841d82caa Resolve literal_path input through platform path components and native symlink checks.
 fn path(root: &Path, value: &str) -> Result<PathBuf, String> {
-    if value.is_empty() || value.contains(['\0', '\n', '\r', '\\', '*', '?', '[', ']']) {
+    if !literal_path(value.as_bytes()) {
         return Err("E_CACHE_PATH: expected a literal path".into());
     }
     let value = Path::new(value);
@@ -656,6 +723,7 @@ fn path(root: &Path, value: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary bf5d56f310b18ecf2ac54c938e8f454c1d8f8431dfb0e5b16ec60cd9edbbeb93 Read deserialized config maps into check_registration, check_consumer_contract, valid_operation_source, check_cache_recovery and check_cache_inputs.
 pub fn validate(c: &Config) -> Result<(), String> {
     if let Some(error) = check_registration(
         verified_planner::current_registration(&c.schema),
@@ -805,6 +873,7 @@ pub fn validate(c: &Config) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e19e9a5a5bd79055d6378a7645f2cc77b8a9ff371be5f2e5d151e751916b95ff Format the verified registration failure with its native cache identifier.
 fn registration_diagnostic(error: RegistrationError, id: &str) -> String {
     match error {
         RegistrationError::Empty =>
@@ -826,6 +895,7 @@ fn registration_diagnostic(error: RegistrationError, id: &str) -> String {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 37d3bde0165439ef5d03810855bd3e0691232616722aa2061126131596b8b34b Render the original operation binding diagnostic.
 fn operation_diagnostic(error: OperationError<'_>) -> String {
     match error {
         OperationError::NotText => "E_CACHE_CONSUMER: operation ID must be a string".into(),
@@ -840,6 +910,7 @@ fn operation_diagnostic(error: OperationError<'_>) -> String {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f39d00cf20e9ab5a4cdcb3cb00086d1c138b2e31d414befb45a780202bd90f03 Read registered JSON pointers for operation_values and admit_operation_ids and look up producer bindings for includes_producer.
 fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value, String> {
     let mut operations = BTreeSet::new();
     let mut sources = Vec::new();
@@ -883,7 +954,7 @@ fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value,
     }
     for (id, cache) in &c.caches {
         if !includes_producer(
-            cache.consumers.iter().any(|v| v == consumer),
+            for_consumer(&cache.consumers, consumer),
             operations.contains(&cache.producer),
         ) {
             return Err(format!(
@@ -896,6 +967,7 @@ fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value,
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8e1a4de81e1a673c0bed31a69ccb44417d29ea80e2525f1dae9649241df116f9 Obtain filesystem, JSON, environment and command observations from the host input declaration.
 fn observe(
     root: &Path,
     input: &Input,
@@ -987,6 +1059,7 @@ fn observe(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 15b01da785848f3acaad35fe789d844c79a3415a086a055e19c28d58f73eded6 Read FILEMAP JSON and follow selected_edge in the native ordered sets before reading file identities.
 fn registered_files(
     root: &Path,
     registry: &str,
@@ -1011,7 +1084,7 @@ fn registered_files(
             let to = edge["to"]
                 .as_str()
                 .ok_or("E_CACHE_INPUT: edge destination")?;
-            if kinds.iter().any(|v| v == kind) && nodes.contains(to) {
+            if selected_edge(kinds, Some(kind), nodes.contains(to)) {
                 nodes.insert(from.to_owned());
                 edges.insert((from.to_owned(), kind.to_owned(), to.to_owned()));
             }
@@ -1031,10 +1104,11 @@ fn registered_files(
         let selected = file_edges
             .iter()
             .filter(|edge| {
-                edge["kind"]
-                    .as_str()
-                    .is_some_and(|k| kinds.iter().any(|v| v == k))
-                    && edge["to"].as_str().is_some_and(|n| nodes.contains(n))
+                selected_edge(
+                    kinds,
+                    edge["kind"].as_str(),
+                    edge["to"].as_str().is_some_and(|n| nodes.contains(n)),
+                )
             })
             .map(|edge| {
                 (
@@ -1067,11 +1141,13 @@ fn registered_files(
 /// Read only the selected consumer's explicitly named inputs. Literal values are
 /// declarations; hashing them does not turn them into toolchain observations.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2ad5d86785ca7530da16e7bd3b11ed25f6b79e49652f17e723182deef56ac5fc Provide the public filesystem entry to the cache attempt owner.
 pub fn prepare(root: &Path, c: &Config, consumer: &str) -> Result<Value, String> {
     attempt::prepare(root, c, consumer, None)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d0ed5cef9b891ab207d231c9e7e5fd1e2c641867f9d168a934ded01816aec850 Forward the native retained JSON observations into prepare_inputs.
 fn prepare_with_inputs(
     root: &Path,
     c: &Config,
@@ -1082,6 +1158,7 @@ fn prepare_with_inputs(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 77916dfde5cdcce0bffc8ddc8fc643eb31019d47cea0891d40b4e8963a9ee09c Read Git and artifact metadata for use_primary_checkout, for_consumer, admit_artifact_binding and conflicting_paths. Encode select_plan_input and compatible_keys into the host plan.
 fn prepare_inputs(
     root: &Path,
     c: &Config,
@@ -1109,7 +1186,7 @@ fn prepare_inputs(
     let selected: BTreeMap<_, _> = c
         .caches
         .iter()
-        .filter(|(_, cache)| cache.consumers.iter().any(|v| v == consumer))
+        .filter(|(_, cache)| crate::for_consumer(&cache.consumers, consumer))
         .collect();
     if selected.is_empty() {
         return Err(format!("E_CACHE_CONSUMER: no registration for {consumer}"));
@@ -1218,7 +1295,7 @@ fn prepare_inputs(
             id,
             json!({"owner":cache.owner,"producer":cache.producer,
             "artifacts":artifacts,"key":format!("{prefix}{source}"),
-            "restore_keys":if cache.restore == Restore::Compatible {vec![prefix]} else {vec![]},
+            "restore_keys":compatible_keys(prefix, cache.restore == Restore::Compatible),
             "handling":"registered-build-required","status":"prepared-unrestored"}),
         );
         if cache.verify_contents {
@@ -1289,91 +1366,92 @@ fn prepare_inputs(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 87e4040a0e3bc7fc75cf894583edb81fd29f99e01d974bfab4c91edae64e3593 Connect cache_command and option_allowed to native argv, host Git, retained plan publication and GitHub output streams.
 pub fn dispatch(args: &[String]) -> Result<String, String> {
-    if args.first().map(String::as_str) == Some("unpack-zip-records") {
-        return zip_records::dispatch(&args[1..]).map_err(|e| e.to_string());
-    }
-    if args.first().map(String::as_str) == Some("combine-record-batches") {
-        return record_stage::combine(&args[1..]).map_err(|e| e.to_string());
-    }
-    if args.first().map(String::as_str) == Some("stage-records") {
-        return record_stage::dispatch(&args[1..]).map_err(|e| e.to_string());
-    }
-    if args.first().map(String::as_str) == Some("install-groups") {
-        return archive::install(&args[1..]);
-    }
-    if args.first().map(String::as_str) == Some("unpack-files") {
-        return archive::unpack(&args[1..]);
-    }
-    if args.first().map(String::as_str) == Some("pack-files") {
-        return archive::dispatch(&args[1..]);
-    }
-    if args.first().map(String::as_str) == Some("index-digest") {
-        let [_, host, root, patterns @ ..] = args else {
-            return Err("expected index-digest --host-root DIR GLOB...".into());
-        };
-        if host != "--host-root" || patterns.is_empty() {
-            return Err("expected index-digest --host-root DIR GLOB...".into());
+    use verified_planner::cli::CacheCommand::*;
+    match verified_planner::cli::cache_command(args.first().map(String::as_str)) {
+        Zip => {
+            return zip_records::dispatch(&args[1..]).map_err(|e| e.to_string());
         }
-        let output = std::process::Command::new("git")
-            .current_dir(root)
-            .args(["ls-files", "--stage", "-z", "--"])
-            .args(patterns.iter().map(|pattern| format!(":(glob){pattern}")))
-            .output()
-            .map_err(|error| format!("git ls-files: {error}"))?;
-        let digest = index_digest(output.status.success(), output.stdout, |bytes| {
-            sha256(&bytes)
-        })
-        .ok_or_else(|| {
-            if output.status.success() {
-                "patterns select no tracked file".to_owned()
-            } else {
-                format!(
-                    "git ls-files: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )
+        Combine => {
+            return record_stage::combine(&args[1..]).map_err(|e| e.to_string());
+        }
+        Stage => {
+            return record_stage::dispatch(&args[1..]).map_err(|e| e.to_string());
+        }
+        Install => {
+            return archive::install(&args[1..]);
+        }
+        Unpack => {
+            return archive::unpack(&args[1..]);
+        }
+        Pack => {
+            return archive::dispatch(&args[1..]);
+        }
+        Index => {
+            let [_, host, root, patterns @ ..] = args else {
+                return Err("expected index-digest --host-root DIR GLOB...".into());
+            };
+            if host != "--host-root" || patterns.is_empty() {
+                return Err("expected index-digest --host-root DIR GLOB...".into());
             }
-        })?;
-        return Ok(format!("{digest}\n"));
-    }
-    if args.first().map(String::as_str) == Some("file-key") {
-        let [_, host, root, prefix, file] = args else {
-            return Err("expected file-key --host-root DIR PREFIX FILE".into());
-        };
-        if host != "--host-root" {
-            return Err("expected file-key --host-root DIR PREFIX FILE".into());
+            let output = std::process::Command::new("git")
+                .current_dir(root)
+                .args(["ls-files", "--stage", "-z", "--"])
+                .args(patterns.iter().map(|pattern| format!(":(glob){pattern}")))
+                .output()
+                .map_err(|error| format!("git ls-files: {error}"))?;
+            let digest = index_digest(output.status.success(), output.stdout, |bytes| {
+                sha256(&bytes)
+            })
+            .ok_or_else(|| {
+                if output.status.success() {
+                    "patterns select no tracked file".to_owned()
+                } else {
+                    format!(
+                        "git ls-files: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )
+                }
+            })?;
+            return Ok(format!("{digest}\n"));
         }
-        let path = no_symlink_parents(Path::new(root), file)?;
-        let (digest, _) = file_identity(&path)?;
-        let key = raw_file_key(prefix, &digest).ok_or("invalid file-key prefix")?;
-        return Ok(format!("{key}\n"));
-    }
-    if args.first().map(String::as_str) == Some("seal") {
-        return content::dispatch(&args[1..]);
-    }
-    if args.first().map(String::as_str) == Some("recover") {
-        return recovery::dispatch(&args[1..]);
-    }
-    if args.first().map(String::as_str) != Some("plan") {
-        return Err("expected chrono-cache plan".into());
+        FileKey => {
+            let [_, host, root, prefix, file] = args else {
+                return Err("expected file-key --host-root DIR PREFIX FILE".into());
+            };
+            if host != "--host-root" {
+                return Err("expected file-key --host-root DIR PREFIX FILE".into());
+            }
+            let path = no_symlink_parents(Path::new(root), file)?;
+            let (digest, _) = file_identity(&path)?;
+            let key = raw_file_key(prefix, &digest).ok_or("invalid file-key prefix")?;
+            return Ok(format!("{key}\n"));
+        }
+        Seal => {
+            return content::dispatch(&args[1..]);
+        }
+        Recover => {
+            return recovery::dispatch(&args[1..]);
+        }
+        Unknown => {
+            return Err("expected chrono-cache plan".into());
+        }
+        Plan => {}
     }
     let mut options = BTreeMap::new();
     for pair in args.get(1..).unwrap_or_default().chunks(2) {
-        if pair.len() != 2
-            || ![
-                "--host-root",
-                "--config",
-                "--consumer",
-                "--github-output",
-                "--plan-output",
-            ]
-            .contains(&pair[0].as_str())
-            || options.insert(pair[0].as_str(), pair[1].as_str()).is_some()
-        {
+        if !option_allowed(
+            &pair[0],
+            false,
+            pair.len(),
+            options.contains_key(pair[0].as_str()),
+        ) {
             return Err(
                 "plan requires unique host-root/config/consumer and optional github-output".into(),
             );
         }
+        options.insert(pair[0].as_str(), pair[1].as_str());
     }
     if ["--host-root", "--config", "--consumer"]
         .iter()

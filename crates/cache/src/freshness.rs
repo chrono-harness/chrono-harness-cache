@@ -17,6 +17,20 @@ verus! {
 #[derive(Clone, Copy)]
 pub enum Source { File, Json, Registered, Skip }
 
+pub fn unchanged_source(expected_hash: Option<&str>, expected_size: Option<u64>, hash: &str, size: u64)
+    -> (ok: bool)
+    ensures ok == ((expected_hash matches Some(h) && h@ == hash@) && expected_size == Some(size)),
+{
+    matches!(expected_hash, Some(h) if exec_same_text(h, hash)) && expected_size == Some(size)
+}
+
+pub fn next_node(count: usize) -> (out: Result<usize, &'static str>)
+    ensures out == if count == usize::MAX { Err("E_CACHE_FRESHNESS: artifact count overflow") }
+        else { Ok((count+1) as usize) },
+{
+    if count == usize::MAX { Err("E_CACHE_FRESHNESS: artifact count overflow") } else { Ok(count+1) }
+}
+
 /// Where the retained source identity comes from for this declaration.
 pub fn source(kind: Option<&str>, present: bool) -> (selection: Source)
     ensures match kind {
@@ -59,13 +73,14 @@ pub(crate) struct Prepared {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 396e73a07b1a80ec9b722dbe7d38730f1f75ac14998f88eefcc91988bc94e150 Traverse native directory metadata without following links. Advance the observed node count with next_node.
 fn latest(path: &Path, modified: &mut SystemTime, nodes: &mut usize) -> Result<(), String> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(value) => value,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.to_string()),
     };
-    *nodes += 1;
+    *nodes = next_node(*nodes)?;
     *modified = (*modified).max(metadata.modified().map_err(|e| e.to_string())?);
     // Inspect only the explicitly selected artifact. Never follow archive links.
     if metadata.is_dir() {
@@ -77,6 +92,7 @@ fn latest(path: &Path, modified: &mut SystemTime, nodes: &mut usize) -> Result<(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary aa085baa04ef5105c748472f8b2b401207e65e84c8ab66d3aca4f69e15b9b265 Use source and unchanged_source to bind the registered files and capture the latest native artifact timestamp.
 pub(crate) fn prepare(
     root: &Path,
     cache: &super::Cache,
@@ -134,7 +150,12 @@ pub(crate) fn prepare(
             ));
         }
         let (digest, length) = file_identity(&path)?;
-        if original["sha256"] != digest || original["length"] != length {
+        if !unchanged_source(
+            original["sha256"].as_str(),
+            original["length"].as_u64(),
+            &digest,
+            length,
+        ) {
             return Err(format!(
                 "E_CACHE_FRESHNESS: current input differs from original plan: {name}"
             ));
@@ -162,6 +183,7 @@ pub(crate) fn prepare(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 88ea3069bde2f3d9fa4f0e785d3bdc5d4f9daa2d5c767f5243159b1b4ab624b9 Supply native mtime reads and writes to refresh_timestamp and encode the per-file results.
 pub(crate) fn apply(root: &Path, prepared: Prepared, report: &mut Value) -> Result<(), String> {
     let start = Instant::now();
     let after = prepared

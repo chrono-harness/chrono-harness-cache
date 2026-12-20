@@ -6,6 +6,69 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CacheCommand {
+    Zip, Combine, Stage, Install, Unpack, Pack, Index, FileKey, Seal, Recover, Plan, Unknown,
+}
+
+pub fn cache_command(name: Option<&str>) -> (out: CacheCommand)
+    ensures out == match name {
+        None => CacheCommand::Unknown,
+        Some(value) => if value@ == "unpack-zip-records"@ { CacheCommand::Zip }
+            else if value@ == "combine-record-batches"@ { CacheCommand::Combine }
+            else if value@ == "stage-records"@ { CacheCommand::Stage }
+            else if value@ == "install-groups"@ { CacheCommand::Install }
+            else if value@ == "unpack-files"@ { CacheCommand::Unpack }
+            else if value@ == "pack-files"@ { CacheCommand::Pack }
+            else if value@ == "index-digest"@ { CacheCommand::Index }
+            else if value@ == "file-key"@ { CacheCommand::FileKey }
+            else if value@ == "seal"@ { CacheCommand::Seal }
+            else if value@ == "recover"@ { CacheCommand::Recover }
+            else if value@ == "plan"@ { CacheCommand::Plan }
+            else { CacheCommand::Unknown },
+    },
+{
+    match name {
+        Some(value) if value == "unpack-zip-records" => CacheCommand::Zip,
+        Some(value) if value == "combine-record-batches" => CacheCommand::Combine,
+        Some(value) if value == "stage-records" => CacheCommand::Stage,
+        Some(value) if value == "install-groups" => CacheCommand::Install,
+        Some(value) if value == "unpack-files" => CacheCommand::Unpack,
+        Some(value) if value == "pack-files" => CacheCommand::Pack,
+        Some(value) if value == "index-digest" => CacheCommand::Index,
+        Some(value) if value == "file-key" => CacheCommand::FileKey,
+        Some(value) if value == "seal" => CacheCommand::Seal,
+        Some(value) if value == "recover" => CacheCommand::Recover,
+        Some(value) if value == "plan" => CacheCommand::Plan,
+        _ => CacheCommand::Unknown,
+    }
+}
+
+pub fn help_request(args: &[String]) -> (help: bool)
+    ensures help == (args.len() == 1 && (args@[0]@ == "--help"@ || args@[0]@ == "-h"@)),
+{
+    args.len() == 1 && (args[0].as_str() == "--help" || args[0].as_str() == "-h")
+}
+
+pub fn preparation_request(command: &str) -> (prepare: bool)
+    ensures prepare == (command@ == "prepare-cargo-v1"@),
+{
+    command == "prepare-cargo-v1"
+}
+
+pub fn launch_error(missing: bool) -> (code: u8)
+    ensures code == if missing { 127int } else { 126int },
+{
+    if missing { 127 } else { 126 }
+}
+
+pub fn prepare_entry<T, F: FnOnce(T) -> u8>(script: Option<T>, run: F) -> (code: u8)
+    requires forall|s:T| script == Some(s) ==> run.requires((s,)),
+    ensures match script { None => code == 2, Some(s) => run.ensures((s,), code) },
+{
+    match script { None => 2, Some(s) => run(s) }
+}
+
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
 pub enum CargoPreparation { Directory, CacheCheck, CacheLink, RunnerCheck, RunnerLink, Environment, Rustup, Done }
@@ -34,6 +97,41 @@ pub fn prepared(stage: CargoPreparation, code: u8) -> (next: Result<CargoPrepara
         RunnerCheck => RunnerLink, RunnerLink => Environment, Environment => Rustup,
         Rustup | Done => Done,
     })
+}
+
+/// Every earlier stage completed successfully before a nonzero exit is returned.
+pub fn run_preparation<F: Fn(CargoPreparation) -> u8>(run: F) -> (code: u8)
+    requires forall|stage:CargoPreparation| run.requires((stage,)),
+    ensures code == 0 ==> forall|stage:CargoPreparation| preparation_index(stage) < 7
+        ==> run.ensures((stage,), 0u8),
+        code != 0 ==> exists|stage:CargoPreparation| preparation_index(stage) < 7
+            && run.ensures((stage,), code)
+            && forall|earlier:CargoPreparation| preparation_index(earlier) < preparation_index(stage)
+                ==> run.ensures((earlier,), 0u8),
+{
+    let mut stage = CargoPreparation::Directory;
+    while !matches!(stage, CargoPreparation::Done)
+        invariant forall|s:CargoPreparation| run.requires((s,)),
+            forall|s:CargoPreparation| preparation_index(s) < preparation_index(stage)
+                ==> run.ensures((s,), 0u8),
+        decreases 7 - preparation_index(stage),
+    {
+        let exit = run(stage);
+        match prepared(stage, exit) {
+            Err(error) => {
+                assert(run.ensures((stage,), error));
+                return error;
+            }
+            Ok(next) => {
+                assert forall|s:CargoPreparation| preparation_index(s) < preparation_index(next)
+                    implies run.ensures((s,), 0u8) by {
+                    if preparation_index(s) == preparation_index(stage) { assert(s == stage); }
+                }
+                stage = next;
+            }
+        }
+    }
+    0
 }
 
 /// 宿主解码 UTF-8；非法参数保留其原字节及两个坐标。

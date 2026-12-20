@@ -11,6 +11,30 @@ use super::text::exec_same_text;
 use crate::verified_planner::text::exec_same_text;
 
 verus! {
+pub enum ResumePhase { Maintain, Unfinished, Publish, CheckOriginal }
+
+pub fn resume_phase(phase: &str, maintained: bool) -> (next: ResumePhase)
+    ensures next == if phase@ == "sealing"@ {
+        if maintained { ResumePhase::Unfinished } else { ResumePhase::Maintain }
+    } else if phase@ == "publishing"@ { ResumePhase::Publish } else { ResumePhase::CheckOriginal },
+{
+    if exec_same_text(phase, "sealing") {
+        if maintained { ResumePhase::Unfinished } else { ResumePhase::Maintain }
+    } else if exec_same_text(phase, "publishing") { ResumePhase::Publish } else { ResumePhase::CheckOriginal }
+}
+
+pub fn fresh_attempt<E,F: FnOnce() -> bool>(enrolled: Result<bool,E>, directory_exists: F)
+    -> (fresh: Result<bool,E>)
+    requires enrolled == Ok(false) ==> directory_exists.requires(()),
+    ensures match enrolled {
+        Err(e) => fresh == Err(e),
+        Ok(true) => fresh == Ok(false),
+        Ok(false) => fresh matches Ok(value) && directory_exists.ensures((), !value),
+    },
+{
+    match enrolled { Err(e) => Err(e), Ok(true) => Ok(false), Ok(false) => Ok(!directory_exists()) }
+}
+
 #[verifier::prophetic]
 pub open spec fn cache_record_publication_result<S, B, P, Q, F, E, W, L, R, D, O, Y>(
     initial: S, encode: E, write: W, link: L, remove: R, parent: D, open: O, sync: Y,
@@ -693,6 +717,7 @@ mod runtime {
     const PRODUCER: &str = "cache-probe-attempt";
     const STORE: &str = ".chrono-harness/state/cache-probes";
 
+    // verus-boundary 332cfa476e22e5e4056e1b2ef0785ce86349555be9289fab62cc8cfb15ff1369 Read adopted retention policies and producer limits for admit_attempt_inventory.
     fn inventory(root: &Path) -> Result<Inventory, String> {
         decision::admit_attempt_inventory(
             (),
@@ -702,6 +727,7 @@ mod runtime {
         )
         .1
     }
+    // verus-boundary c35d52248cbbe3d46fea989973ed7c3de254a76dea8343b1c05b5f3167f3d9cf Read the native clock and convert the Unix duration to the receipt's integer timestamp.
     fn timestamp() -> Result<u64, String> {
         Ok(SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -716,6 +742,7 @@ mod runtime {
         pub unknown: Cell<bool>,
     }
     impl Attempt {
+        // verus-boundary d7e2f7d88caab7dc9671c0012d58ca4e41ac24ee222ac72b89a3bde125d16f5e Supply JSON, file writes, links and sync operations to record_cache_attempt.
         pub fn record(&self, path: &Path, value: &Value) -> Result<(), String> {
             decision::record_cache_attempt(
                 (),
@@ -750,6 +777,7 @@ mod runtime {
 
     /// An explicit plan-output names the exact attempt. Calls without an output
     /// allocate independent attempts, including callers of the public Rust API.
+    // verus-boundary b132e7dede0ef50d3504cc20fe14e48d625eb7bcb00f040f254b42e26908e7c5 Read retained JSON and native owner state for fresh_attempt, same_attempt, replay_attempt and resume_phase. Supply publication and cleanup handles to finalize_cache_attempt.
     pub(crate) fn prepare(
         root: &Path,
         c: &crate::Config,
@@ -761,7 +789,7 @@ mod runtime {
         let has_probe = c
             .caches
             .values()
-            .filter(|cache| cache.consumers.iter().any(|v| v == consumer))
+            .filter(|cache| crate::for_consumer(&cache.consumers, consumer))
             .flat_map(|cache| {
                 cache
                     .compatibility_inputs
@@ -841,20 +869,29 @@ mod runtime {
                     "E_CACHE_ATTEMPT: original result unknown or unbound; no redispatch; original {relative}"
                 ));
             }
-            if phase == "sealing" {
+            if matches!(
+                decision::resume_phase(&phase, false),
+                decision::ResumePhase::Maintain
+            ) {
                 state.maintain_originals(std::slice::from_ref(&id))?;
                 let status = state.producer_status(PRODUCER, &relative)?;
                 phase = status["records"][0]["phase"]
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
-                if phase == "sealing" {
+                if matches!(
+                    decision::resume_phase(&phase, true),
+                    decision::ResumePhase::Unfinished
+                ) {
                     return Err(format!(
                         "E_CACHE_ATTEMPT: original sealing unfinished; no redispatch; original {relative}"
                     ));
                 }
             }
-            if phase == "publishing" {
+            if matches!(
+                decision::resume_phase(&phase, true),
+                decision::ResumePhase::Publish
+            ) {
                 if !inventory(&root)?.resume(PRODUCER,&relative,json!({"request_sha256":digest(&request)?,"result":"result.json","completion":"confirmed"}))
                 .map_err(|error| publication_error(&relative, &error, result["error"].as_str()))? {
                     return Err("E_CACHE_ATTEMPT: unfinished publication unavailable".into());
@@ -883,7 +920,7 @@ mod runtime {
             return replay(&result);
         }
         // Retired/unrooted addresses cannot be used to repeat the same attempt.
-        if state.enrolled(&relative)? || directory.exists() {
+        if !decision::fresh_attempt(state.enrolled(&relative), || directory.exists())? {
             return Err(format!(
                 "E_CACHE_ATTEMPT: original unavailable or released; no redispatch; original {relative}"
             ));
@@ -961,9 +998,11 @@ mod runtime {
         .1
         .map_err(|error| decision::cache_attempt_failure_fragments(&relative, &error).concat())
     }
+    // verus-boundary 8ca4d7465e9171877f25e1afabacfb073978db81e94683df2553af027e69788c Render cache_publication_error_fragments for the host diagnostic.
     fn publication_error(relative: &str, publication: &str, original: Option<&str>) -> String {
         decision::cache_publication_error_fragments(relative, publication, original).concat()
     }
+    // verus-boundary 5f659443281c1bc02f9b0707e46676ec0557441be1c82a080651b63342d87811 Decode native result fields and propagate replay_cache_result.
     fn replay(result: &Value) -> Result<Value, String> {
         decision::replay_cache_result(
             result.get("plan"),
@@ -975,6 +1014,7 @@ mod runtime {
 
     /// Derive custody only from current command originals and verify the unchanged
     /// original plan. Recovery and seal never execute the command again.
+    // verus-boundary f483217da0d02dda0b64b92a1bc8c27a799cacacedb3ca14c630e93cbce2986c Resolve retained paths and owner receipts for same_attempt, accept_original and release_custody.
     pub(crate) fn validate(root: &Path, plan: &Value, release: bool) -> Result<(), String> {
         let mut attempts = std::collections::BTreeSet::new();
         for input in plan["inputs"]
@@ -1057,6 +1097,7 @@ mod runtime {
 
     /// Publish the existing external plan slot through the same retention owner.
     /// Its pending handoff root protects the attempt dependency until seal returns.
+    // verus-boundary 9be0feef4857f82c9fc023cd320b5eaec752ee331ed89ed756fc39bb33b48917 Supply the inventory and native plan bytes to publish_cache_plan.
     pub(crate) fn publish_plan(root: &Path, path: &str, plan: &Value) -> Result<bool, String> {
         let originals: Vec<String> = plan["inputs"]
             .as_object()
@@ -1118,6 +1159,7 @@ mod runtime {
         ).1
     }
 
+    // verus-boundary fc4e0fe7a70551b97e1c03cef428d1339a7135199bfd7dd615f79988ec8995f7 Supply filesystem and session operations to release_cache_plan.
     pub(crate) fn release_plan(root: &Path, path: &str, raw: &[u8]) -> Result<(), String> {
         let plan: Value = decode(raw)?;
         let has_originals = plan["inputs"]

@@ -5,6 +5,64 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub open spec fn safe_field(bytes: Seq<u8>, key: bool) -> bool {
+    (!key || bytes.len() > 0) && forall|i:int| 0 <= i < bytes.len() ==>
+        bytes[i] != 0 && (!key || bytes[i] != 61)
+}
+
+pub fn command_field(bytes: &[u8], key: bool) -> (ok: bool)
+    ensures ok == safe_field(bytes@, key),
+{
+    if key && bytes.len() == 0 { return false; }
+    let mut i = 0usize;
+    while i < bytes.len()
+        invariant i <= bytes.len(), !key || bytes.len() > 0,
+            forall|j:int| 0 <= j < i ==> bytes@[j] != 0 && (!key || bytes@[j] != 61),
+        decreases bytes.len() - i,
+    {
+        if bytes[i] == 0 || (key && bytes[i] == 61) { return false; }
+        i += 1;
+    }
+    true
+}
+
+pub fn command_limits(program: &[u8], timeout: u64, limit: usize) -> (ok: bool)
+    ensures ok == (program.len() > 0 && safe_field(program@, false)
+        && timeout > 0 && 0 < limit <= 67108864),
+{
+    program.len() > 0 && command_field(program, false) && timeout > 0 && limit > 0 && limit <= 67_108_864
+}
+
+pub enum ProgramPath { Absolute, Relative, Search }
+
+pub fn program_path(absolute: bool, slash: bool) -> (kind: ProgramPath)
+    ensures kind == if absolute { ProgramPath::Absolute }
+        else if slash { ProgramPath::Relative } else { ProgramPath::Search },
+{
+    if absolute { ProgramPath::Absolute }
+    else if slash { ProgramPath::Relative } else { ProgramPath::Search }
+}
+
+pub fn retain_session<T,E,F: FnOnce() -> Result<T,E>>(live: Option<T>, launch: F)
+    -> (result: Result<T,E>)
+    requires live.is_none() ==> launch.requires(()),
+    ensures match live { Some(owner) => result == Ok(owner), None => launch.ensures((), result) },
+{
+    match live { Some(owner) => Ok(owner), None => launch() }
+}
+
+pub fn complete_response(line: &[u8]) -> (ok: bool)
+    ensures ok == (line.len() > 0 && line@[line.len()-1] == 10),
+{
+    line.len() > 0 && line[line.len()-1] == b'\n'
+}
+
+pub fn limits_adopted(limits: Option<&bool>) -> (adopted: bool)
+    ensures adopted == (limits matches Some(value) && *value),
+{
+    matches!(limits, Some(value) if *value)
+}
+
 /// A missing policy suppresses startup. Every other failure retains the caller's error.
 pub fn open_if_configured<T, E, F: FnOnce() -> Result<T, E>>(
     policy: Result<(), Option<E>>, open: F,
@@ -32,6 +90,7 @@ pub fn open_if_configured<T, E, F: FnOnce() -> Result<T, E>>(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6ac10be103b37899b71100521bc830c8ad9ea8e6e64cb843d1e9be3661d7d7e0 Translate native symlink_metadata errors into the missing-policy input of open_if_configured.
 pub(crate) fn observe_policy<E>(
     path: &Path,
     error: impl FnOnce(std::io::Error) -> E,
@@ -61,7 +120,7 @@ pub struct Session {
     io: Rc<RefCell<Connection>>,
 }
 #[cfg(not(verus_keep_ghost))]
-thread_local! {
+::std::thread_local! {
     static ACTIVE: RefCell<BTreeMap<PathBuf, Weak<RefCell<Connection>>>> = RefCell::new(BTreeMap::new());
 }
 #[cfg(not(verus_keep_ghost))]
@@ -72,6 +131,7 @@ struct Connection {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Connection {
+    // verus-boundary 71f727d349baa2c82f22ecd80625818434b45ecb45234b494e3b56e0a08f16b4 Close the child stdin pipe and reap the owned process before dropping the last connection.
     fn drop(&mut self) {
         self.input.take();
         let _ = self.child.wait();
@@ -79,6 +139,7 @@ impl Drop for Connection {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7560717d2d97682c5c4bd75172e8255e96fe457627407986a84568ee12799631 Resolve the executable from process PATH and the native launcher directory.
 pub fn installed(name: &str) -> OsString {
     if std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
@@ -101,39 +162,43 @@ pub fn installed(name: &str) -> OsString {
 impl Session {
     /// The retention owner records read capabilities for the lifetime of one operation.
     /// Multiple requests on this host must use the same owner process.
+    // verus-boundary 3718b83e560adf5e0f0aeda73415939d2afad8a1d733b07710e6c9c91a94ce9a Obtain the host policy path and feed its metadata result into open_if_configured.
     pub fn scope(root: &Path) -> Result<Option<Self>, String> {
         let policy = crate::no_symlink_parents(root, ".chrono-harness/retention.json")?;
         open_if_configured(observe_policy(&policy, |error| error.to_string()), || {
             Self::open(root)
         })
     }
+    // verus-boundary aed4c9ffc1d4382b2695c6a6586b05242fa751955fc90ca7a69d36d5801ffbc9 Pass the canonical path's weak connection to retain_session and construct a native child and pipes on demand.
     pub fn open(root: &Path) -> Result<Self, String> {
         let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-        if let Some(io) = ACTIVE.with(|active| active.borrow().get(&root).and_then(Weak::upgrade)) {
-            return Ok(Self { io });
-        }
-        let mut child = Command::new(installed("chrono-harness"))
-            .arg("retained-artifacts-v1")
-            .current_dir(&root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|e| format!("start retained-artifacts-v1: {e}"))?;
-        let input = child.stdin.take();
-        let output = BufReader::new(child.stdout.take().unwrap());
-        let io = Rc::new(RefCell::new(Connection {
-            child,
-            input,
-            output,
-        }));
-        ACTIVE.with(|active| {
-            let mut active = active.borrow_mut();
-            active.retain(|_, entry| entry.strong_count() != 0);
-            active.insert(root, Rc::downgrade(&io));
-        });
-        Ok(Self { io })
+        let live = ACTIVE.with(|active| active.borrow().get(&root).and_then(Weak::upgrade));
+        retain_session(live, || {
+            let mut child = Command::new(installed("chrono-harness"))
+                .arg("retained-artifacts-v1")
+                .current_dir(&root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .map_err(|e| format!("start retained-artifacts-v1: {e}"))?;
+            let input = child.stdin.take();
+            let output = BufReader::new(child.stdout.take().unwrap());
+            let io = Rc::new(RefCell::new(Connection {
+                child,
+                input,
+                output,
+            }));
+            ACTIVE.with(|active| {
+                let mut active = active.borrow_mut();
+                active.retain(|_, entry| entry.strong_count() != 0);
+                active.insert(root, Rc::downgrade(&io));
+            });
+            Ok(io)
+        })
+        .map(|io| Self { io })
     }
+    // verus-boundary 12f0f5e776e7bf9836aa47e23f4b69dc3fb7567aa3602cf177159154fd05c557 Write and flush a JSON frame and pass the buffered line through complete_response before decoding.
     pub fn query<T: DeserializeOwned>(&self, query: Value) -> Result<T, String> {
         let mut io = self.io.borrow_mut();
         let input = io.input.as_mut().ok_or("original session closed")?;
@@ -146,15 +211,17 @@ impl Session {
         io.output
             .read_until(b'\n', &mut line)
             .map_err(|e| e.to_string())?;
-        if !line.ends_with(b"\n") {
+        if !complete_response(&line) {
             return Err("incomplete retained artifact response".into());
         }
         let data: Result<T, String> = crate::decode(&line)?;
         data
     }
+    // verus-boundary 585051550b88c9093113a3e26578a494b9d2cd4f4d01ef05e1e82f097d286b95 Encode a retention inventory request for the live service.
     fn fact<T: DeserializeOwned>(&self, fact: Value) -> Result<T, String> {
         self.query(json!({"operation":"inventory","fact":fact}))
     }
+    // verus-boundary f3caaea709dca7a83a5646d9c5c60a7a24b0919ffbf329dd664df7ff4a8867c4 Send the native launch path and identity to the retained-artifact verifier.
     pub fn launch(&self, path: &Path, sha256: &str) -> Result<(), String> {
         self.query(json!({"operation":"validate-launch","original":{"path":path,"sha256":sha256}}))
     }
@@ -168,6 +235,7 @@ pub struct Inventory {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Inventory {
+    // verus-boundary d42d6c8ca0847ef2f2bb9cc1cb94d31b2b6cc6fef5c3982c43d76821d9ce5d6f Decode the optional host adoption reply into native session and policy handles.
     pub fn adopted(root: &Path) -> Result<Option<Self>, String> {
         let Some(session) = Session::scope(root)? else {
             return Ok(None);
@@ -180,9 +248,11 @@ impl Inventory {
             policies,
         }))
     }
+    // verus-boundary b1243e73e9bf4c74e37e716ba4fb1d61007bd403cbfd238a85a94d77185dd1a7 Look up the producer in the deserialized BTreeMap for limits_adopted.
     pub fn has_terminal_limits(&self, id: &str) -> bool {
-        self.policies.get(id) == Some(&true)
+        limits_adopted(self.policies.get(id))
     }
+    // verus-boundary d8ed1577735d1abb4579c7472c0e6aed8b383bd548d84d35528af303a70d85a1 Read the rooted original from the inventory protocol.
     pub fn rooted_original(
         &self,
         producer: &str,
@@ -191,21 +261,26 @@ impl Inventory {
         self.session
             .fact(json!({"action":"rooted","producer":producer,"role":role}))
     }
+    // verus-boundary c0fc23838851e09dfa9115a25b2f189c1061cb0ca5dc26c66843c304e3b6ffc1 Read enrollment for a native inventory path.
     pub fn enrolled(&self, path: &str) -> Result<bool, String> {
         self.session.fact(json!({"action":"enrolled","path":path}))
     }
+    // verus-boundary ccb0b3925ba8a456990d795d0cfa68401bc8753b4bfc7b291cbdd4547d899911 Read the producer's recorded state through the inventory protocol.
     pub fn producer_status(&self, producer: &str, path: &str) -> Result<Value, String> {
         self.session
             .fact(json!({"action":"status","producer":producer,"path":path}))
     }
+    // verus-boundary 1b6de2d3d27e767bfb638731a807dfb74a3a844bcb70fd93d2bd4ee1e827a238 Submit original IDs to the retention owner's maintenance operation.
     pub fn maintain_originals(&self, ids: &[String]) -> Result<Value, String> {
         self.session.fact(json!({"action":"maintain","ids":ids}))
     }
+    // verus-boundary e0b155b59b5773951d04a22efd1e1116abe590cf87c9f187715267a590cd9a5a Submit the sealed outcome to the external owner for resumption.
     pub fn resume(&self, producer: &str, path: &str, outcome: Value) -> Result<bool, String> {
         self.session.fact(
             json!({"action":"resume-sealed","producer":producer,"path":path,"outcome":outcome}),
         )
     }
+    // verus-boundary f14aea6d8b3b3d837ed8c8347023fb0917dd191c1be0d0f20f9e7680a7dcae4d Request original publication evidence for the expected path, digest and byte length.
     pub fn published_original(
         &self,
         path: &str,
@@ -215,6 +290,7 @@ impl Inventory {
         self.session
             .fact(json!({"action":"published","path":path,"sha256":digest,"length":length}))
     }
+    // verus-boundary d8a362ea2c54b86457d090243388be679d8bec4720f83ed4569bb29195cd4814 Request membership evidence for the producer, member, digest and byte length.
     pub fn published_tree_member(
         &self,
         producer: &str,
@@ -225,17 +301,21 @@ impl Inventory {
     ) -> Result<bool, String> {
         self.session.fact(json!({"action":"member","producer":producer,"path":path,"member":member,"sha256":digest,"length":length}))
     }
+    // verus-boundary 02f757d2c7d368783e9195b94a08fd14f1335c2b96265f43fd2dd80bff2e6ec7 Send consumption of the named retained publication to its owner.
     pub fn consume(&self, id: &str) -> Result<(), String> {
         self.session.fact(json!({"action":"consume","id":id}))
     }
+    // verus-boundary 9b9a9ad30c9c48f9d6abf3adcc95914ee059462c798a4d02fd85e7275c0631e1 Send the role release to the retention owner.
     pub fn release(&self, role: &str) -> Result<(), String> {
         self.session
             .fact(json!({"action":"release-role","role":role}))
     }
+    // verus-boundary 2b5efb40e23714719dfa1b1300fdbf79d8c6a0f11c649ad38c4554add5622036 Fetch retained dependencies for the supplied path and originals.
     pub fn dependencies_paths(&self, path: &str, originals: &[String]) -> Result<(), String> {
         self.session
             .query(json!({"operation":"dependencies","path":path,"originals":originals}))
     }
+    // verus-boundary 0fc866b324e6a3df64e7943e086506791627a4faa76f74aad33361beafa3e07b Decode the native owner ticket and construct its filesystem handle.
     pub fn plan_rooted(
         self,
         producer: &str,
@@ -265,12 +345,15 @@ pub struct Publication {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Publication {
+    // verus-boundary dbfc085872b18b5a5a6afc0af08f69f0b2cc4d34f68e426962eab4195d1bfe27 Borrow the identifier assigned by the native retention service.
     pub fn id(&self) -> &str {
         &self.id
     }
+    // verus-boundary 0f6732c85e93a3339eb538d4a91e96093102b2247a452992ec75bfd27c95c000 Send the relative directory member to the owning session.
     pub fn create_directory(&self, path: &Path) -> Result<(), String> {
         self.session.query(json!({"operation":"create-directory-member","path":self.relative,"name":path.strip_prefix(&self.dir).map_err(|e|e.to_string())?}))
     }
+    // verus-boundary 6edb5bde1f5beb3529f5c633db0aea043ffad7e7938fabd7460521322fd42114 Reserve the member with the owner, exclusively create the file, write it and sync its bytes.
     pub fn write_file(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
         let target: PathBuf = self.session.query(
             json!({"operation":"reserve-directory-file","path":self.relative,
@@ -285,10 +368,12 @@ impl Publication {
             .and_then(|()| file.sync_all())
             .map_err(|e| e.to_string())
     }
+    // verus-boundary dd72187770fafa1c15ac6311e8faf8cf0dd6570a232a23467606906081510c3c Deliver the directory outcome over the native owner protocol.
     pub fn complete_sealed(self, outcome: Value) -> Result<(), String> {
         self.session
             .query(json!({"operation":"seal-directory","path":self.relative,"outcome":outcome}))
     }
+    // verus-boundary 510bbdf133e5eba48437fec6efee432f7ec0690ff443158a25ce18d6bd48f39e Send the retained command and its expected identity to the native executor.
     pub fn execute(
         &self,
         member: &str,
@@ -299,6 +384,7 @@ impl Publication {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f21b0e70000899f475960f86f9be89f6abcf6a9965b9c9a6f51f71f1cf1f98d8 Serialize the original UTF-8 bytes and outcome into the optional host retention session.
 pub fn publish_final(
     root: &Path,
     producer: &str,
@@ -325,33 +411,34 @@ pub struct CommandSpec {
 }
 #[cfg(not(verus_keep_ghost))]
 impl CommandSpec {
+    // verus-boundary 4c477c63361411a7bb29c8ed0da2e2e93ae4121d53486ea5506ae6f7ee7af037 Enumerate native argv and environment bindings through command_field and command_limits.
     pub fn validate(&self) -> Result<(), String> {
-        if self.program.is_empty()
-            || self.program.contains('\0')
-            || self.args.iter().any(|a| a.contains('\0'))
-            || self
-                .env
-                .iter()
-                .any(|(k, v)| k.is_empty() || k.contains(['=', '\0']) || v.contains('\0'))
-            || self.timeout_seconds == 0
-            || self.output_limit_bytes == 0
-            || self.output_limit_bytes > 67_108_864
+        if !command_limits(
+            self.program.as_bytes(),
+            self.timeout_seconds,
+            self.output_limit_bytes,
+        ) || self
+            .args
+            .iter()
+            .any(|a| !command_field(a.as_bytes(), false))
+            || self.env.iter().any(|(k, v)| {
+                !command_field(k.as_bytes(), true) || !command_field(v.as_bytes(), false)
+            })
         {
             return Err("invalid command/bounds".into());
         }
         Ok(())
     }
+    // verus-boundary 78b4f3dfa109b191d76ad1d25995b09afc111b0c82c05cfd3ef64608606bc3f3 Look up regular files on the native search path selected by program_path.
     pub fn program(&self, root: &Path) -> Result<PathBuf, String> {
         let p = Path::new(&self.program);
         let search = self.env.get("PATH").map(String::as_str).unwrap_or("");
-        let found = if p.is_absolute() {
-            Some(p.to_owned())
-        } else if self.program.contains('/') {
-            Some(root.join(p))
-        } else {
-            std::env::split_paths(search)
+        let found = match program_path(p.is_absolute(), self.program.contains('/')) {
+            ProgramPath::Absolute => Some(p.to_owned()),
+            ProgramPath::Relative => Some(root.join(p)),
+            ProgramPath::Search => std::env::split_paths(search)
                 .map(|dir| root.join(dir).join(p))
-                .find(|path| path.is_file())
+                .find(|path| path.is_file()),
         };
         found
             .filter(|path| path.is_file())
@@ -366,18 +453,21 @@ pub struct Original {
     pub sha256: String,
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 53cc0d53e4428832119c6f90b021a25a4d91d7167d95374af1463dfec02be2f7 Read original UTF-8 text over the owner's retained transport.
 pub fn read_original(root: &Path, o: &Original) -> Result<Vec<u8>, String> {
     let text: String =
         Session::open(root)?.query(json!({"operation":"read-original","original":o}))?;
     Ok(text.into_bytes())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e25faa1f3d3812aa0edf4910bcb340f2124f0dfd97c40c22b32d81b9dcba8155 Read device and inode numbers with the Unix metadata API.
 pub fn identity(path: &Path) -> Result<String, String> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     Ok(format!("{}:{}:directory", meta.dev(), meta.ino()))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 900ad5e0a72f51d2b22ad3ae5b8afaab2c05fecca4185d6f43b189100dcaf091 Combine native pid, clock and atomic counter into a host scratch path.
 pub fn unique_path(store: &Path) -> Result<PathBuf, String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);

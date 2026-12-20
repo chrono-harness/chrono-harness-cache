@@ -15,6 +15,14 @@
       "root": "crates/cache",
       "test_project": "cache-tests",
       "actions": {
+        "validate_contracts": {
+          "operation": "validate.cache-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json"
+          ]
+        },
         "verify_planner": {
           "operation": "verify.cache-planner",
           "tool": "verus",
