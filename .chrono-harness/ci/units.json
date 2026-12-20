@@ -96,7 +96,6 @@
       "promotions": {
         "main": "dev"
       },
-      "baseline_tool_recipe": ".config/mise/conf.d/chrono-harness.toml",
       "baseline_unit_originals": {
         "cache": {
           "commit": "3dd2495fa3553b7fb23d050bc6c95c5dc4576ec5",

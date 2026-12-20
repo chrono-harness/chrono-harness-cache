@@ -5,9 +5,7 @@
   "registration_program": "chrono-judge-registration",
   "remote": "origin",
   "git": {
-    "program": "git",
-    "expected_version": null,
-    "sha256": null
+    "program": "git"
   },
   "environment": {
     "inherit": [

@@ -4,23 +4,23 @@ runs:
   using: composite
   steps:
     - id: ci
-      uses: chrono-harness/chrono-harness-ci@1f4e210443392b99333cb1fa3bf4cd0f08945fcc
+      uses: chrono-harness/chrono-harness-ci@b3f18c1e5c815e317e5dd85676b550d76eb9e19f
     - id: host-bootstrap
-      uses: chrono-harness/chrono-harness-host-bootstrap@2dcaa6dee860d469a62687502001c35b29fa8610
+      uses: chrono-harness/chrono-harness-host-bootstrap@80e1872b999f728b905936ae71cd47add10e69c3
     - id: runner
-      uses: chrono-harness/chrono-harness-runner@e379815ddcb0a356190fd6e31f333948ea328cc2
+      uses: chrono-harness/chrono-harness-runner@6824d973479d41c420d4614ad84b8ea89c88376c
     - id: worktree
-      uses: chrono-harness/chrono-harness-worktree@711abdd9a9f6d9a8f9a9bdeac02b90cf40637168
+      uses: chrono-harness/chrono-harness-worktree@27e03acb989702fd3581b946b91a9826274d72e5
     - id: diagnostics
       uses: chrono-harness/chrono-harness-diagnostics@8ae158300cf76402585229d8d07f8c1b46bed1f0
     - id: judge-ci
-      uses: chrono-harness/chrono-harness-judge-ci@2e40592399b281d1a4a83ee34522e67c31b489d2
+      uses: chrono-harness/chrono-harness-judge-ci@d654e2f626b96e39ae6be691518f458da684cd33
     - id: judge-routes
-      uses: chrono-harness/chrono-harness-judge-routes@14014b7ee8f43a8d8b2cecba1c780a74660774d8
+      uses: chrono-harness/chrono-harness-judge-routes@dbe831d246ee7a2cf933f6dcd05a890fbd237d64
     - id: judge-registration
-      uses: chrono-harness/chrono-harness-judge-registration@01e39c6c8e3dff6dd993910b6cbb764b8a399d42
+      uses: chrono-harness/chrono-harness-judge-registration@395019c118bfec95facc880d27c6417f69b92d79
     - id: judge-projects
-      uses: chrono-harness/chrono-harness-judge-projects@4c47a543db7a165e0078ec5936fd590a284498d2
+      uses: chrono-harness/chrono-harness-judge-projects@38700c73e9f595033d6eb4f7e69a3f469a5c9371
     - id: judge-filemap
       uses: chrono-harness/chrono-harness-judge-filemap@bc8af3c70f6bec0772062f8518c92bb56491d954
     - id: judge-cost
@@ -28,7 +28,7 @@ runs:
     - id: judge-mixed
       uses: chrono-harness/chrono-harness-judge-mixed@fa10994a5a2597eb4e0a2958561b54515c28f845
     - id: judge-workflow
-      uses: chrono-harness/chrono-harness-judge-workflow@90fdc4dc5732c2f1370b0e6a4da5aa4d7bf837f4
+      uses: chrono-harness/chrono-harness-judge-workflow@747d8c1cb9d323466dc2ac54d6007d2e84290c5e
     - shell: bash
       env:
         CI_EXECUTABLE: ${{ steps.ci.outputs.executable }}

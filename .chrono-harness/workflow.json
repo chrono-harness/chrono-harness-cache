@@ -34,6 +34,19 @@
     "evidence": ".chrono-harness/state/integration.json"
   },
   "retirements": [],
-  "migrations": [],
+  "migrations": [
+    {
+      "from_version": 4,
+      "to_version": 5,
+      "mappings": [],
+      "reason": "Keep tool and input IDs. Current checks observe installed tools and preserve historical declarations as data."
+    },
+    {
+      "from_version": 1,
+      "to_version": 2,
+      "mappings": [],
+      "reason": "Keep judge IDs and paths. Record the executed images and version probes in the current run."
+    }
+  ],
   "historical_profiles": []
 }
