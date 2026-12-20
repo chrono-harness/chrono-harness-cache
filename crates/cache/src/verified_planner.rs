@@ -8,17 +8,17 @@ use vstd::prelude::*;
 use vstd::string::StringSliceAdditionalSpecFns;
 
 #[cfg(verus_keep_ghost)]
-#[path = "main.rs"]
-mod binary;
-#[cfg(verus_keep_ghost)]
-#[path = "../examples/prepare-cargo.rs"]
-mod prepare_binary;
-#[cfg(verus_keep_ghost)]
 #[path = "archive.rs"]
 mod archive;
 #[cfg(verus_keep_ghost)]
+#[path = "main.rs"]
+mod binary;
+#[cfg(verus_keep_ghost)]
 #[path = "files.rs"]
 mod files;
+#[cfg(verus_keep_ghost)]
+#[path = "../examples/prepare-cargo.rs"]
+mod prepare_binary;
 #[cfg(verus_keep_ghost)]
 #[path = "record_stage.rs"]
 mod record_stage;
