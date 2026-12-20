@@ -41,6 +41,7 @@ struct Sink {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Sink {
+    // verus-boundary 7562533f82f235602114dba025cc9a0b83f85d36bfcf51bc430f945687563e82 Drop the native pipe and wait for the diagnostics child.
     fn drop(&mut self) {
         self.writer.take();
         let _ = self.child.wait();
@@ -48,6 +49,7 @@ impl Drop for Sink {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Sink {
+    // verus-boundary ef440f2207d28fd51fe70a45af5383847a0f84dad61f2af2c73a148d252f1185 Spawn the diagnostics process, attach its pipes and read its ready frame.
     fn open(root: &Path, operation: &str) -> io::Result<Self> {
         let mut child = Command::new(installed("chrono-diagnostics"))
             .arg("cli-events-v1")
@@ -69,6 +71,7 @@ impl Sink {
         }
         Ok(sink)
     }
+    // verus-boundary 69d0f1971565015d74a76c639a339b9ae29b72574c3de32307d058b5a3531326 Encode the event to the diagnostics pipe and flush the complete frame.
     fn event(&mut self, message: Value) -> io::Result<()> {
         let input = self
             .writer
@@ -78,6 +81,7 @@ impl Sink {
         input.write_all(b"\n")?;
         input.flush()
     }
+    // verus-boundary 39104bd01ff5febef86b09209f9a78bd281de2c46afa462ba2cdabf2556d326b Wait on the child and supply its status to diagnostics_exit.
     fn finish(mut self, exit: u8) -> io::Result<u8> {
         self.event(json!({"exit_code":exit}))?;
         self.writer.take();
@@ -87,11 +91,13 @@ impl Sink {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2cf43e4d76963b2ba8f21699ef92abca9d5ff72009a187d80ba43e7a1d653717 Read the locale from the host environment.
 fn chinese() -> bool {
     std::env::var_os("CHRONO_CLI_LOCALE").is_some_and(|value| value == "zh-CN")
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 02a3f922c728911c9e73a8ddc967afcd6637a14abc2829903dac6adce439b841 Render localized command errors without translating JSON diagnostics.
 fn guidance(error: &str) -> &str {
     if !chinese() || error.starts_with('{') {
         return error;
@@ -117,6 +123,7 @@ fn guidance(error: &str) -> &str {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0bee4ff28081afe4cefc165890d8834e85c91bc7c33b1bdd61b7139e6b24ac6c Render usage and recovery instructions for the current host locale.
 fn help() -> String {
     let (intro, recovery) = if chinese() {
         (
@@ -149,6 +156,7 @@ CHRONO_CLI_LOCALE=en|zh-CN\n"
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2ea9f23675a3b056898749002e551888da69f4bf31e45f78868a6de35ddaf0fd Pass OS arguments to argument and help_request and connect output and finish_business to the native tracing and stdio sinks.
 fn drive(args: &[OsString], sink: &mut Option<Sink>) -> io::Result<u8> {
     let mut decoded = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
@@ -169,9 +177,10 @@ fn drive(args: &[OsString], sink: &mut Option<Sink>) -> io::Result<u8> {
     let run = || {
         let (written, result) = decision::output(
             Ok(()),
-            match decoded.as_slice() {
-                [flag] if flag == "--help" || flag == "-h" => Ok(help()),
-                _ => crate::dispatch(&decoded),
+            if decision::help_request(&decoded) {
+                Ok(help())
+            } else {
+                crate::dispatch(&decoded)
             },
             |_, output| {
                 let mut stdout = io::stdout().lock();
@@ -217,6 +226,7 @@ fn drive(args: &[OsString], sink: &mut Option<Sink>) -> io::Result<u8> {
     decision::finish_business(result, |error| writer.event(json!({"diagnostic":error})))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c12a0e6678127434b0fd4f121a7f582d81556e6ca3b591a489eb6176b26f0ff1 Resolve the OS host-root argument or the process working directory.
 fn host(args: &[OsString]) -> io::Result<PathBuf> {
     args.get(1..)
         .unwrap_or_default()
@@ -226,13 +236,15 @@ fn host(args: &[OsString]) -> io::Result<PathBuf> {
         .unwrap_or_else(std::env::current_dir)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6613ce207710c9e723a10b6402a1c3e06103ed1ad45c3819af7a70aa3e69fa95 Read the command name from native argv without lossy conversion.
 fn operation(args: &[OsString]) -> &str {
     args.get(1).and_then(|arg| arg.to_str()).unwrap_or("")
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9a47df044593844daad58e243ac4196f8f0d769029a6820fa1e11e398923319e Connect preparation_request, open_if_configured and finish_if_open to OS arguments and the diagnostics process.
 pub fn main() -> u8 {
     let args: Vec<_> = std::env::args_os().collect();
-    if operation(&args) == "prepare-cargo-v1" {
+    if decision::preparation_request(operation(&args)) {
         return crate::verified_planner::prepare_cargo::run(
             std::ffi::OsStr::new(".chrono-harness/ci/prepare-cargo"),
             &args[2..],

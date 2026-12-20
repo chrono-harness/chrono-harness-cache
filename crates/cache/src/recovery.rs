@@ -1788,6 +1788,7 @@ use serde_json::{Value, json};
 use std::{fs, io::Write, path::Path};
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2206bf1b0e9475e1af85306a1e7df87e810b294f199eba554ec602e0ae4dfa7f Borrow restore key strings from the deserialized cache entry.
 fn restore_prefixes(cache: &Value) -> Vec<Option<&str>> {
     cache["restore_keys"]
         .as_array()
@@ -1798,6 +1799,7 @@ fn restore_prefixes(cache: &Value) -> Vec<Option<&str>> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 718b4e48a1d90a1cfcc347ea235956f28a250325dd077ed91abb33eb2145d0db Publish original bytes to the retained filesystem with exclusive creation.
 fn publish_once(root: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
     let destination = crate::files::prepare_publication(root, path)?;
     fs::OpenOptions::new()
@@ -1809,6 +1811,7 @@ fn publish_once(root: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f453e6ab69e57a4ba1257a11216469928b7623eb24054ec7a25b9747904098cc Obtain the retained plan bytes and decode the JSON document.
 fn retained(root: &Path, plan_path: &str) -> Result<(prepared::Original, Value), String> {
     let directory = plan_path
         .rsplit_once('/')
@@ -1825,6 +1828,7 @@ fn retained(root: &Path, plan_path: &str) -> Result<(prepared::Original, Value),
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3be04abb10feec0f68cdca5ccc74b434095412e116e560b9c3335adaf82c64ec Supply JSON, native retention and filesystem operations to parse_recovery_options, admit_recovery_replay, preflight_recovery, run_recovery_removals, run_recovery_refreshes and finalize_recovery.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let options = parse_recovery_options(args)?;
     let root = fs::canonicalize(options.required(&RecoveryOption::HostRoot)?)

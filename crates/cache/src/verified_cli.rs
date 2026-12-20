@@ -44,6 +44,24 @@ pub fn cache_command(name: Option<&str>) -> (out: CacheCommand)
     }
 }
 
+pub fn help_request(args: &[String]) -> (help: bool)
+    ensures help == (args.len() == 1 && (args@[0]@ == "--help"@ || args@[0]@ == "-h"@)),
+{
+    args.len() == 1 && (args[0].as_str() == "--help" || args[0].as_str() == "-h")
+}
+
+pub fn preparation_request(command: &str) -> (prepare: bool)
+    ensures prepare == (command@ == "prepare-cargo-v1"@),
+{
+    command == "prepare-cargo-v1"
+}
+
+pub fn launch_error(missing: bool) -> (code: u8)
+    ensures code == if missing { 127int } else { 126int },
+{
+    if missing { 127 } else { 126 }
+}
+
 pub fn prepare_entry<T, F: FnOnce(T) -> u8>(script: Option<T>, run: F) -> (code: u8)
     requires forall|s:T| script == Some(s) ==> run.requires((s,)),
     ensures match script { None => code == 2, Some(s) => run.ensures((s,), code) },
@@ -79,6 +97,41 @@ pub fn prepared(stage: CargoPreparation, code: u8) -> (next: Result<CargoPrepara
         RunnerCheck => RunnerLink, RunnerLink => Environment, Environment => Rustup,
         Rustup | Done => Done,
     })
+}
+
+/// Every earlier stage completed successfully before a nonzero exit is returned.
+pub fn run_preparation<F: Fn(CargoPreparation) -> u8>(run: F) -> (code: u8)
+    requires forall|stage:CargoPreparation| run.requires((stage,)),
+    ensures code == 0 ==> forall|stage:CargoPreparation| preparation_index(stage) < 7
+        ==> run.ensures((stage,), 0u8),
+        code != 0 ==> exists|stage:CargoPreparation| preparation_index(stage) < 7
+            && run.ensures((stage,), code)
+            && forall|earlier:CargoPreparation| preparation_index(earlier) < preparation_index(stage)
+                ==> run.ensures((earlier,), 0u8),
+{
+    let mut stage = CargoPreparation::Directory;
+    while !matches!(stage, CargoPreparation::Done)
+        invariant forall|s:CargoPreparation| run.requires((s,)),
+            forall|s:CargoPreparation| preparation_index(s) < preparation_index(stage)
+                ==> run.ensures((s,), 0u8),
+        decreases 7 - preparation_index(stage),
+    {
+        let exit = run(stage);
+        match prepared(stage, exit) {
+            Err(error) => {
+                assert(run.ensures((stage,), error));
+                return error;
+            }
+            Ok(next) => {
+                assert forall|s:CargoPreparation| preparation_index(s) < preparation_index(next)
+                    implies run.ensures((s,), 0u8) by {
+                    if preparation_index(s) == preparation_index(stage) { assert(s == stage); }
+                }
+                stage = next;
+            }
+        }
+    }
+    0
 }
 
 /// 宿主解码 UTF-8；非法参数保留其原字节及两个坐标。

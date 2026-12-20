@@ -8,6 +8,48 @@ use super::text::exec_same_text;
 use crate::verified_planner::text::exec_same_text;
 
 verus! {
+pub open spec fn hex_digit(c: u8) -> bool { 48 <= c <= 57 || 97 <= c <= 102 }
+
+pub fn fingerprint(bytes: &[u8]) -> (ok: bool)
+    ensures ok == (bytes.len() == 64 && forall|i:int| 0 <= i < 64 ==> hex_digit(#[trigger] bytes@[i])),
+{
+    if bytes.len() != 64 { return false; }
+    let mut i = 0usize;
+    while i < bytes.len()
+        invariant i <= bytes.len() == 64, forall|j:int| 0 <= j < i ==> hex_digit(#[trigger] bytes@[j]),
+        decreases bytes.len()-i,
+    {
+        let c = bytes[i];
+        if !(b'0' <= c && c <= b'9' || b'a' <= c && c <= b'f') { return false; }
+        i += 1;
+    }
+    true
+}
+
+pub enum Member { InvalidManifest, InvalidType, Accept }
+
+pub fn member(count: u64, named: bool, regular: bool, size: u64, limit: u64) -> (action: Member)
+    ensures action == if count == 0 && !(named && regular && 0 < size <= limit) {
+        Member::InvalidManifest
+    } else if !regular { Member::InvalidType } else { Member::Accept },
+{
+    if count == 0 && !accepts_manifest(named, regular, size, limit) { Member::InvalidManifest }
+    else if !regular { Member::InvalidType } else { Member::Accept }
+}
+
+pub fn accepted_group<T>(compatible: bool, id: T, absent: Vec<String>) -> (out: Option<(T,Vec<String>)>)
+    ensures out == if compatible { Some((id,absent)) } else { None },
+{
+    if compatible { Some((id,absent)) } else { None }
+}
+
+pub fn same_created_entry(device: u64, inode: u64, expected_device: u64, expected_inode: u64)
+    -> (ok: bool)
+    ensures ok == (device == expected_device && inode == expected_inode),
+{
+    device == expected_device && inode == expected_inode
+}
+
 enum InstallLock {
     Blocking,
     Try,
@@ -75,8 +117,7 @@ pub fn publish_archive<A, V, E, P: FnOnce(A) -> Result<V, E>>(
 #[cfg(not(verus_keep_ghost))]
 mod native {
     use super::{
-        InstallLock, accepts_manifest, complete_member, group_compatible, publish_archive,
-        select_install_lock,
+        InstallLock, complete_member, group_compatible, publish_archive, select_install_lock,
     };
     use crate::files::{file_identity, relative_path};
     use flate2::{Compression, GzBuilder};
@@ -109,6 +150,7 @@ mod native {
 
     type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+    // verus-boundary 1f9c40aea67fd1081e1aed29f374066dc23b7a7dfac6d3f94a85f75c3c4bde59 Check native slash-separated path components after accepts_relative validation.
     pub(crate) fn admit_name(path: &str) -> Result<()> {
         relative_path(path)?;
         if path.split('/').any(|part| part.is_empty() || part == ".") {
@@ -117,13 +159,9 @@ mod native {
         Ok(())
     }
 
+    // verus-boundary 6b64bc0eac7c73531dbeb870a1e7811e395d7628dd7c992bb41626595d4c838b Feed the request into fingerprint, then check the native path and group indexes for duplicate or colliding names.
     fn validate(request: &Request) -> Result<()> {
-        if request.fingerprint.len() != 64
-            || !request
-                .fingerprint
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        {
+        if !super::fingerprint(request.fingerprint.as_bytes()) {
             return Err("expected a lowercase SHA-256 fingerprint".into());
         }
         admit_name(&request.manifest_path)?;
@@ -153,6 +191,7 @@ mod native {
         Ok(())
     }
 
+    // verus-boundary 74aef3c1f2d686f43d68f37c5e6c6a202163b1a9aa3cfa73a7359b43366d310b Walk the native descriptor tree via openat with no-follow flags.
     pub(crate) fn open_member(root: &File, name: &str) -> Result<File> {
         let mut dir = root.try_clone()?;
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
@@ -168,6 +207,7 @@ mod native {
         Ok(dir)
     }
 
+    // verus-boundary d8d0b15d0b8d595696670e2564d47544a8b9d37b376552210cb8dafa8d5ccabc Read native device, inode, timestamps and lengths for complete_member.
     pub(crate) fn identity(file: &Metadata) -> (u64, u64, i64, i64, i64, i64) {
         (
             file.dev(),
@@ -179,6 +219,7 @@ mod native {
         )
     }
 
+    // verus-boundary 5ab19c2276d7eb28e991d999eb79a729a74c9a1ce2bfbf68bb290080a3713eff Construct the deterministic tar header through the native archive library.
     fn header(size: u64, mode: u32) -> Header {
         let mut header = Header::new_ustar();
         header.set_size(size);
@@ -190,6 +231,7 @@ mod native {
         header
     }
 
+    // verus-boundary f53b17bc6e777ec3391892393b914f0cfd66c6f4578b22c4f0f3bee08d876df6 Stream a regular file and supply its before and after metadata to complete_member.
     fn append<W: Write>(tar: &mut Builder<W>, root: &File, name: &str) -> Result<()> {
         let input = open_member(root, name)?;
         let before = input.metadata()?;
@@ -214,6 +256,7 @@ mod native {
         Ok(())
     }
 
+    // verus-boundary a185d2d3009b8de12af6214cc9af7c18768896a74f252d7b55f491a704095b9a Stream manifest and selected group files through the tar and gzip encoders.
     fn write_groups(
         request: &Request,
         root: &File,
@@ -250,6 +293,7 @@ mod native {
         Ok(sizes)
     }
 
+    // verus-boundary 983b06e91a6eab5b2d8e776d4844a938101132450c0ffa4a4689eee970b2a06a Provide the temporary file and destination rename to publish_archive.
     fn pack(root: &Path, output: &Path, request: Request) -> Result<String> {
         validate(&request)?;
         let dir = File::from(open(
@@ -282,6 +326,7 @@ mod native {
         manifest_max_bytes: u64,
     }
 
+    // verus-boundary 6e3160ba958c1e9d5419c7c48cb8c9aeddf01f6fd9e7de3cb784fcc89f29636e Read tar headers into member, perform exclusive writes and consume the gzip footer.
     fn stage_files(archive: &mut File, directory: &Path, request: &UnpackRequest) -> Result<u64> {
         archive.rewind()?;
         let mut decoder = flate2::read::GzDecoder::new(archive);
@@ -293,18 +338,20 @@ mod native {
             admit_name(&name)?;
             let regular = entry.header().entry_type() == tar::EntryType::Regular;
             let size = entry.size();
-            if count == 0
-                && !accepts_manifest(
-                    name == request.manifest_path,
-                    regular,
-                    size,
-                    request.manifest_max_bytes,
-                )
-            {
-                return Err("missing or invalid cache archive manifest".into());
-            }
-            if !regular {
-                return Err(format!("unexpected archive member type: {name}").into());
+            match super::member(
+                count,
+                name == request.manifest_path,
+                regular,
+                size,
+                request.manifest_max_bytes,
+            ) {
+                super::Member::InvalidManifest => {
+                    return Err("missing or invalid cache archive manifest".into());
+                }
+                super::Member::InvalidType => {
+                    return Err(format!("unexpected archive member type: {name}").into());
+                }
+                super::Member::Accept => {}
             }
             let output = directory.join(name);
             fs::create_dir_all(output.parent().ok_or("missing archive member directory")?)?;
@@ -325,6 +372,7 @@ mod native {
         Ok(count)
     }
 
+    // verus-boundary 7a54b6b19e9a06104627df6e4ea89d59c5c35ee467d7e0e4369ee5371150f780 Verify the captured archive bytes and supply staged files to publish_archive.
     fn unpack(input: &Path, output: &Path, request: UnpackRequest) -> Result<String> {
         admit_name(&request.manifest_path)?;
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
@@ -370,6 +418,7 @@ mod native {
         groups: Vec<Group>,
     }
 
+    // verus-boundary 22b02f809a120b2c9fbababdd9c6f046c5c39a0460b08e55eb7cbb7d55afdfc5 Construct the Unix directory open flags for no-follow traversal.
     fn directory_flags() -> OFlags {
         OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW
     }
@@ -381,6 +430,7 @@ mod native {
         directory: bool,
     }
 
+    // verus-boundary b9fcff623dcca23458786908ba5750c0eaecbfbd40117015e5672576ab3dce44 Pass device and inode observations to same_created_entry before unlinkat cleanup.
     fn rollback(target: &File, created: &[Created]) -> Result<()> {
         use rustix::fs::{AtFlags, statat, unlinkat};
         for entry in created.iter().rev() {
@@ -393,7 +443,12 @@ mod native {
                 Err(rustix::io::Errno::NOENT) => continue,
                 Err(err) => return Err(err.into()),
             };
-            if live.st_dev as u64 != entry.device || live.st_ino as u64 != entry.inode {
+            if !super::same_created_entry(
+                live.st_dev as u64,
+                live.st_ino as u64,
+                entry.device,
+                entry.inode,
+            ) {
                 continue;
             }
             let flag = if entry.directory {
@@ -415,6 +470,7 @@ mod native {
         Ok(())
     }
 
+    // verus-boundary f61b1a44d2d57a1b4e323bf1d30c08212c2cdf05757d2ad3de42f7ca5c86a36b Open or create the native parent chain and retain ownership coordinates for rollback.
     fn open_parents(
         root: &File,
         parent: &str,
@@ -458,6 +514,7 @@ mod native {
         Ok(Some(dir))
     }
 
+    // verus-boundary c5e73610170d19f7acc9c0f6d2128a9b801fe1ae67b614e517d8036ba3d4a49a Compare two opened files with native metadata and buffered reads.
     fn same_bytes(left: &mut File, right: &mut File) -> Result<bool> {
         use sha2::{Digest, Sha256};
         if left.metadata()?.len() != right.metadata()?.len() {
@@ -470,6 +527,7 @@ mod native {
         Ok(local.0.finalize() == staged.0.finalize())
     }
 
+    // verus-boundary 017fdc9e9b88098d57a9d54a81a90aad17f42348966d88603298c25b867028cb Split the already admitted Unix path into parent and basename for openat.
     fn split_name(path: &str) -> (&str, &str) {
         path.rsplit_once('/').unwrap_or(("", path))
     }
@@ -480,6 +538,7 @@ mod native {
         Conflict,
     }
 
+    // verus-boundary fb10d8f7084c720bfd0714c685c580b580c41a6c04c5967b3908c0372abbb908 Read the target directory entry and compare an opened regular file with the staged source.
     fn observe(target: &File, path: &str, source: &mut File) -> Result<Existing> {
         use rustix::fs::{AtFlags, FileType, statat};
         let (parent, name) = split_name(path);
@@ -508,6 +567,7 @@ mod native {
         }
     }
 
+    // verus-boundary 1390bb46ed45522ac0df11d3574fc68671f7ba992a7392233daef98a667ba392 Install missing files through native exclusive handles and retain their device and inode.
     fn install_missing(
         stage: &File,
         target: &File,
@@ -536,6 +596,7 @@ mod native {
         Ok(())
     }
 
+    // verus-boundary 01058e3bd45a61032140ffc7d48ff10f59f213f84fbf2437c52894619cd75d0f Hold the native target lock while group_compatible and accepted_group select staged members and rollback handles failed writes.
     fn install_groups(
         stage: &Path,
         target: &Path,
@@ -581,8 +642,8 @@ mod native {
                     absent.push(path);
                 }
             }
-            if compatible {
-                accepted.push(group.id);
+            if let Some((id, absent)) = super::accepted_group(compatible, group.id, absent) {
+                accepted.push(id);
                 missing.extend(absent);
             }
         }
@@ -596,6 +657,7 @@ mod native {
         Ok(format!("{result}\n"))
     }
 
+    // verus-boundary 958aa1ed37eddaf98458cb0ba63904b632cb1e914fe0f1ec8d8a8ef449420731 Decode the install request and obtain the requested filesystem lock via select_install_lock.
     pub(super) fn install_command(args: &[String]) -> Result<String> {
         let lock = select_install_lock(args).ok_or(
             "expected install-groups --stage DIRECTORY --host-root DIRECTORY [--try-lock]",
@@ -608,6 +670,7 @@ mod native {
         )
     }
 
+    // verus-boundary 0515404b427645d07e7c472c0a0bf241548e597d28046c4e6534c1e9b085c651 Decode native argument paths and stdin into the unpack request.
     pub(super) fn unpack_command(args: &[String]) -> Result<String> {
         let [archive, source, dest, output] = args else {
             return Err("expected unpack-files --archive ARCHIVE --output DIRECTORY".into());
@@ -622,6 +685,7 @@ mod native {
         )
     }
 
+    // verus-boundary d8c593b3a61c0edd18cbc26aba332c8ae4277128a27ce2f421ef2e432670fcf5 Decode native argument paths and stdin into the pack request.
     pub(super) fn dispatch(args: &[String]) -> Result<String> {
         let [host, root, destination, output] = args else {
             return Err("expected pack-files --host-root DIR --output ARCHIVE".into());
@@ -638,16 +702,19 @@ mod native {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 33ba15a7668fe99d99fc8be2b0ea839d152a4b5f9e9cc2b6b4b5af6b210fa7ec Render the native tar writer error for the CLI.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     native::dispatch(args).map_err(|e| e.to_string())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1ab95c745015027bde49d7b764dce9c530187ef6c0e19ffefd79b1a89ca3181f Render the native unpack error for the CLI.
 pub(crate) fn unpack(args: &[String]) -> Result<String, String> {
     native::unpack_command(args).map_err(|e| e.to_string())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9644d1e928610bce83e3baedd61319b21971b204c90342431bfd00fc51d0d005 Render the native installation error for the CLI.
 pub(crate) fn install(args: &[String]) -> Result<String, String> {
     native::install_command(args).map_err(|e| e.to_string())
 }

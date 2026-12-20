@@ -2169,6 +2169,16 @@
       "kind": "runtime-input",
       "from": "environment:RUNNER_TEMP",
       "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-judge-registration",
+      "to": "project:cache"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-registration",
+      "to": "project:cache"
     }
   ],
   "cost_models": {
@@ -2189,6 +2199,7 @@
   "execution_plans": {
     "test:cache-tests": {
       "operations": [
+        "validate.cache-contracts",
         "verify.cache-planner",
         "verify.cache-freshness",
         "verify.cache-planner-tests",

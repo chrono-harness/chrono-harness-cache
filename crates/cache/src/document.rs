@@ -43,6 +43,7 @@ pub fn decode_document<P, J, V, E, C, D>(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9f80d9b4f3813d7e84ef1744ddf80f0338ea488e55d5427c21ac06e38c5a73b3 Decode JSON with the duplicate-aware deserializer and apply duplicate_diagnostic to the parser's location text.
 fn strict_json(bytes: &[u8]) -> Result<serde_yaml_ng::Value, String> {
     serde_json::from_slice(bytes).map_err(|error: serde_json::Error| {
         let message = error.to_string();
@@ -59,6 +60,7 @@ fn strict_json(bytes: &[u8]) -> Result<serde_yaml_ng::Value, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 76914e2bab6a0ce6ef14a720ecb175fb616eb86706a72f855a000102b701c67e Supply the native Serde conversion and typed decoder to decode_document.
 pub fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     decode_document(
         strict_json(bytes),

@@ -60,11 +60,13 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 64dc7c2a385c8588954869cc40fc89cb4924a418b3de02acc8e81f3c6f0fe037 Use the sha2 library and hex encoder on the original bytes.
 pub fn sha256(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d6daeee16afd56f556925303ef4b86d66a21e7d9c749715338e369c5a0014cb0 Apply JCS serialization before hashing the resulting bytes.
 pub fn digest<T: Serialize>(input: &T) -> Result<String, String> {
     serde_jcs::to_vec(input)
         .map(|raw| sha256(&raw))
@@ -72,6 +74,7 @@ pub fn digest<T: Serialize>(input: &T) -> Result<String, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c7d569f455360b2be8ab2f01dedf7bf66e70aa8fd2fa3cfc4b28e40693ad75a9 Validate the native file type at lookup and open, then stream bytes through the SHA-256 writer.
 pub fn file_identity(path: &Path) -> Result<(String, u64), String> {
     if !fs::metadata(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
@@ -89,6 +92,7 @@ pub fn file_identity(path: &Path) -> Result<(String, u64), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4c1f3f1bcf77b75c69a88d73e740c48795a6883dc90cc8c18e995f819598564e Format the host path error returned for rejected accepts_relative bytes.
 pub fn relative_path(value: &str) -> Result<(), String> {
     if !accepts_relative(value.as_bytes()) {
         return Err(format!("invalid relative path: {value:?}"));
@@ -97,6 +101,7 @@ pub fn relative_path(value: &str) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c234471ba67349a88d83de8e5793a71ebcabe840b76bcaf9113ed55e664775c3 Walk native path components and feed symlink metadata to admit_component.
 fn checked(root: &Path, relative: &str, publication: bool) -> Result<PathBuf, String> {
     relative_path(relative)?;
     let mut path = root.to_path_buf();
@@ -126,10 +131,12 @@ fn checked(root: &Path, relative: &str, publication: bool) -> Result<PathBuf, St
     Ok(path)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 73d28b7159acfda03b88ffefb6995af6d222356143fca4a3cfc7bb6973fbee27 Call the native path walk in input mode.
 pub fn no_symlink_parents(root: &Path, relative: &str) -> Result<PathBuf, String> {
     checked(root, relative, false)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 497bb48224d5214e55f96a1a47d6a219ad40143992ca4e380d59c7d626308294 Provide publication_target with the native path walk and parent directory creation.
 pub fn prepare_publication(root: &Path, relative: &str) -> Result<PathBuf, String> {
     publication_target(
         (),

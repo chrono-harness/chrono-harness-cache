@@ -38,7 +38,10 @@ pub mod diagnostics_service;
 pub mod retention_service;
 #[cfg(not(verus_keep_ghost))]
 pub mod retention_service {
-    pub use crate::retention::{complete_response, limits_adopted, retain_session};
+    pub use crate::retention::{
+        ProgramPath, command_field, command_limits, complete_response, limits_adopted,
+        program_path, retain_session,
+    };
 }
 
 #[path = "verified_cli.rs"]

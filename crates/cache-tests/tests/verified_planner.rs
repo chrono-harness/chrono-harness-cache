@@ -41,6 +41,31 @@ mod cache_host;
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn preparation_stops_at_the_first_failed_host_action() {
+    use policy::cli::{CargoPreparation::*, run_preparation};
+    let steps = [
+        Directory,
+        CacheCheck,
+        CacheLink,
+        RunnerCheck,
+        RunnerLink,
+        Environment,
+        Rustup,
+    ];
+    for stop in 0..=steps.len() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let exit = run_preparation(|stage| {
+            let mut visits = seen.borrow_mut();
+            visits.push(stage);
+            if visits.len() == stop + 1 { 127 } else { 0 }
+        });
+        assert_eq!(exit, if stop == steps.len() { 0 } else { 127 });
+        assert_eq!(*seen.borrow(), &steps[..(stop + 1).min(steps.len())]);
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn retained_connection_reuse_does_not_relaunch_or_swallow_launch_errors() {
     use policy::retention_service::retain_session;
     assert_eq!(
@@ -63,6 +88,25 @@ fn cargo_entry_requires_the_script_and_propagates_its_exit() {
 }
 
 verus! {
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn retained_commands_enforce_program_and_environment_fields_and_limits() {
+    use policy::retention_service::{command_limits, command_field, program_path, ProgramPath};
+    expect_cache_true(command_limits(&[97u8],1,67_108_864));
+    expect_cache_true(!command_limits(&[],1,1));
+    expect_cache_true(!command_limits(&[0u8],1,1));
+    expect_cache_true(!command_limits(&[97u8],0,1));
+    expect_cache_true(!command_limits(&[97u8],1,0));
+    expect_cache_true(!command_limits(&[97u8],1,67_108_865));
+    expect_cache_true(!command_field(&[],true));
+    expect_cache_true(command_field(&[],false));
+    expect_cache_true(command_field(&[61u8],false));
+    expect_cache_true(!command_field(&[97u8,61u8],true));
+    expect_cache_true(!command_field(&[97u8,0u8],false));
+    expect_cache_true(matches!(program_path(false,false),ProgramPath::Search));
+    expect_cache_true(matches!(program_path(false,true),ProgramPath::Relative));
+    expect_cache_true(matches!(program_path(true,true),ProgramPath::Absolute));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn cache_dispatch_and_retention_frame_boundaries() {
     use policy::cli::{CacheCommand, cache_command};
