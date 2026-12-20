@@ -97,9 +97,9 @@ fn prepare_cargo_entry() -> &'static str { include_str!("../../crates/cache/exam
 fn ci_installer_launcher() -> &'static str { include_str!("install.sh") }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "89800085efc40c52047d6042976fd7357c3747f4c0e9310f3ab75b370126613d"@),
+    ensures accepted == (digest@ == "adaa390a3410d726c64e85f1a72feed9738fcd89cb8c1361e64ff8b52bf51fd4"@),
 {
-    *digest == "89800085efc40c52047d6042976fd7357c3747f4c0e9310f3ab75b370126613d".to_string()
+    *digest == "adaa390a3410d726c64e85f1a72feed9738fcd89cb8c1361e64ff8b52bf51fd4".to_string()
 }
 
 }
