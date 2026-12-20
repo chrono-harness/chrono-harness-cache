@@ -1290,72 +1290,76 @@ fn prepare_inputs(
 
 #[cfg(not(verus_keep_ghost))]
 pub fn dispatch(args: &[String]) -> Result<String, String> {
-    if args.first().map(String::as_str) == Some("unpack-zip-records") {
-        return zip_records::dispatch(&args[1..]).map_err(|e| e.to_string());
-    }
-    if args.first().map(String::as_str) == Some("combine-record-batches") {
-        return record_stage::combine(&args[1..]).map_err(|e| e.to_string());
-    }
-    if args.first().map(String::as_str) == Some("stage-records") {
-        return record_stage::dispatch(&args[1..]).map_err(|e| e.to_string());
-    }
-    if args.first().map(String::as_str) == Some("install-groups") {
-        return archive::install(&args[1..]);
-    }
-    if args.first().map(String::as_str) == Some("unpack-files") {
-        return archive::unpack(&args[1..]);
-    }
-    if args.first().map(String::as_str) == Some("pack-files") {
-        return archive::dispatch(&args[1..]);
-    }
-    if args.first().map(String::as_str) == Some("index-digest") {
-        let [_, host, root, patterns @ ..] = args else {
-            return Err("expected index-digest --host-root DIR GLOB...".into());
-        };
-        if host != "--host-root" || patterns.is_empty() {
-            return Err("expected index-digest --host-root DIR GLOB...".into());
+    use verified_planner::cli::CacheCommand::*;
+    match verified_planner::cli::cache_command(args.first().map(String::as_str)) {
+        Zip => {
+            return zip_records::dispatch(&args[1..]).map_err(|e| e.to_string());
         }
-        let output = std::process::Command::new("git")
-            .current_dir(root)
-            .args(["ls-files", "--stage", "-z", "--"])
-            .args(patterns.iter().map(|pattern| format!(":(glob){pattern}")))
-            .output()
-            .map_err(|error| format!("git ls-files: {error}"))?;
-        let digest = index_digest(output.status.success(), output.stdout, |bytes| {
-            sha256(&bytes)
-        })
-        .ok_or_else(|| {
-            if output.status.success() {
-                "patterns select no tracked file".to_owned()
-            } else {
-                format!(
-                    "git ls-files: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )
+        Combine => {
+            return record_stage::combine(&args[1..]).map_err(|e| e.to_string());
+        }
+        Stage => {
+            return record_stage::dispatch(&args[1..]).map_err(|e| e.to_string());
+        }
+        Install => {
+            return archive::install(&args[1..]);
+        }
+        Unpack => {
+            return archive::unpack(&args[1..]);
+        }
+        Pack => {
+            return archive::dispatch(&args[1..]);
+        }
+        Index => {
+            let [_, host, root, patterns @ ..] = args else {
+                return Err("expected index-digest --host-root DIR GLOB...".into());
+            };
+            if host != "--host-root" || patterns.is_empty() {
+                return Err("expected index-digest --host-root DIR GLOB...".into());
             }
-        })?;
-        return Ok(format!("{digest}\n"));
-    }
-    if args.first().map(String::as_str) == Some("file-key") {
-        let [_, host, root, prefix, file] = args else {
-            return Err("expected file-key --host-root DIR PREFIX FILE".into());
-        };
-        if host != "--host-root" {
-            return Err("expected file-key --host-root DIR PREFIX FILE".into());
+            let output = std::process::Command::new("git")
+                .current_dir(root)
+                .args(["ls-files", "--stage", "-z", "--"])
+                .args(patterns.iter().map(|pattern| format!(":(glob){pattern}")))
+                .output()
+                .map_err(|error| format!("git ls-files: {error}"))?;
+            let digest = index_digest(output.status.success(), output.stdout, |bytes| {
+                sha256(&bytes)
+            })
+            .ok_or_else(|| {
+                if output.status.success() {
+                    "patterns select no tracked file".to_owned()
+                } else {
+                    format!(
+                        "git ls-files: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )
+                }
+            })?;
+            return Ok(format!("{digest}\n"));
         }
-        let path = no_symlink_parents(Path::new(root), file)?;
-        let (digest, _) = file_identity(&path)?;
-        let key = raw_file_key(prefix, &digest).ok_or("invalid file-key prefix")?;
-        return Ok(format!("{key}\n"));
-    }
-    if args.first().map(String::as_str) == Some("seal") {
-        return content::dispatch(&args[1..]);
-    }
-    if args.first().map(String::as_str) == Some("recover") {
-        return recovery::dispatch(&args[1..]);
-    }
-    if args.first().map(String::as_str) != Some("plan") {
-        return Err("expected chrono-cache plan".into());
+        FileKey => {
+            let [_, host, root, prefix, file] = args else {
+                return Err("expected file-key --host-root DIR PREFIX FILE".into());
+            };
+            if host != "--host-root" {
+                return Err("expected file-key --host-root DIR PREFIX FILE".into());
+            }
+            let path = no_symlink_parents(Path::new(root), file)?;
+            let (digest, _) = file_identity(&path)?;
+            let key = raw_file_key(prefix, &digest).ok_or("invalid file-key prefix")?;
+            return Ok(format!("{key}\n"));
+        }
+        Seal => {
+            return content::dispatch(&args[1..]);
+        }
+        Recover => {
+            return recovery::dispatch(&args[1..]);
+        }
+        Unknown => {
+            return Err("expected chrono-cache plan".into());
+        }
+        Plan => {}
     }
     let mut options = BTreeMap::new();
     for pair in args.get(1..).unwrap_or_default().chunks(2) {

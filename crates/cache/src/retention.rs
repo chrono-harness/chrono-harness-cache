@@ -5,6 +5,26 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn retain_session<T,E,F: FnOnce() -> Result<T,E>>(live: Option<T>, launch: F)
+    -> (result: Result<T,E>)
+    requires live.is_none() ==> launch.requires(()),
+    ensures match live { Some(owner) => result == Ok(owner), None => launch.ensures((), result) },
+{
+    match live { Some(owner) => Ok(owner), None => launch() }
+}
+
+pub fn complete_response(line: &[u8]) -> (ok: bool)
+    ensures ok == (line.len() > 0 && line@[line.len()-1] == 10),
+{
+    line.len() > 0 && line[line.len()-1] == b'\n'
+}
+
+pub fn limits_adopted(limits: Option<&bool>) -> (adopted: bool)
+    ensures adopted == (limits matches Some(value) && *value),
+{
+    matches!(limits, Some(value) if *value)
+}
+
 /// A missing policy suppresses startup. Every other failure retains the caller's error.
 pub fn open_if_configured<T, E, F: FnOnce() -> Result<T, E>>(
     policy: Result<(), Option<E>>, open: F,
@@ -61,7 +81,7 @@ pub struct Session {
     io: Rc<RefCell<Connection>>,
 }
 #[cfg(not(verus_keep_ghost))]
-thread_local! {
+::std::thread_local! {
     static ACTIVE: RefCell<BTreeMap<PathBuf, Weak<RefCell<Connection>>>> = RefCell::new(BTreeMap::new());
 }
 #[cfg(not(verus_keep_ghost))]
@@ -109,30 +129,31 @@ impl Session {
     }
     pub fn open(root: &Path) -> Result<Self, String> {
         let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-        if let Some(io) = ACTIVE.with(|active| active.borrow().get(&root).and_then(Weak::upgrade)) {
-            return Ok(Self { io });
-        }
-        let mut child = Command::new(installed("chrono-harness"))
-            .arg("retained-artifacts-v1")
-            .current_dir(&root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|e| format!("start retained-artifacts-v1: {e}"))?;
-        let input = child.stdin.take();
-        let output = BufReader::new(child.stdout.take().unwrap());
-        let io = Rc::new(RefCell::new(Connection {
-            child,
-            input,
-            output,
-        }));
-        ACTIVE.with(|active| {
-            let mut active = active.borrow_mut();
-            active.retain(|_, entry| entry.strong_count() != 0);
-            active.insert(root, Rc::downgrade(&io));
-        });
-        Ok(Self { io })
+        let live = ACTIVE.with(|active| active.borrow().get(&root).and_then(Weak::upgrade));
+        retain_session(live, || {
+            let mut child = Command::new(installed("chrono-harness"))
+                .arg("retained-artifacts-v1")
+                .current_dir(&root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .map_err(|e| format!("start retained-artifacts-v1: {e}"))?;
+            let input = child.stdin.take();
+            let output = BufReader::new(child.stdout.take().unwrap());
+            let io = Rc::new(RefCell::new(Connection {
+                child,
+                input,
+                output,
+            }));
+            ACTIVE.with(|active| {
+                let mut active = active.borrow_mut();
+                active.retain(|_, entry| entry.strong_count() != 0);
+                active.insert(root, Rc::downgrade(&io));
+            });
+            Ok(io)
+        })
+        .map(|io| Self { io })
     }
     pub fn query<T: DeserializeOwned>(&self, query: Value) -> Result<T, String> {
         let mut io = self.io.borrow_mut();
@@ -146,7 +167,7 @@ impl Session {
         io.output
             .read_until(b'\n', &mut line)
             .map_err(|e| e.to_string())?;
-        if !line.ends_with(b"\n") {
+        if !complete_response(&line) {
             return Err("incomplete retained artifact response".into());
         }
         let data: Result<T, String> = crate::decode(&line)?;
@@ -181,7 +202,7 @@ impl Inventory {
         }))
     }
     pub fn has_terminal_limits(&self, id: &str) -> bool {
-        self.policies.get(id) == Some(&true)
+        limits_adopted(self.policies.get(id))
     }
     pub fn rooted_original(
         &self,

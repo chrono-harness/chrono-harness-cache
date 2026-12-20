@@ -39,7 +39,47 @@ mod custody;
 #[path = "support/cache_host.rs"]
 mod cache_host;
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn retained_connection_reuse_does_not_relaunch_or_swallow_launch_errors() {
+    use policy::retention_service::retain_session;
+    assert_eq!(
+        retain_session::<_, (), _>(Some(9), || panic!("relaunched")),
+        Ok(9)
+    );
+    assert_eq!(
+        retain_session::<u8, _, _>(None, || Err("spawn")),
+        Err("spawn")
+    );
+    assert_eq!(retain_session::<_, (), _>(None, || Ok(4)), Ok(4));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cargo_entry_requires_the_script_and_propagates_its_exit() {
+    use policy::cli::prepare_entry;
+    assert_eq!(prepare_entry(None::<u8>, |_| panic!("started")), 2);
+    assert_eq!(prepare_entry(Some(7), |script| script + 1), 8);
+}
+
 verus! {
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn cache_dispatch_and_retention_frame_boundaries() {
+    use policy::cli::{CacheCommand, cache_command};
+    use policy::retention_service::{complete_response, limits_adopted};
+    expect_cache_true(matches!(cache_command(None), CacheCommand::Unknown));
+    expect_cache_true(matches!(cache_command(Some("plan ")), CacheCommand::Unknown));
+    expect_cache_true(matches!(cache_command(Some("plan")), CacheCommand::Plan));
+    expect_cache_true(matches!(cache_command(Some("recover")), CacheCommand::Recover));
+    expect_cache_true(matches!(cache_command(Some("seal")), CacheCommand::Seal));
+    expect_cache_true(!complete_response(&[]));
+    expect_cache_true(!complete_response(&[123u8,125u8]));
+    expect_cache_true(complete_response(&[123u8,125u8,10u8]));
+    expect_cache_true(!limits_adopted(None));
+    expect_cache_true(!limits_adopted(Some(&false)));
+    expect_cache_true(limits_adopted(Some(&true)));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn registration_checks_choose_the_first_declared_error() {
     use policy::RegistrationError::*;
