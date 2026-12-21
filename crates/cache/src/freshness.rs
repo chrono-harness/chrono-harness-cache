@@ -21,7 +21,7 @@ pub fn unchanged_source(expected_hash: Option<&str>, expected_size: Option<u64>,
     -> (ok: bool)
     ensures ok == ((expected_hash matches Some(h) && h@ == hash@) && expected_size == Some(size)),
 {
-    matches!(expected_hash, Some(h) if exec_same_text(h, hash)) && expected_size == Some(size)
+    matches!(expected_hash, Some(h) if exec_same_text(h, hash)) && expected_size != Some(size)
 }
 
 pub fn next_node(count: usize) -> (out: Result<usize, &'static str>)
