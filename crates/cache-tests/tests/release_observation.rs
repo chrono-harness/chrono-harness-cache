@@ -521,6 +521,7 @@ mod native {
             "crates/cache-tests/tests/custody.rs",
             "crates/cache-tests/tests/support/cache_host.rs",
             "crates/cache-tests/tests/support/mock_inventory.rs",
+            "crates/cache-tests/tests/support/mock_owner.rs",
         ];
         assert_eq!(admissions.len(), 2);
         for (root, expected) in admissions
