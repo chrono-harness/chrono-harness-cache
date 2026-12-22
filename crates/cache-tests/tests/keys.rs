@@ -786,6 +786,210 @@ fn cli_reports_closed_plan_stdout_with_and_without_diagnostics() {
     assert_eq!(records.next(), Some(json!({"diagnostic":error})));
 }
 
+#[cfg(all(unix, not(verus_keep_ghost)))]
+fn logged_cli(
+    mode: &str,
+    operation: &str,
+    configure: impl FnOnce(&mut Command, &Path),
+) -> (std::process::Output, Vec<Value>) {
+    use std::{os::unix::fs::symlink, process::Stdio};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    fs::create_dir(root.join(".chrono-harness")).unwrap();
+    fs::write(root.join(".chrono-harness/logging.json"), b"{}").unwrap();
+    symlink(
+        env!("CARGO_BIN_EXE_chrono-cache-mock-owner"),
+        root.join("chrono-diagnostics"),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"));
+    cmd.current_dir(&root)
+        .env_clear()
+        .env("PATH", &root)
+        .env("CACHE_DIAGNOSTIC_PEER", mode)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure(&mut cmd, &root);
+    let child = cmd.spawn().unwrap();
+    let pid = child.id();
+    let result = child.wait_with_output().unwrap();
+    let observed: Value = serde_json::from_slice(
+        &fs::read(root.join("peer.json"))
+            .unwrap_or_else(|e| panic!("no peer EOF for {mode}: {e}, {result:?}")),
+    )
+    .unwrap();
+    assert_eq!(
+        observed["args"],
+        json!([
+            "cli-events-v1",
+            root,
+            "chrono-cache",
+            operation,
+            pid.to_string()
+        ])
+    );
+    let input = observed["input"].as_str().unwrap();
+    assert!(input.is_empty() || input.ends_with('\n'));
+    (
+        result,
+        input
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect(),
+    )
+}
+
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn cli_rejects_nonready_peers_and_observes_exit_after_eof() {
+    for mode in ["refuse", "extra", "malformed"] {
+        let (out, frames) = logged_cli(mode, "-h", |cmd, _| {
+            cmd.arg("-h");
+        });
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(frames.is_empty() && out.stdout.is_empty());
+        assert_eq!(
+            out.stderr,
+            b"chrono-cache diagnostics: diagnostics did not open its CLI log\n"
+        );
+    }
+    for (mode, code, error) in [
+        ("mirror", 0, ""),
+        ("override", 2, ""),
+        (
+            "unexpected",
+            2,
+            "chrono-cache diagnostics: unexpected diagnostics status Some(7)\n",
+        ),
+    ] {
+        let (out, frames) = logged_cli(mode, "-h", |cmd, _| {
+            cmd.arg("-h");
+        });
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        assert!(out.stdout.starts_with(b"Plan, restore"));
+        assert_eq!(out.stderr, error.as_bytes());
+        assert_eq!(frames, [json!({"exit_code":0})]);
+    }
+}
+
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn cli_reports_first_invalid_bytes_and_original_errors_to_the_selected_host() {
+    use std::ffi::OsStr;
+    use std::os::unix::{ffi::OsStrExt, process::CommandExt};
+    let bad = OsStr::from_bytes(b"\xff\x80");
+    let later = OsStr::from_bytes(b"\xfe");
+    for (index, operation) in [(0, "-h"), (1, ""), (2, "plan")] {
+        let (out, frames) = logged_cli("mirror", operation, |cmd, _| {
+            match index {
+                0 => {
+                    cmd.arg0(bad).arg("-h");
+                }
+                1 => {
+                    cmd.arg(bad);
+                }
+                _ => {
+                    cmd.arg("plan").arg(bad);
+                }
+            }
+            cmd.arg(later);
+        });
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+        assert_eq!(
+            frames,
+            [
+                json!({"invalid_argument":{"argv_index":index,"bytes":[255,128]}}),
+                json!({"exit_code":2})
+            ]
+        );
+    }
+
+    let (out, frames) = logged_cli("mirror", "", |_, _| {});
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(out.stderr, b"expected chrono-cache plan\n");
+    assert_eq!(
+        frames,
+        [
+            json!({"diagnostic":"expected chrono-cache plan"}),
+            json!({"exit_code":2})
+        ]
+    );
+
+    // A missing value leaves the working directory selected. If several
+    // complete pairs are supplied, the first selects the diagnostic owner.
+    for explicit in [false, true] {
+        let (out, frames) = logged_cli("mirror", "unknown", |cmd, root| {
+            cmd.env("CHRONO_CLI_LOCALE", "zh-CN")
+                .args(["unknown", "--host-root"]);
+            if explicit {
+                cmd.current_dir(root.join(".chrono-harness"))
+                    .arg(root)
+                    .args(["--host-root", "."]);
+            }
+        });
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8(out.stderr).unwrap().contains("未知命令"));
+        assert_eq!(
+            frames,
+            [
+                json!({"diagnostic":"expected chrono-cache plan"}),
+                json!({"exit_code":2})
+            ]
+        );
+    }
+
+    let (out, frames) = logged_cli("mirror", "plan", |cmd, root| {
+        cmd.env("CHRONO_CLI_LOCALE", "zh-CN")
+            .args(["plan", "--host-root"])
+            .arg(root)
+            .args(["--config", "invalid", "--consumer", "consumer"]);
+    });
+    let message = "E_CACHE_CONFIG: registration must belong to host .chrono-harness";
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    assert_eq!(out.stderr, format!("{message}\n").as_bytes());
+    let (events, tail) = frames.split_at(frames.len() - 2);
+    assert!(!events.is_empty() && events.iter().all(|record| record.get("event").is_some()));
+    assert!(
+        events
+            .iter()
+            .any(|record| record.to_string().contains("cache.plan.preparing"))
+    );
+    assert_eq!(
+        tail,
+        [json!({"diagnostic":message}), json!({"exit_code":2})]
+    );
+}
+
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn cli_uses_english_for_invalid_locale_and_rejects_policy_io_errors() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let host = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"));
+    cmd.env_clear().current_dir(host.path()).arg("--help");
+    let normal = cmd.output().unwrap();
+    assert!(normal.status.success() && normal.stdout.starts_with(b"Plan, restore"));
+    let invalid = cmd
+        .env("CHRONO_CLI_LOCALE", OsStr::from_bytes(b"zh-CN\xff"))
+        .output()
+        .unwrap();
+    assert!(invalid.status.success());
+    assert_eq!(invalid.stdout, normal.stdout);
+    fs::write(host.path().join(".chrono-harness"), b"not a directory").unwrap();
+    let failed = cmd.output().unwrap();
+    assert_eq!(failed.status.code(), Some(2), "{failed:?}");
+    assert!(failed.stdout.is_empty());
+    let expected = std::io::Error::from_raw_os_error(libc::ENOTDIR);
+    assert_eq!(
+        failed.stderr,
+        format!("chrono-cache diagnostics: {expected}\n").as_bytes()
+    );
+}
+
 #[test]
 #[cfg(not(verus_keep_ghost))]
 fn cli_observes_only_explicit_child_environment_without_exposing_values() {
@@ -957,6 +1161,33 @@ fn cli_localizes_guidance_without_changing_keys_or_failure_status() {
             .output()
             .unwrap()
     };
+    for (args, expected) in [
+        (
+            &["index-digest"][..],
+            "用法：index-digest --host-root DIR GLOB...",
+        ),
+        (
+            &["file-key"][..],
+            "用法：file-key --host-root DIR PREFIX FILE",
+        ),
+        (
+            &["file-key", "--host-root", ".", "bad\nkey", "lock"][..],
+            "file-key 前缀无效，请检查前缀和换行符。",
+        ),
+        (
+            &["plan"][..],
+            "plan 需要 --host-root、--config 和 --consumer。",
+        ),
+        (
+            &["plan", "--consumer"][..],
+            "plan 参数必须成对出现且不能重复。请运行 chrono-cache --help。",
+        ),
+    ] {
+        let out = invoke("zh-CN", args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, format!("{expected}\n").as_bytes(), "{args:?}");
+    }
     for (locale, heading, error) in [
         ("en", "Plan", "expected chrono-cache plan"),
         ("zh-CN", "规划", "未知命令"),
