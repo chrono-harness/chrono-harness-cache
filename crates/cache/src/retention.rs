@@ -128,6 +128,72 @@ pub fn limits_adopted(limits: Option<&bool>) -> (adopted: bool)
     matches!(limits, Some(value) if *value)
 }
 
+/// Only NotFound suppresses startup. Keep the exact native failure for the
+/// caller's diagnostic in every other case.
+fn policy_result<E, T, F>(observed: Result<(), (u32, E)>, not_found: u32, error: F)
+    -> (out: Result<(), Option<T>>)
+    where F: FnOnce(E) -> T,
+    requires forall|e: E| error.requires((e,)),
+    ensures match observed {
+        Ok(()) => out == Ok::<(), Option<T>>(()),
+        Err((kind, cause)) => if kind == not_found {
+            out == Err::<(), Option<T>>(None)
+        } else { match out {
+            Err(Some(detail)) => error.ensures((cause,), detail),
+            _ => false,
+        } },
+    },
+{
+    match observed {
+        Ok(()) => Ok(()),
+        Err((kind, cause)) => if kind == not_found { Err(None) }
+            else { Err(Some(error(cause))) },
+    }
+}
+
+/// Terminate and flush a successfully written request before consuming one
+/// response. Even valid JSON without the final newline is an incomplete frame.
+fn exchange<W, T, A, F, R, D>(sent: Result<W, String>, terminate: A, flush: F,
+    receive: R, decode: D) -> (out: Result<T, String>)
+    where A: FnOnce(W, u8) -> Result<W, String>, F: FnOnce(W) -> Result<(), String>,
+        R: FnOnce(u8) -> Result<Vec<u8>, String>,
+        D: FnOnce(Vec<u8>) -> Result<Result<T, String>, String>,
+    requires forall|w: W| terminate.requires((w, 10u8)), forall|w: W| flush.requires((w,)),
+        receive.requires((10u8,)), forall|line: Vec<u8>| decode.requires((line,)),
+    ensures match sent {
+        Err(e) => out == Err::<T, String>(e),
+        Ok(input) => exists|ended: Result<W, String>| #[trigger] terminate.ensures((input, 10u8), ended)
+            && match ended {
+                Err(e) => out == Err::<T, String>(e),
+                Ok(w) => exists|flushed: Result<(), String>| #[trigger] flush.ensures((w,), flushed)
+                    && match flushed {
+                        Err(e) => out == Err::<T, String>(e),
+                        Ok(()) => exists|read: Result<Vec<u8>, String>| #[trigger] receive.ensures((10u8,), read)
+                            && match read {
+                                Err(e) => out == Err::<T, String>(e),
+                                Ok(line) => if line.len() == 0 || line@[line.len()-1] != 10 {
+                                    out matches Err(e) && e@ == "incomplete retained artifact response"@
+                                } else {
+                                    exists|data: Result<Result<T, String>, String>|
+                                        #[trigger] decode.ensures((line,), data) && match data {
+                                            Err(e) => out == Err::<T, String>(e),
+                                            Ok(result) => out == result,
+                                        }
+                                },
+                            },
+                    },
+            },
+    },
+{
+    let input = terminate(sent?, b'\n')?;
+    flush(input)?;
+    let line = receive(b'\n')?;
+    if !complete_response(&line) {
+        return Err("incomplete retained artifact response".to_string());
+    }
+    decode(line)?
+}
+
 /// A missing policy suppresses startup. Every other failure retains the caller's error.
 pub fn open_if_configured<T, E, F: FnOnce() -> Result<T, E>>(
     policy: Result<(), Option<E>>, open: F,
@@ -155,14 +221,18 @@ pub fn open_if_configured<T, E, F: FnOnce() -> Result<T, E>>(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6ac10be103b37899b71100521bc830c8ad9ea8e6e64cb843d1e9be3661d7d7e0 Translate native symlink_metadata errors into the missing-policy input of open_if_configured.
+// verus-boundary e7ab40ca61679eca889db3910a69d4387a04555afec590a2cb0fd6feb5dc2c3f Supply the OS metadata result and NotFound code to policy_result for logging and retention.
 pub(crate) fn observe_policy<E>(
     path: &Path,
     error: impl FnOnce(std::io::Error) -> E,
 ) -> Result<(), Option<E>> {
-    std::fs::symlink_metadata(path)
-        .map(drop)
-        .map_err(|cause| (cause.kind() != std::io::ErrorKind::NotFound).then(|| error(cause)))
+    policy_result(
+        std::fs::symlink_metadata(path)
+            .map(drop)
+            .map_err(|cause| (cause.kind() as u32, cause)),
+        std::io::ErrorKind::NotFound as u32,
+        error,
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -263,24 +333,30 @@ impl Session {
         })
         .map(|io| Self { io })
     }
-    // verus-boundary 12f0f5e776e7bf9836aa47e23f4b69dc3fb7567aa3602cf177159154fd05c557 Write and flush a JSON frame and pass the buffered line through complete_response before decoding.
+    // verus-boundary 1b086f9119526fb75c73fbd0c1cbc6cd5e9174fffbb2b5849667e993d23b1fca Supply the child pipes, JSON request and response decoder to exchange. Propagate native IO errors.
     pub fn query<T: DeserializeOwned>(&self, query: Value) -> Result<T, String> {
         let mut io = self.io.borrow_mut();
-        let input = io.input.as_mut().ok_or("original session closed")?;
-        serde_json::to_writer(&mut *input, &query).map_err(|e| e.to_string())?;
-        input
-            .write_all(b"\n")
-            .and_then(|_| input.flush())
-            .map_err(|e| e.to_string())?;
-        let mut line = Vec::new();
-        io.output
-            .read_until(b'\n', &mut line)
-            .map_err(|e| e.to_string())?;
-        if !complete_response(&line) {
-            return Err("incomplete retained artifact response".into());
-        }
-        let data: Result<T, String> = crate::decode(&line)?;
-        data
+        let Connection { input, output, .. } = &mut *io;
+        let input = input.as_mut().ok_or("original session closed")?;
+        let sent = serde_json::to_writer(&mut *input, &query)
+            .map(|()| input)
+            .map_err(|e| e.to_string());
+        exchange(
+            sent,
+            |input, end| {
+                input.write_all(&[end]).map_err(|e| e.to_string())?;
+                Ok(input)
+            },
+            |input| input.flush().map_err(|e| e.to_string()),
+            |end| {
+                let mut line = Vec::new();
+                output
+                    .read_until(end, &mut line)
+                    .map_err(|e| e.to_string())?;
+                Ok(line)
+            },
+            |line| crate::decode(&line),
+        )
     }
     // verus-boundary 585051550b88c9093113a3e26578a494b9d2cd4f4d01ef05e1e82f097d286b95 Encode a retention inventory request for the live service.
     fn fact<T: DeserializeOwned>(&self, fact: Value) -> Result<T, String> {
