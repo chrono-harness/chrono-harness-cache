@@ -446,6 +446,175 @@ pub fn retain_original_bytes<F, E, W, R, T>(
     }
 }
 
+/// An absent declaration accepts only a missing object. Other read errors
+/// (including non-Unicode values) remain errors even for absent inputs.
+pub fn input_presence<T, E, F: FnOnce() -> E>(present: bool, observed: Result<T, (bool, E)>,
+    unexpected: F) -> (out: Result<Option<T>, E>)
+    requires unexpected.requires(()),
+    ensures match observed {
+        Err((missing, e)) => if missing && !present { out == Ok::<Option<T>, E>(None) }
+            else { out == Err::<Option<T>, E>(e) },
+        Ok(value) => if present { out == Ok::<Option<T>, E>(Some(value)) }
+            else { out matches Err(error) && unexpected.ensures((), error) },
+    },
+{
+    match observed {
+        Err((missing, _)) if missing && !present => Ok(None),
+        Err((_, e)) => Err(e),
+        Ok(value) if present => Ok(Some(value)),
+        Ok(_) => Err(unexpected()),
+    }
+}
+
+pub fn inherited_value<T, E>(observed: Result<T, (bool, E)>) -> (out: Result<Option<T>, E>)
+    ensures out == match observed {
+        Ok(value) => Ok(Some(value)), Err((true, _)) => Ok(None), Err((false, e)) => Err(e),
+    },
+{
+    match observed {
+        Ok(value) => Ok(Some(value)), Err((true, _)) => Ok(None), Err((false, e)) => Err(e),
+    }
+}
+
+pub fn observe_command<C, T, F: FnOnce(C) -> Result<T, String>>(attempt: Option<C>, run: F)
+    -> (out: Result<T, String>)
+    requires forall|c: C| run.requires((c,)),
+    ensures match attempt {
+        None => out matches Err(e) && e@ == "E_CACHE_ATTEMPT: missing probe owner"@,
+        Some(owner) => run.ensures((owner,), out),
+    },
+{
+    match attempt {
+        None => Err("E_CACHE_ATTEMPT: missing probe owner".to_owned()),
+        Some(owner) => run(owner),
+    }
+}
+
+/// Skip a previously observed ID. Missing optional values leave the state
+/// unchanged. A lookup error stops this list with its exact preceding state.
+#[verifier::prophetic]
+pub open spec fn input_step<S, V, K, R, A>(before: S, id: &String, known: &K, read: &R, add: &A,
+    out: (S, Result<(), String>)) -> bool
+    where K: Fn(&S, &String) -> bool, R: Fn(&String) -> Result<Option<V>, String>,
+          A: Fn(S, &String, V) -> S,
+{
+    (known.ensures((&before, id), true) && out == (before, Ok::<(), String>(())))
+    || (known.ensures((&before, id), false)
+        && exists|value: Result<Option<V>, String>| #[trigger] read.ensures((id,), value)
+            && match value {
+                Err(e) => out == (before, Err::<(), String>(e)),
+                Ok(None) => out == (before, Ok::<(), String>(())),
+                Ok(Some(v)) => out.1 == Ok::<(), String>(()) && add.ensures((before, id, v), out.0),
+            })
+}
+
+fn input_row<S, V, K, R, A>(state: S, id: &String, known: &K, read: &R, add: &A)
+    -> (out: (S, Result<(), String>))
+    where K: Fn(&S, &String) -> bool, R: Fn(&String) -> Result<Option<V>, String>,
+          A: Fn(S, &String, V) -> S,
+    requires known.requires((&state, id)), read.requires((id,)),
+        forall|v: V| add.requires((state, id, v)),
+    ensures input_step(state, id, known, read, add, out),
+{
+    if known(&state, id) { return (state, Ok(())); }
+    let value = read(id);
+    assert(read.ensures((id,), value));
+    match value {
+        Err(error) => (state, Err(error)),
+        Ok(None) => (state, Ok(())),
+        Ok(Some(v)) => (add(state, id, v), Ok(())),
+    }
+}
+
+#[verifier::prophetic]
+pub open spec fn input_prefix<S, V, K, R, A>(initial: S, ids: Seq<String>, states: Seq<S>,
+    known: &K, read: &R, add: &A) -> bool
+    where K: Fn(&S, &String) -> bool, R: Fn(&String) -> Result<Option<V>, String>,
+          A: Fn(S, &String, V) -> S,
+{
+    0 < states.len() <= ids.len() + 1 && states[0] == initial &&
+        forall|i: int| 0 <= i < states.len() - 1 ==>
+            #[trigger] input_step(states[i], &ids[i], known, read, add, (states[i+1], Ok::<(), String>(())))
+}
+
+#[verifier::prophetic]
+pub open spec fn input_result<S, V, K, R, A>(initial: S, ids: &[String], known: &K, read: &R,
+    add: &A, out: (S, Result<(), String>)) -> bool
+    where K: Fn(&S, &String) -> bool, R: Fn(&String) -> Result<Option<V>, String>,
+          A: Fn(S, &String, V) -> S,
+{
+    exists|states: Seq<S>| #[trigger] input_prefix(initial, ids@, states, known, read, add)
+        && match out.1 {
+            Ok(()) => states.len() == ids.len() + 1 && out.0 == states.last(),
+            Err(_) => states.len() <= ids.len() &&
+                input_step(states.last(), &ids@[states.len()-1], known, read, add, out),
+        }
+}
+
+/// Source inputs run only after the compatibility group succeeds. Both
+/// inherit the observations of earlier caches and preserve the first error.
+pub fn collect_plan_inputs<S, V, K, R, A>(initial: S, compatibility: &[String], source: &[String],
+    known: &K, read: &R, add: &A) -> (out: (S, Result<(), String>))
+    where K: Fn(&S, &String) -> bool, R: Fn(&String) -> Result<Option<V>, String>,
+          A: Fn(S, &String, V) -> S,
+    requires forall|s: &S, id: &String| known.requires((s, id)),
+        forall|id: &String| read.requires((id,)),
+        forall|s: S, id: &String, v: V| add.requires((s, id, v)),
+    ensures exists|first: (S, Result<(), String>)|
+        #[trigger] input_result(initial, compatibility, known, read, add, first)
+        && if first.1.is_err() { out == first }
+           else { input_result(first.0, source, known, read, add, out) },
+{
+    let first = collect_inputs(initial, compatibility, known, read, add);
+    assert(input_result(initial, compatibility, known, read, add, first));
+    if first.1.is_err() { return first; }
+    collect_inputs(first.0, source, known, read, add)
+}
+
+/// The same ordered traversal consumes inherited variables and plan inputs.
+/// Only the latter may reuse a value from a previous cache.
+pub fn collect_inputs<S, V, K, R, A>(initial: S, ids: &[String], known: &K, read: &R, add: &A)
+    -> (out: (S, Result<(), String>))
+    where K: Fn(&S, &String) -> bool, R: Fn(&String) -> Result<Option<V>, String>,
+          A: Fn(S, &String, V) -> S,
+    requires forall|s: &S, id: &String| known.requires((s, id)),
+        forall|id: &String| read.requires((id,)),
+        forall|s: S, id: &String, v: V| add.requires((s, id, v)),
+    ensures input_result(initial, ids, known, read, add, out),
+{
+    let mut state = initial;
+    let ghost mut states = seq![initial];
+    let mut i = 0usize;
+    while i < ids.len()
+        invariant i <= ids.len(), states.len() == i + 1, states.last() == state,
+            input_prefix(initial, ids@, states, known, read, add),
+            forall|s: &S, id: &String| known.requires((s, id)),
+            forall|id: &String| read.requires((id,)),
+            forall|s: S, id: &String, v: V| add.requires((s, id, v)),
+        decreases ids.len() - i,
+    {
+        let (next, result) = input_row(state, &ids[i], known, read, add);
+        if let Err(error) = result {
+            assert(input_step(state, &ids@[i as int], known, read, add, (next, Err::<(), String>(error))));
+            assert(input_prefix(initial, ids@, states, known, read, add));
+            return (next, Err(error));
+        }
+        proof {
+            let previous = states;
+            states = states.push(next);
+            assert forall|j: int| 0 <= j < states.len()-1 implies
+                #[trigger] input_step(states[j], &ids@[j], known, read, add, (states[j+1], Ok::<(), String>(()))) by {
+                if j < i {
+                    assert(input_step(previous[j], &ids@[j], known, read, add, (previous[j+1], Ok::<(), String>(()))));
+                }
+            }
+        }
+        state = next;
+        i += 1;
+    }
+    (state, Ok(()))
+}
+
 /// A plan with saved inputs never starts a new observation to replace a missing or changed one.
 pub fn select_plan_input<P, V, C, A, O>(
     prior: Option<Option<P>>, matches: C, adopt: A, observe: O,
@@ -967,7 +1136,7 @@ fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value,
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8e1a4de81e1a673c0bed31a69ccb44417d29ea80e2525f1dae9649241df116f9 Obtain filesystem, JSON, environment and command observations from the host input declaration.
+// verus-boundary 6d798832bc5118daf9bd3a0565ba3c47f9a2fca3bb3a9d42dc0087c3eea142f4 Supply file and environment observations to input_presence and a native owner to observe_command. Resolve registered files and JSON pointers and encode their provenance.
 fn observe(
     root: &Path,
     input: &Input,
@@ -995,14 +1164,9 @@ fn observe(
         result,
     } = input
     {
-        let (observation, original) = probe::observe(
-            root,
-            command,
-            inherit,
-            result,
-            attempt.ok_or("E_CACHE_ATTEMPT: missing probe owner")?,
-            input_id,
-        )?;
+        let (observation, original) = observe_command(attempt, |owner| {
+            probe::observe(root, command, inherit, result, owner, input_id)
+        })?;
         return Ok(json!({"declaration":input,"observation":observation,"original":original}));
     }
     let observation = match input {
@@ -1011,40 +1175,40 @@ fn observe(
             presence,
         } => {
             let file = path(root, value)?;
-            match fs::symlink_metadata(&file) {
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::NotFound
-                        && *presence == Presence::Absent =>
-                {
-                    json!({"presence":"absent"})
-                }
-                Err(e) => return Err(format!("E_CACHE_INPUT: {value}: {e}")),
-                Ok(_) if *presence == Presence::Absent => {
-                    return Err(format!("E_CACHE_INPUT: expected absent file {value}"));
-                }
-                Ok(_) => {
+            let metadata = fs::symlink_metadata(&file).map_err(|e| {
+                (
+                    e.kind() == std::io::ErrorKind::NotFound,
+                    format!("E_CACHE_INPUT: {value}: {e}"),
+                )
+            });
+            match input_presence(*presence == Presence::Present, metadata, || {
+                format!("E_CACHE_INPUT: expected absent file {value}")
+            })? {
+                None => json!({"presence":"absent"}),
+                Some(_) => {
                     let (digest, length) = file_identity(&file)?;
                     json!({"presence":"present","sha256":digest,"length":length})
                 }
             }
         }
-        Input::Environment { name, presence } => match std::env::var(name) {
-            Err(std::env::VarError::NotPresent) if *presence == Presence::Absent => {
-                json!({"presence":"absent"})
+        Input::Environment { name, presence } => {
+            let observed = std::env::var(name).map_err(|e| match e {
+                std::env::VarError::NotPresent => {
+                    (true, format!("E_CACHE_INPUT: missing variable {name}"))
+                }
+                std::env::VarError::NotUnicode(_) => {
+                    (false, format!("E_CACHE_INPUT: non-UTF8 variable {name}"))
+                }
+            });
+            match input_presence(*presence == Presence::Present, observed, || {
+                format!("E_CACHE_INPUT: expected absent variable {name}")
+            })? {
+                None => json!({"presence":"absent"}),
+                Some(value) => {
+                    json!({"presence":"present","sha256":sha256(value.as_bytes()),"length":value.len()})
+                }
             }
-            Err(std::env::VarError::NotPresent) => {
-                return Err(format!("E_CACHE_INPUT: missing variable {name}"));
-            }
-            Err(std::env::VarError::NotUnicode(_)) => {
-                return Err(format!("E_CACHE_INPUT: non-UTF8 variable {name}"));
-            }
-            Ok(_) if *presence == Presence::Absent => {
-                return Err(format!("E_CACHE_INPUT: expected absent variable {name}"));
-            }
-            Ok(value) => {
-                json!({"presence":"present","sha256":sha256(value.as_bytes()),"length":value.len()})
-            }
-        },
+        }
         Input::Literal { value } => json!({"declaration_sha256":digest(value)?}),
         Input::RegisteredFiles {
             registry,
@@ -1158,7 +1322,7 @@ fn prepare_with_inputs(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 77916dfde5cdcce0bffc8ddc8fc643eb31019d47cea0891d40b4e8963a9ee09c Read Git and artifact metadata for use_primary_checkout, for_consumer, admit_artifact_binding and conflicting_paths. Encode select_plan_input and compatible_keys into the host plan.
+// verus-boundary e9f6e82ae99a1792f73e7874f544998da16dc7930751bb84ca52dcb97a9765bd Read checkout, artifact and path facts for use_primary_checkout, admit_artifact_binding and conflicting_paths. Supply selected inputs to collect_plan_inputs and select_plan_input and encode cache identities and compatible_keys.
 fn prepare_inputs(
     root: &Path,
     c: &Config,
@@ -1198,7 +1362,7 @@ fn prepare_inputs(
     let registered = registry["artifacts"]
         .as_array()
         .ok_or("E_CACHE_CONFIG: artifact registry needs an artifacts array")?;
-    let mut observations = BTreeMap::new();
+    let mut observations: BTreeMap<String, Value> = BTreeMap::new();
     let mut paths = BTreeSet::new();
     let mut entries = BTreeMap::new();
     for (id, cache) in selected {
@@ -1246,13 +1410,13 @@ fn prepare_inputs(
             paths.insert(absolute);
             artifacts.insert(artifact_id, artifact);
         }
-        for input_id in cache
-            .compatibility_inputs
-            .iter()
-            .chain(&cache.source_inputs)
-        {
-            if !observations.contains_key(input_id) {
-                let observed = select_plan_input(
+        let (next, checked) = collect_plan_inputs(
+            observations,
+            &cache.compatibility_inputs,
+            &cache.source_inputs,
+            &|seen, id| seen.contains_key(id),
+            &|input_id| {
+                select_plan_input(
                     prior.map(|inputs| inputs.get(input_id)),
                     |value| {
                         let declared = serde_json::to_value(&c.inputs[input_id])
@@ -1261,10 +1425,16 @@ fn prepare_inputs(
                     },
                     |value| value.clone(),
                     || observe(&root, &c.inputs[input_id], attempt, input_id),
-                )?;
-                observations.insert(input_id.clone(), observed);
-            }
-        }
+                )
+                .map(Some)
+            },
+            &|mut seen, id, value| {
+                seen.insert(id.clone(), value);
+                seen
+            },
+        );
+        checked?;
+        observations = next;
         let values = |ids: &[String]| -> BTreeMap<_, _> {
             ids.iter()
                 .map(|id| {

@@ -951,6 +951,149 @@ mod behavior {
     }
 
     #[test]
+    fn shared_probe_observes_inherited_values_once_and_seal_rechecks_launch() {
+        let (root, mut config) = fixture();
+        let count = root.path().join("invocations");
+        probe_config(root.path(), &mut config, json!(["count", count]));
+        config["caches"]["other"]["consumers"] = json!(["check.other", "check.one"]);
+        config["caches"]["other"]["source_inputs"] = json!(["source"]);
+        config["inputs"]["compiler"]["command"]["env"] = json!({"FIXED":"fixed"});
+        config["inputs"]["compiler"]["inherit"] =
+            json!(["CACHE_EMPTY", "CACHE_MISSING", "CACHE_PRIVATE"]);
+        config["inputs"]["profile"] =
+            json!({"kind":"environment","name":"CACHE_MISSING","presence":"absent"});
+        fs::write(
+            root.path().join(".chrono-harness/operations.json"),
+            br#"{"build":["build.project","build.other"],"other":"build.other"}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.path().join(".chrono-harness/cache.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let output = ".chrono-harness/state/cache/shared/plan.json";
+        let private = "selected-private-value";
+        let run = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .args(plan_args(root.path(), output))
+            .env("CACHE_EMPTY", "")
+            .env_remove("CACHE_MISSING")
+            .env("CACHE_PRIVATE", private)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert!(!String::from_utf8_lossy(&run.stdout).contains(private));
+        let plan: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(plan["caches"].as_object().unwrap().len(), 2);
+        assert_eq!(
+            plan["inputs"]["profile"]["observation"],
+            json!({"presence":"absent"})
+        );
+        assert_eq!(fs::read(&count).unwrap(), b"x");
+        let dir = attempt_path(root.path(), output).join("compiler");
+        let env = json!({"FIXED":"fixed","CACHE_EMPTY":"","CACHE_PRIVATE":private});
+        assert_eq!(value(&dir.join("invocation.json"))["command"]["env"], env);
+        assert_eq!(value(&dir.join("process.json"))["environment"], env);
+        let identity = |bytes: &[u8]| json!({"sha256":hex::encode(Sha256::digest(bytes)), "length":bytes.len()});
+        assert_eq!(
+            plan["inputs"]["compiler"]["observation"]["environment"],
+            json!({"FIXED":identity(b"fixed"),"CACHE_EMPTY":identity(b""),"CACHE_PRIVATE":identity(private.as_bytes())})
+        );
+        let raw = fs::read(dir.join("process.json")).unwrap();
+        assert_eq!(
+            plan["inputs"]["compiler"]["original"]["sha256"],
+            hex::encode(Sha256::digest(&raw))
+        );
+        let launch = dir.join("launch.json");
+        let mut changed = value(&launch);
+        changed["child_pid"] = json!(0);
+        fs::write(&launch, serde_json::to_vec(&changed).unwrap()).unwrap();
+        let rejected = seal(root.path(), output, None);
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("receipt differs from launch"),
+            "{rejected:?}"
+        );
+        assert_eq!(fs::read(&count).unwrap(), b"x");
+        assert_eq!(fs::read(dir.join("process.json")).unwrap(), raw);
+    }
+
+    #[test]
+    fn mismatched_launch_cannot_publish_a_plan_or_retry_a_successful_exit() {
+        let (root, mut config) = fixture();
+        let count = root.path().join("invocations");
+        probe_config(root.path(), &mut config, json!(["count", count]));
+        config["inputs"]["compiler"]["command"]["env"] = json!({"CACHE_TEST_MISMATCH_LAUNCH":"1"});
+        fs::write(
+            root.path().join(".chrono-harness/cache.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let output = ".chrono-harness/state/cache/mismatch/plan.json";
+        let run = invoke(root.path(), output);
+        assert_eq!(run.status.code(), Some(2), "{run:?}");
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("receipt differs from launch"),
+            "{run:?}"
+        );
+        let attempt = attempt_path(root.path(), output);
+        let process = value(&attempt.join("compiler/process.json"));
+        assert_eq!(process["exit_code"], 0);
+        assert!(process["child_pid"].as_u64().unwrap() > 0);
+        assert_eq!(value(&attempt.join("compiler/launch.json"))["child_pid"], 0);
+        let result = value(&attempt.join("result.json"));
+        assert_eq!(result["terminal"], false);
+        assert!(result["plan"].is_null());
+        let repeated = invoke(root.path(), output);
+        assert_eq!(repeated.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&repeated.stderr).contains("unknown"));
+        assert!(!root.path().join(output).exists());
+        assert_eq!(value(&attempt.join("result.json")), result);
+        assert_eq!(fs::read(&count).unwrap(), b"x");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn inherited_first_error_survives_error_receipt_conflict_and_stops_source_inputs() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        let (root, mut config) = fixture();
+        let count = root.path().join("invocations");
+        probe_config(root.path(), &mut config, json!(["count", count]));
+        config["inputs"]["source"] = config["inputs"]["compiler"].clone();
+        config["inputs"]["compiler"]["inherit"] = json!(["CACHE_BAD_Z", "CACHE_BAD_A"]);
+        fs::write(
+            root.path().join(".chrono-harness/cache.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let member = "compiler/error.json.writing";
+        let conflict = root.path().join("occupied-members").join(member);
+        fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+        fs::write(&conflict, b"preserve").unwrap();
+        let output = ".chrono-harness/state/cache/first/plan.json";
+        let run = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .args(plan_args(root.path(), output))
+            .env("CACHE_BAD_A", OsString::from_vec(vec![254]))
+            .env("CACHE_BAD_Z", OsString::from_vec(vec![255]))
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(2));
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            error.contains("environment CACHE_BAD_Z") && !error.contains("environment CACHE_BAD_A"),
+            "{error}"
+        );
+        assert!(error.contains("error publication:"), "{error}");
+        let attempt = attempt_path(root.path(), output);
+        assert_eq!(fs::read(attempt.join(member)).unwrap(), b"preserve");
+        assert_eq!(value(&attempt.join("result.json"))["terminal"], true);
+        for absent in ["compiler/invocation.json", "compiler/error.json", "source"] {
+            assert!(!attempt.join(absent).exists(), "{absent}");
+        }
+        assert!(!count.exists() && !root.path().join(output).exists());
+    }
+
+    #[test]
     fn process_receipt_publication_failure_keeps_acquired_original_and_unknown() {
         let (root, mut config) = fixture();
         let output = ".chrono-harness/state/cache/receipt/plan.json";
