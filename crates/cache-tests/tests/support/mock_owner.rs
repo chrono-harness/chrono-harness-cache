@@ -228,6 +228,9 @@ fn answer(i: &Inventory, q: Value) -> Reply {
             i.seal(path, &q["outcome"])?;
             Ok(Value::Null)
         }
+        "dependencies" if i.root.join("reject-dependencies").is_file() => {
+            Err("fixture dependency binding refused".into())
+        }
         "dependencies" => i.update(|r| {
             let dependencies = q["originals"]
                 .as_array()
@@ -288,9 +291,17 @@ fn main() {
     let i = Inventory::adopted(&std::env::current_dir().unwrap())
         .unwrap()
         .unwrap();
+    let trace = i.root.join("custody-requests.jsonl");
+    let mut trace = trace
+        .is_file()
+        .then(|| fs::OpenOptions::new().append(true).open(trace).unwrap());
     let mut output = io::stdout().lock();
     for line in io::stdin().lock().lines() {
-        let result = answer(&i, serde_json::from_str(&line.unwrap()).unwrap());
+        let line = line.unwrap();
+        if let Some(log) = trace.as_mut() {
+            writeln!(log, "{line}").unwrap();
+        }
+        let result = answer(&i, serde_json::from_str(&line).unwrap());
         if serde_json::to_writer(&mut output, &result).is_err()
             || writeln!(output).is_err()
             || output.flush().is_err()

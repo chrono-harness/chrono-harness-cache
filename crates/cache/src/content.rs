@@ -310,6 +310,69 @@ pub fn include_content_child(at_root: bool, is_marker: bool) -> (include: bool)
     !(at_root && is_marker)
 }
 
+/// Check the registration before rebuilding. Missing or inconsistent consumers
+/// must not trigger any custody operation, even for otherwise valid plans.
+pub fn revalidate_plan<C, L, M, V>(registered: bool, load: L, consumer: Option<&str>,
+    matches_plan: M, validate: V) -> (out: Result<C, String>)
+    where L: FnOnce() -> Result<C, String>, M: FnOnce(&C, &str) -> Result<bool, String>,
+        V: FnOnce(bool) -> Result<(), String>,
+    requires load.requires(()), forall|c: &C, name: &str| matches_plan.requires((c, name)),
+        validate.requires((false,)),
+    ensures if !registered {
+        out matches Err(e) && e@ == "E_CACHE_CONTENT: expected host registration"@
+    } else {
+        exists|loaded: Result<C, String>| #[trigger] load.ensures((), loaded) &&
+        match loaded {
+            Err(e) => out == Err::<C, String>(e),
+            Ok(c) => match consumer {
+                None => out matches Err(e) && e@ == "E_CACHE_CONTENT: consumer missing"@,
+                Some(name) => exists|matched: Result<bool, String>|
+                    #[trigger] matches_plan.ensures((&c, name), matched) && match matched {
+                        Err(e) => out == Err::<C, String>(e),
+                        Ok(false) => out matches Err(e) && e@ ==
+                            "E_CACHE_CONTENT: plan differs from current registration or host"@,
+                        Ok(true) => match out {
+                            Err(e) => validate.ensures((false,), Err(e)),
+                            Ok(config) => config == c && validate.ensures((false,), Ok(())),
+                        },
+                    },
+            },
+        }
+    },
+{
+    if !registered { return Err("E_CACHE_CONTENT: expected host registration".to_string()); }
+    let loaded = load();
+    assert(load.ensures((), loaded));
+    let config = loaded?;
+    let consumer = match consumer {
+        None => return Err("E_CACHE_CONTENT: consumer missing".to_string()),
+        Some(name) => name,
+    };
+    let matched = matches_plan(&config, consumer);
+    assert(matches_plan.ensures((&config, consumer), matched));
+    if !matched? {
+        return Err("E_CACHE_CONTENT: plan differs from current registration or host".to_string());
+    }
+    validate(false)?;
+    Ok(config)
+}
+
+/// A full seal gives up the attempt only after the plan handoff succeeds.
+pub fn finish_handoff<E, R, V>(release_plan: R, validate: V) -> (out: Result<(), E>)
+    where R: FnOnce() -> Result<(), E>, V: FnOnce(bool) -> Result<(), E>,
+    requires release_plan.requires(()), validate.requires((true,)),
+    ensures exists|released: Result<(), E>| #[trigger] release_plan.ensures((), released)
+        && match released {
+            Err(e) => out == Err::<(), E>(e),
+            Ok(()) => validate.ensures((true,), out),
+        },
+{
+    let result = release_plan();
+    assert(release_plan.ensures((), result));
+    result?;
+    validate(true)
+}
+
 /// Seal and recovery compare the same rebuilt plan after carrying forward its recorded planner.
 pub fn compare_rebuilt_plan<T, P, E, B, C>(
     rebuilt: Result<T, E>, original_planner: P, bind: B, compare: C,
@@ -502,25 +565,19 @@ pub(crate) fn matches_registered_plan(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e161ac9be2e1a87d218a0e0f2394e64bd1fb5352427bde25a25d944a1d51e5c2 Read the host config and retained plan for matches_registered_plan and attempt validation.
+// verus-boundary 6d37affe0afb9c960d3d84886ddd565be99ce2cf3ba81214443cc5a5e2b773cb Load the registered host configuration and supply the consumer, plan comparison and attempt observation to revalidate_plan.
 pub(crate) fn revalidate(
     root: &Path,
     config_path: &str,
     plan: &Value,
 ) -> Result<super::Config, String> {
-    if !config_path.starts_with(".chrono-harness/") {
-        return Err("E_CACHE_CONTENT: expected host registration".into());
-    }
-    let config: super::Config =
-        decode(&fs::read(no_symlink_parents(root, config_path)?).map_err(|e| e.to_string())?)?;
-    let consumer = plan["consumer"]
-        .as_str()
-        .ok_or("E_CACHE_CONTENT: consumer missing")?;
-    if !matches_registered_plan(root, &config, consumer, plan)? {
-        return Err("E_CACHE_CONTENT: plan differs from current registration or host".into());
-    }
-    super::attempt::validate(root, plan, false)?;
-    Ok(config)
+    revalidate_plan(
+        config_path.starts_with(".chrono-harness/"),
+        || decode(&fs::read(no_symlink_parents(root, config_path)?).map_err(|e| e.to_string())?),
+        plan["consumer"].as_str(),
+        |config, consumer| matches_registered_plan(root, config, consumer, plan),
+        |release| super::attempt::validate(root, plan, release),
+    )
 }
 
 /// Keep the producer manifest and observed inventory before recovery removes outputs.
@@ -599,7 +656,7 @@ pub(crate) fn verify(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 423585b5a8911f485a0192f319d532ebac367948320f5c9abb90405965f6facd Read plan and producer outcomes into option_allowed, seal_step and producer_can_seal. Provide native files to with_artifacts and publish_seal_outputs.
+// verus-boundary ad2b92f1a0950342e2bd475d9a332ea59ea9c5d7e8437d5ba58400eec754ee7c Read plan and producer outcomes into option_allowed, seal_step and producer_can_seal. Supply native files to with_artifacts, finish_handoff and publish_seal_outputs.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let mut options = BTreeMap::new();
     for pair in args.chunks(2) {
@@ -806,8 +863,10 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         |()| {
             // Validate the enrolled plan before releasing its attempt reference.
             // The enclosing read scope keeps both originals live throughout.
-            let result = super::attempt::release_plan(&root, plan_path, &plan_raw)
-                .and_then(|()| super::attempt::validate(&root, &plan, true));
+            let result = finish_handoff(
+                || super::attempt::release_plan(&root, plan_path, &plan_raw),
+                |release| super::attempt::validate(&root, &plan, release),
+            );
             ((), result)
         },
         |(), writer| {

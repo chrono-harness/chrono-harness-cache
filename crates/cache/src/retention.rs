@@ -338,8 +338,8 @@ impl Inventory {
         self.session
             .fact(json!({"action":"release-role","role":role}))
     }
-    // verus-boundary 2b5efb40e23714719dfa1b1300fdbf79d8c6a0f11c649ad38c4554add5622036 Fetch retained dependencies for the supplied path and originals.
-    pub fn dependencies_paths(&self, path: &str, originals: &[String]) -> Result<(), String> {
+    // verus-boundary c1a0f460196f4779fda08babc4b00ca67964c837658acc25e037a6ce9712e2e9 Transmit the plan path and ordered original paths to the retention service.
+    pub fn dependencies_paths(&self, path: &str, originals: &[&str]) -> Result<(), String> {
         self.session
             .query(json!({"operation":"dependencies","path":path,"originals":originals}))
     }
