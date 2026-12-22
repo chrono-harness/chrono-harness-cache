@@ -1122,6 +1122,242 @@ mod behavior {
     }
 
     #[test]
+    fn custody_walk_deduplicates_only_adjacent_equals_and_stops_on_the_exact_error() {
+        use super::policy::{check_attempt, visit_attempts};
+        use std::cell::RefCell;
+        let paths = ["a", "a", "a-1", "a-1", "b"];
+        for release in [false, true] {
+            for fail in ["", "membership", "binding", "owner", "read", "release"] {
+                let trace = RefCell::new(Vec::new());
+                let observed = visit_attempts(&paths, release, |path, final_consumer| {
+                    assert_eq!(final_consumer, release);
+                    let stage = |name: &str| {
+                        trace.borrow_mut().push(format!("{path}/{name}"));
+                        if path == "a-1" && name == fail {
+                            Err(format!("first {name}/λ\0"))
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    check_attempt(
+                        path != "a-1" || fail != "binding",
+                        true,
+                        stage("membership").map(|()| true),
+                        final_consumer,
+                        || stage("owner").map(|()| Some(path.to_string())),
+                        |id| {
+                            assert_eq!(id, path);
+                            stage("read").map(|()| 17u8)
+                        },
+                        |lease| {
+                            assert_eq!(lease, 17);
+                            stage("release")
+                        },
+                    )
+                });
+                let mut expected = Vec::new();
+                let mut error = None;
+                'walk: for path in ["a", "a-1", "b"] {
+                    for step in ["membership", "owner", "read", "release"] {
+                        if step == "release" && !release {
+                            continue;
+                        }
+                        expected.push(format!("{path}/{step}"));
+                        if path == "a-1" && fail == "binding" {
+                            error = Some("E_CACHE_ATTEMPT: original plan publication differs or is unfinished".to_owned());
+                            break 'walk;
+                        }
+                        if path == "a-1" && fail == step {
+                            error = Some(format!("first {step}/λ\0"));
+                            break 'walk;
+                        }
+                    }
+                }
+                assert_eq!(observed.err(), error);
+                assert_eq!(trace.into_inner(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_dependency_handoff_keeps_every_original_and_final_seal_releases_once() {
+        let (root, mut config) = fixture();
+        mock_git(root.path());
+        config["require_primary_checkout"] = json!(true);
+        config["recover_failed_restores"] = json!(true);
+        config["recover_unconfirmed_restores"] = json!(true);
+        config["caches"]["project"]["verify_contents"] = json!(true);
+        let count = root.path().join("invocations");
+        probe_config(root.path(), &mut config, json!(["count", count]));
+        config["inputs"]["source"] = config["inputs"]["compiler"].clone();
+        fs::write(
+            root.path().join(".chrono-harness/cache.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+
+        let output = ".chrono-harness/state/restore/plan.json";
+        let log = root.path().join("custody-requests.jsonl");
+        fs::write(&log, b"").unwrap();
+        let refusal = root.path().join("reject-dependencies");
+        fs::write(&refusal, b"reject").unwrap();
+        let blocked = invoke(root.path(), output);
+        assert_eq!(blocked.status.code(), Some(2), "{blocked:?}");
+        assert!(blocked.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&blocked.stderr).contains("fixture dependency binding refused"),
+            "{blocked:?}"
+        );
+        let attempt = attempt_path(root.path(), output);
+        let relative = attempt.strip_prefix(root.path()).unwrap().to_str().unwrap();
+        let receipt = fs::read(attempt.join("result.json")).unwrap();
+        let raw = fs::read(root.path().join(output)).unwrap();
+        let plan: Value = serde_json::from_slice(&raw).unwrap();
+        let inventory = root.path().join("mock-custody.json");
+        let role = value(&inventory)[relative]["role"].clone();
+        assert!(role.as_str().unwrap().starts_with("cache-plan:"));
+        assert!(value(&inventory)[output]["dependencies"].is_null());
+        let plan_id = value(&inventory)[output]["id"].as_str().unwrap().to_owned();
+        let paths = ["compiler", "source"].map(|input| format!("{relative}/{input}/process.json"));
+        assert_eq!(fs::read(&count).unwrap(), b"xx");
+        fs::rename(&refusal, root.path().join("rejected-dependencies")).unwrap();
+        let replay = invoke(root.path(), output);
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&replay.stdout).unwrap(),
+            plan
+        );
+        assert_eq!(fs::read(root.path().join(output)).unwrap(), raw);
+        assert_eq!(fs::read(attempt.join("result.json")).unwrap(), receipt);
+        fs::create_dir_all(root.path().join("out/project")).unwrap();
+        fs::write(root.path().join("out/project/object"), b"mock producer").unwrap();
+        let completed = seal(root.path(), output, None);
+        assert!(completed.status.success(), "{completed:?}");
+        assert_eq!(fs::read(&count).unwrap(), b"xx");
+        assert!(value(&inventory)[relative]["role"].is_null());
+
+        let published = json!({"action":"published","path":output,
+            "sha256":hex::encode(Sha256::digest(&raw)),"length":raw.len()});
+        let mut events = Vec::new();
+        for line in fs::read_to_string(log).unwrap().lines() {
+            let q: Value = serde_json::from_str(line).unwrap();
+            let fact = &q["fact"];
+            if q["operation"] == "dependencies" {
+                assert_eq!(q["path"], output);
+                assert_eq!(q["originals"], json!(paths));
+                events.push("bind");
+            } else if fact["action"] == "published" && fact["path"] == output {
+                assert_eq!(fact, &published);
+                events.push("published");
+            } else if fact["action"] == "release-role" {
+                if fact["role"] == role {
+                    events.push("release attempt");
+                } else {
+                    assert_eq!(
+                        fact["role"],
+                        format!("consumer:publication-recheck:{plan_id}")
+                    );
+                    events.push("release plan");
+                }
+            } else if fact["action"] == "member"
+                && fact["member"] == format!("{relative}/result.json")
+            {
+                events.push("result");
+            }
+        }
+        // The retry reads back the retained result before validating the two
+        // process originals for publication. Both belong to the same attempt.
+        assert_eq!(
+            events,
+            [
+                "result",
+                "published",
+                "bind",
+                "result",
+                "result",
+                "published",
+                "bind",
+                "result",
+                "published",
+                "release plan",
+                "result",
+                "release attempt"
+            ]
+        );
+    }
+
+    #[test]
+    fn seal_rebuild_precedes_custody_and_the_first_bad_launch_stops_the_walk() {
+        let (root, mut config) = fixture();
+        let count = root.path().join("invocations");
+        probe_config(root.path(), &mut config, json!(["count", count]));
+        config["inputs"]["source"] = config["inputs"]["compiler"].clone();
+        fs::write(
+            root.path().join(".chrono-harness/cache.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let output = ".chrono-harness/state/cache/validation/plan.json";
+        let first = invoke(root.path(), output);
+        assert!(first.status.success(), "{first:?}");
+        let attempt = attempt_path(root.path(), output);
+        let launch = attempt.join("compiler/launch.json");
+        let mut mismatched = value(&launch);
+        mismatched["child_pid"] = json!(0);
+        fs::write(&launch, serde_json::to_vec(&mismatched).unwrap()).unwrap();
+        // A later, independent IO failure must not win or cause a release.
+        fs::rename(
+            attempt.join("source/process.json"),
+            attempt.join("source/saved.json"),
+        )
+        .unwrap();
+        let log = root.path().join("custody-requests.jsonl");
+        fs::write(&log, b"").unwrap();
+        let file = root.path().join(output);
+        let raw = fs::read(&file).unwrap();
+        let plan: Value = serde_json::from_slice(&raw).unwrap();
+        for (key, error) in [
+            ("consumer", "consumer missing"),
+            (
+                "execution",
+                "plan differs from current registration or host",
+            ),
+        ] {
+            let mut changed = plan.clone();
+            changed[key] = Value::Null;
+            fs::write(&file, serde_json::to_vec(&changed).unwrap()).unwrap();
+            let rejected = seal(root.path(), output, None);
+            assert_eq!(rejected.status.code(), Some(2));
+            assert!(
+                String::from_utf8_lossy(&rejected.stderr).contains(error),
+                "{rejected:?}"
+            );
+        }
+        assert!(
+            !fs::read_to_string(&log)
+                .unwrap()
+                .contains("validate-launch")
+        );
+        fs::write(&file, raw).unwrap();
+        let rejected = seal(root.path(), output, None);
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("receipt differs from launch"),
+            "{rejected:?}"
+        );
+        let trace = fs::read_to_string(&log).unwrap();
+        assert_eq!(trace.matches("validate-launch").count(), 1);
+        assert!(!trace.contains("release-role"));
+        assert_eq!(fs::read(&count).unwrap(), b"xx");
+        assert!(
+            !root
+                .path()
+                .join(".chrono-harness/state/cache/validation/seal.json")
+                .exists()
+        );
+    }
+
+    #[test]
     fn plan_handoff_failure_reuses_original_attempt_and_independent_keys_match() {
         let (root, mut config) = fixture();
         let count = root.path().join("invocations");

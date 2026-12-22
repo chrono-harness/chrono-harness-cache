@@ -537,6 +537,281 @@ pub fn cache_publication_error_fragments<'a>(relative: &'a str,
         publication, "; original ", relative, "/result.json"]
 }
 
+pub fn require_inputs<T>(inputs: Option<T>) -> (out: Result<T, String>)
+    ensures match inputs {
+        Some(rows) => out == Ok::<T, String>(rows),
+        None => out matches Err(e) && e@ == "E_CACHE_ATTEMPT: inputs"@,
+    },
+{
+    match inputs {
+        Some(rows) => Ok(rows),
+        None => Err("E_CACHE_ATTEMPT: inputs".to_string()),
+    }
+}
+
+/// Borrowed fields from one registered input, in native plan order.
+pub struct CustodyInput<'a> {
+    pub kind: Option<&'a str>,
+    pub path: Option<&'a str>,
+    pub digest: Option<&'a str>,
+    pub owner: Option<&'a str>,
+}
+
+pub open spec fn needs_original(row: CustodyInput) -> bool {
+    row.kind matches Some(kind) && kind@ == "command"@
+}
+
+pub fn has_originals(rows: &[CustodyInput]) -> (found: bool)
+    ensures found == exists|i: int| 0 <= i < rows.len() && needs_original(rows@[i]),
+{
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant i <= rows.len(), forall|j: int| 0 <= j < i ==> !needs_original(rows@[j]),
+        decreases rows.len() - i,
+    {
+        if same_attempt("command", rows[i].kind) { return true; }
+        i += 1;
+    }
+    false
+}
+
+#[verifier::prophetic]
+pub open spec fn custody_step<'a, F>(row: &CustodyInput<'a>, publish: bool, check: &F,
+    before: Seq<&'a str>, after: Seq<&'a str>) -> bool
+    where F: Fn(&CustodyInput<'a>, &'a str) -> Result<&'a str, String>,
+{
+    if needs_original(*row) {
+        row.path matches Some(path) &&
+        exists|selected: &'a str| #[trigger] before.push(selected) == after &&
+            (if publish { selected == path } else { check.ensures((row, path), Ok(selected)) })
+    } else { after == before }
+}
+
+#[verifier::prophetic]
+pub open spec fn custody_prefix<'a, F>(rows: &[CustodyInput<'a>], publish: bool, check: &F,
+    states: Seq<Seq<&'a str>>) -> bool
+    where F: Fn(&CustodyInput<'a>, &'a str) -> Result<&'a str, String>,
+{
+    0 < states.len() <= rows.len() + 1 && states[0].len() == 0 &&
+    forall|i: int| 0 <= i < states.len() - 1 ==>
+        #[trigger] custody_step(&rows@[i], publish, check, states[i], states[i+1])
+}
+
+/// Publication needs every original in input order, including repetitions.
+/// Validation checks each command before considering the next row.
+pub fn command_paths<'a, F>(rows: &[CustodyInput<'a>], publish: bool, check: F)
+    -> (out: Result<Vec<&'a str>, String>)
+    where F: Fn(&CustodyInput<'a>, &'a str) -> Result<&'a str, String>,
+    requires forall|row: &CustodyInput<'a>, path: &'a str| check.requires((row, path)),
+    ensures exists|states: Seq<Seq<&'a str>>| #[trigger] custody_prefix(rows, publish, &check, states)
+        && match out {
+            Ok(paths) => states.len() == rows.len() + 1 && paths@ == states.last(),
+            Err(e) => states.len() <= rows.len() && {
+                let row = &rows@[states.len()-1];
+                needs_original(*row) && match row.path {
+                    None => e@ == if publish { "E_CACHE_ATTEMPT: original missing"@ }
+                        else { "E_CACHE_ATTEMPT: missing process original"@ },
+                    Some(path) => !publish && check.ensures((row, path), Err(e)),
+                }
+            },
+        },
+{
+    let mut paths = Vec::new();
+    let ghost mut states = seq![paths@];
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant i <= rows.len(), states.len() == i+1, paths@ == states.last(),
+            custody_prefix(rows, publish, &check, states),
+            forall|row: &CustodyInput<'a>, path: &'a str| check.requires((row, path)),
+        decreases rows.len() - i,
+    {
+        let row = &rows[i];
+        if same_attempt("command", row.kind) {
+            let path = match row.path {
+                None => return Err(if publish { "E_CACHE_ATTEMPT: original missing".to_string() }
+                    else { "E_CACHE_ATTEMPT: missing process original".to_string() }),
+                Some(path) => path,
+            };
+            let selected = if publish { path } else { check(row, path)? };
+            paths.push(selected);
+            assert(states[i as int].push(selected) == paths@);
+        }
+        proof {
+            assert(custody_step(row, publish, &check, states[i as int], paths@));
+            let prior = states;
+            states = states.push(paths@);
+            assert forall|j: int| 0 <= j < states.len()-1 implies
+                #[trigger] custody_step(&rows@[j], publish, &check, states[j], states[j+1]) by {
+                if j < i { assert(custody_step(&rows@[j], publish, &check, prior[j], prior[j+1])); }
+            }
+        }
+        i += 1;
+    }
+    Ok(paths)
+}
+
+/// Both native parent lookups must succeed, and the directory must reside
+/// under the registered store before opening an owner session.
+pub fn original_directory<'a>(parents: Option<Option<(&'a str, bool)>>)
+    -> (out: Result<&'a str, String>)
+    ensures match parents {
+        None => out matches Err(e) && e@ == "E_CACHE_ATTEMPT: original address"@,
+        Some(None) => out matches Err(e) && e@ == "E_CACHE_ATTEMPT: original UTF-8"@,
+        Some(Some((_, false))) => out matches Err(e) && e@ == "E_CACHE_ATTEMPT: original outside attempt"@,
+        Some(Some((path, true))) => out == Ok::<&str, String>(path),
+    },
+{
+    match parents {
+        None => Err("E_CACHE_ATTEMPT: original address".to_string()),
+        Some(None) => Err("E_CACHE_ATTEMPT: original UTF-8".to_string()),
+        Some(Some((_, false))) => Err("E_CACHE_ATTEMPT: original outside attempt".to_string()),
+        Some(Some((path, true))) => Ok(path),
+    }
+}
+
+/// Check the process owner before reading the member. Forward the exact
+/// identity and consumption reply within the caller's open session.
+pub fn with_process_owner<L, C, U>(status: Result<Option<String>, String>, consume: C, use_it: U)
+    -> (out: Result<(), String>)
+    where C: FnOnce(&String) -> Result<L, String>, U: FnOnce(&String, L) -> Result<(), String>,
+    requires forall|id: &String| consume.requires((id,)),
+        forall|id: &String, lease: L| use_it.requires((id, lease)),
+    ensures match status {
+        Err(e) => out == Err::<(), String>(e),
+        Ok(None) => out matches Err(e) && e@ == "E_CACHE_ATTEMPT: original identity missing"@,
+        Ok(Some(id)) => exists|held: Result<L, String>| #[trigger] consume.ensures((&id,), held)
+            && match held {
+                Err(e) => out == Err::<(), String>(e),
+                Ok(lease) => use_it.ensures((&id, lease), out),
+            },
+    },
+{
+    let id = match status? { None => return Err("E_CACHE_ATTEMPT: original identity missing".to_string()), Some(id) => id };
+    let held = consume(&id);
+    assert(consume.ensures((&id,), held));
+    use_it(&id, held?)
+}
+
+/// Use one observation of the process bytes for the plan binding, sealed
+/// membership and launch check. A successful launch alone is insufficient.
+pub fn check_process<M, L>(row: &CustodyInput, owner: &str, bytes: Result<(String, u64), String>,
+    member: M, launch: L) -> (out: Result<(), String>)
+    where M: FnOnce(&String, u64) -> Result<bool, String>, L: FnOnce(&String) -> Result<(), String>,
+    requires forall|hash: &String, size: u64| member.requires((hash, size)),
+        forall|hash: &String| launch.requires((hash,)),
+    ensures match bytes {
+        Err(e) => out == Err::<(), String>(e),
+        Ok((hash, size)) => if (row.digest matches Some(d) && d@ == hash@)
+            && (row.owner matches Some(id) && id@ == owner@) {
+            exists|sealed: Result<bool, String>| #[trigger] member.ensures((&hash, size), sealed)
+                && match sealed {
+                    Err(e) => out == Err::<(), String>(e),
+                    Ok(false) => out matches Err(e) && e@ ==
+                        "E_CACHE_ATTEMPT: process original is not sealed and bound"@,
+                    Ok(true) => launch.ensures((&hash,), out),
+                }
+        } else { out matches Err(e) && e@ ==
+            "E_CACHE_ATTEMPT: original digest or attempt identity differs"@ },
+    },
+{
+    let (hash, size) = bytes?;
+    if !same_attempt(&hash, row.digest) || !same_attempt(owner, row.owner) {
+        return Err("E_CACHE_ATTEMPT: original digest or attempt identity differs".to_string());
+    }
+    let sealed = member(&hash, size);
+    assert(member.ensures((&hash, size), sealed));
+    if !sealed? {
+        return Err("E_CACHE_ATTEMPT: process original is not sealed and bound".to_string());
+    }
+    launch(&hash)
+}
+
+/// Recheck the result before asking for its owner. Only a final consumer
+/// may release a bound, terminal, sealed publication.
+pub fn check_attempt<L, S, C, R>(bound: bool, terminal: bool, sealed: Result<bool, String>,
+    release: bool, status: S, consume: C, retire: R) -> (out: Result<(), String>)
+    where S: FnOnce() -> Result<Option<String>, String>, C: FnOnce(&String) -> Result<L, String>,
+        R: FnOnce(L) -> Result<(), String>,
+    requires status.requires(()), forall|id: &String| consume.requires((id,)),
+        forall|lease: L| retire.requires((lease,)),
+    ensures match sealed {
+        Err(e) => out == Err::<(), String>(e),
+        Ok(member) => if bound && terminal && member {
+            exists|observed: Result<Option<String>, String>| #[trigger] status.ensures((), observed)
+                && match observed {
+                    Err(e) => out == Err::<(), String>(e),
+                    Ok(None) => out matches Err(e) && e@ == "E_CACHE_ATTEMPT: original owner identity missing"@,
+                    Ok(Some(id)) => exists|held: Result<L, String>| #[trigger] consume.ensures((&id,), held)
+                        && match held {
+                            Err(e) => out == Err::<(), String>(e),
+                            Ok(lease) => if release { retire.ensures((lease,), out) }
+                                else { out == Ok::<(), String>(()) },
+                        },
+                }
+        } else { out matches Err(e) && e@ ==
+            "E_CACHE_ATTEMPT: original plan publication differs or is unfinished"@ },
+    },
+{
+    let sealed = sealed?;
+    if !accept_original(bound, terminal, sealed) {
+        return Err("E_CACHE_ATTEMPT: original plan publication differs or is unfinished".to_string());
+    }
+    let observed = status();
+    assert(status.ensures((), observed));
+    let id = match observed? {
+        Some(id) => id,
+        None => return Err("E_CACHE_ATTEMPT: original owner identity missing".to_string()),
+    };
+    let held = consume(&id);
+    assert(consume.ensures((&id,), held));
+    let lease = held?;
+    if release_custody(bound, terminal, sealed, release) { retire(lease) } else { Ok(()) }
+}
+
+/// Only the first member of a run of identical attempt paths is consumed.
+/// The host supplies all validated paths in the same byte order as BTreeSet.
+pub open spec fn first_path(paths: &[&str], i: int) -> bool
+    recommends 0 <= i < paths.len()
+{
+    i == 0 || paths@[i]@ != paths@[i-1]@
+}
+
+pub fn visit_attempts<F: Fn(&str, bool) -> Result<(), String>>(
+    paths: &[&str], release: bool, visit: F,
+) -> (out: Result<(), String>)
+    requires forall|relative: &str| visit.requires((relative, release)),
+    ensures match out {
+        Ok(()) => forall|j: int| 0 <= j < paths.len() && #[trigger] first_path(paths, j) ==>
+            exists|unit: ()| #[trigger] visit.ensures((paths@[j], release), Ok(unit)),
+        Err(e) => exists|i: int| 0 <= i < paths.len() && first_path(paths, i)
+            && #[trigger] visit.ensures((paths@[i], release), Err(e))
+            && forall|j: int| 0 <= j < i && #[trigger] first_path(paths, j) ==>
+                exists|unit: ()| #[trigger] visit.ensures((paths@[j], release), Ok(unit)),
+    },
+{
+    let mut i = 0usize;
+    while i < paths.len()
+        invariant i <= paths.len(), forall|relative: &str| visit.requires((relative, release)),
+            forall|j: int| 0 <= j < i && #[trigger] first_path(paths, j) ==>
+                exists|unit: ()| #[trigger] visit.ensures((paths@[j], release), Ok(unit)),
+        decreases paths.len() - i,
+    {
+        if i == 0 || !exec_same_text(paths[i], paths[i-1]) {
+            let result = visit(paths[i], release);
+            assert(visit.ensures((paths@[i as int], release), result));
+            match result {
+                Err(e) => {
+                    assert(first_path(paths, i as int));
+                    return Err(e);
+                }
+                Ok(_unit) => { assert(visit.ensures((paths@[i as int], release), Ok(_unit))); }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 /// Request digests and original addresses use complete text, including absence.
 pub fn same_attempt(expected: &str, original: Option<&str>) -> (bound: bool)
     ensures bound == match original { Some(value) => expected@ == value@, None => false },
@@ -1476,110 +1751,99 @@ mod runtime {
         .cloned()
     }
 
+    // verus-boundary c4905cde267281b35dd818f78ef8f18a52f93599db2836a85fdfa9429dac817c Project ordered JSON declarations and optional original fields for require_inputs, command_paths and has_originals.
+    fn custody_inputs(plan: &Value) -> Result<Vec<decision::CustodyInput<'_>>, String> {
+        let inputs = decision::require_inputs(plan["inputs"].as_object())?;
+        Ok(inputs
+            .values()
+            .map(|input| decision::CustodyInput {
+                kind: input["declaration"]["kind"].as_str(),
+                path: input["original"]["path"].as_str(),
+                digest: input["original"]["sha256"].as_str(),
+                owner: input["original"]["attempt_id"].as_str(),
+            })
+            .collect())
+    }
+
     /// Derive custody only from current command originals and verify the unchanged
     /// original plan. Recovery and seal never execute the command again.
-    // verus-boundary f483217da0d02dda0b64b92a1bc8c27a799cacacedb3ca14c630e93cbce2986c Resolve retained paths and owner receipts for same_attempt, accept_original and release_custody.
+    // verus-boundary 33b176d3890f7348a87fcf6218696a5222eff184d6b99d860bd009550594c535 Supply native paths, receipt bytes, status and owner calls to command_paths, original_directory, with_process_owner, check_process and check_attempt. Sort validated directories for visit_attempts.
     pub(crate) fn validate(root: &Path, plan: &Value, release: bool) -> Result<(), String> {
-        let mut attempts = std::collections::BTreeSet::new();
-        for input in plan["inputs"]
-            .as_object()
-            .ok_or("E_CACHE_ATTEMPT: inputs")?
-            .values()
-        {
-            if input["declaration"]["kind"] != "command" {
-                continue;
-            }
-            let original = input["original"]["path"]
-                .as_str()
-                .ok_or("E_CACHE_ATTEMPT: missing process original")?;
-            let path = Path::new(original);
-            let directory = path
+        let rows = custody_inputs(plan)?;
+        let mut attempts = decision::command_paths(&rows, false, |input, original| {
+            let parents = Path::new(original)
                 .parent()
                 .and_then(Path::parent)
-                .ok_or("E_CACHE_ATTEMPT: original address")?;
-            let relative = directory
-                .to_str()
-                .ok_or("E_CACHE_ATTEMPT: original UTF-8")?;
-            if !relative.starts_with(&format!("{STORE}/")) {
-                return Err("E_CACHE_ATTEMPT: original outside attempt".into());
-            }
+                .map(|directory| {
+                    directory
+                        .to_str()
+                        .map(|name| (name, name.starts_with(&format!("{STORE}/"))))
+                });
+            let relative = decision::original_directory(parents)?;
             let state = inventory(root)?;
-            let status = state.producer_status(PRODUCER, relative)?;
-            let id = status["records"][0]["id"]
-                .as_str()
-                .ok_or("E_CACHE_ATTEMPT: original identity missing")?;
-            let _use = state.consume(id)?;
-            let raw = fs::read(no_symlink_parents(root, original)?).map_err(|e| e.to_string())?;
-            if !decision::same_attempt(&sha256(&raw), input["original"]["sha256"].as_str())
-                || !decision::same_attempt(id, input["original"]["attempt_id"].as_str())
-            {
-                return Err("E_CACHE_ATTEMPT: original digest or attempt identity differs".into());
-            }
-            if !state.published_tree_member(
-                PRODUCER,
-                relative,
-                original,
-                &sha256(&raw),
-                raw.len() as u64,
-            )? {
-                return Err("E_CACHE_ATTEMPT: process original is not sealed and bound".into());
-            }
-            state.session.launch(Path::new(original), &sha256(&raw))?;
-            attempts.insert(relative.to_owned());
-        }
-        for relative in attempts {
+            decision::with_process_owner(
+                state
+                    .producer_status(PRODUCER, relative)
+                    .map(|status| status["records"][0]["id"].as_str().map(str::to_owned)),
+                |id| state.consume(id),
+                |id, _lease| {
+                    let bytes = fs::read(no_symlink_parents(root, original)?)
+                        .map(|raw| (sha256(&raw), raw.len() as u64))
+                        .map_err(|e| e.to_string());
+                    decision::check_process(
+                        input,
+                        id,
+                        bytes,
+                        |digest, length| {
+                            state
+                                .published_tree_member(PRODUCER, relative, original, digest, length)
+                        },
+                        |digest| state.session.launch(Path::new(original), digest),
+                    )
+                },
+            )?;
+            Ok(relative)
+        })?;
+        attempts.sort_unstable();
+        decision::visit_attempts(&attempts, release, |relative, final_consumer| {
             let state = inventory(root)?;
             let result_path = format!("{relative}/result.json");
             let raw =
                 fs::read(no_symlink_parents(root, &result_path)?).map_err(|e| e.to_string())?;
             let result: Value = decode(&raw)?;
-            let bound = result["plan"] == *plan;
-            let terminal = result["terminal"] == true;
-            let sealed = state.published_tree_member(
-                PRODUCER,
-                &relative,
-                &result_path,
-                &sha256(&raw),
-                raw.len() as u64,
-            )?;
-            if !decision::accept_original(bound, terminal, sealed) {
-                return Err(
-                    "E_CACHE_ATTEMPT: original plan publication differs or is unfinished".into(),
-                );
-            }
-            let status = state.producer_status(PRODUCER, &relative)?;
-            let id = status["records"][0]["id"]
-                .as_str()
-                .ok_or("E_CACHE_ATTEMPT: original owner identity missing")?;
-            let _use = state.consume(id)?;
-            if decision::release_custody(bound, terminal, sealed, release) {
-                state.release(&format!("cache-plan:{}", sha256(relative.as_bytes())))?;
-            }
-        }
-        Ok(())
+            decision::check_attempt(
+                result["plan"] == *plan,
+                result["terminal"] == true,
+                state.published_tree_member(
+                    PRODUCER,
+                    relative,
+                    &result_path,
+                    &sha256(&raw),
+                    raw.len() as u64,
+                ),
+                final_consumer,
+                || {
+                    state
+                        .producer_status(PRODUCER, relative)
+                        .map(|status| status["records"][0]["id"].as_str().map(str::to_owned))
+                },
+                |id| state.consume(id),
+                |_lease| state.release(&format!("cache-plan:{}", sha256(relative.as_bytes()))),
+            )
+        })
     }
 
     /// Publish the existing external plan slot through the same retention owner.
     /// Its pending handoff root protects the attempt dependency until seal returns.
-    // verus-boundary 9be0feef4857f82c9fc023cd320b5eaec752ee331ed89ed756fc39bb33b48917 Supply the inventory and native plan bytes to publish_cache_plan.
+    // verus-boundary da6d2f0b0441fa2fec16f814798a26a0f86916cc614439e513914aed2ae10d6c Supply command_paths in plan order, serialize the plan and submit the confirmed original and dependency requests for publish_cache_plan.
     pub(crate) fn publish_plan(root: &Path, path: &str, plan: &Value) -> Result<bool, String> {
-        let originals: Vec<String> = plan["inputs"]
-            .as_object()
-            .ok_or("E_CACHE_ATTEMPT: inputs")?
-            .values()
-            .filter(|input| input["declaration"]["kind"] == "command")
-            .map(|input| {
-                input["original"]["path"]
-                    .as_str()
-                    .ok_or("E_CACHE_ATTEMPT: original missing")
-                    .map(str::to_owned)
-            })
-            .collect::<Result<_, _>>()?;
+        let rows = custody_inputs(plan)?;
+        let originals = decision::command_paths(&rows, true, |_, path| Ok(path))?;
         let began = std::time::Instant::now();
         decision::publish_cache_plan(
-            (),
+            originals.as_slice(),
             !originals.is_empty(),
-            |()| {
+            |paths| {
                 let result = validate(root, plan, false).inspect(|_| {
                     tracing::debug!(
                         event_id = "cache.plan.originals_validated",
@@ -1587,11 +1851,11 @@ mod runtime {
                         "plan original qualification returned"
                     );
                 });
-                ((), result)
+                (paths, result)
             },
-            |()| ((), serde_json::to_vec(plan).map_err(|e| e.to_string())),
-            |(), raw: &Vec<u8>| {
-                ((), crate::retention::publish_final(
+            |paths| (paths, serde_json::to_vec(plan).map_err(|e| e.to_string())),
+            |paths, raw: &Vec<u8>| {
+                (paths, crate::retention::publish_final(
                     root,
                     "cache-plan",
                     path,
@@ -1599,38 +1863,34 @@ mod runtime {
                     json!({"kind":"cache-plan","completion":"confirmed","plan_sha256":sha256(raw)}),
                 ))
             },
-            |()| {
+            |paths| {
                 tracing::debug!(
                     event_id = "cache.plan.original_published",
                     elapsed_seconds = began.elapsed().as_secs_f64(),
                     "plan original publication returned"
                 );
-                ((), inventory(root))
+                (paths, inventory(root))
             },
-            |(), state: &Inventory, raw: &Vec<u8>| {
-                ((), state.published_original(path, &sha256(raw), raw.len() as u64))
+            |paths, state: &Inventory, raw: &Vec<u8>| {
+                (paths, state.published_original(path, &sha256(raw), raw.len() as u64))
             },
-            |(), state: Inventory| {
-                let result = state.dependencies_paths(path, &originals).inspect(|_| {
+            |paths, state: Inventory| {
+                let result = state.dependencies_paths(path, paths).inspect(|_| {
                     tracing::debug!(
                         event_id = "cache.plan.dependencies_bound",
                         elapsed_seconds = began.elapsed().as_secs_f64(),
                         "published plan dependencies were bound"
                     );
                 });
-                ((), result)
+                (paths, result)
             },
         ).1
     }
 
-    // verus-boundary fc4e0fe7a70551b97e1c03cef428d1339a7135199bfd7dd615f79988ec8995f7 Supply filesystem and session operations to release_cache_plan.
+    // verus-boundary 2d271ea73894884c24a0fc2dd87571483fca5ef3e594866258cf35cffc29f9f1 Decode the retained plan for has_originals and supply membership, identity and session operations to release_cache_plan.
     pub(crate) fn release_plan(root: &Path, path: &str, raw: &[u8]) -> Result<(), String> {
         let plan: Value = decode(raw)?;
-        let has_originals = plan["inputs"]
-            .as_object()
-            .ok_or("E_CACHE_ATTEMPT: inputs")?
-            .values()
-            .any(|input| input["declaration"]["kind"] == "command");
+        let has_originals = decision::has_originals(&custody_inputs(&plan)?);
         decision::release_cache_plan(
             (),
             has_originals,
