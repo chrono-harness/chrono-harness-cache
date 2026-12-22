@@ -1618,3 +1618,52 @@ fn only_observed_success_or_opted_in_failure_can_seal() {
     expect_cache_true(!policy::producer_can_seal(true, None));
 }
 }
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn seal_and_recovery_recheck_the_operation_source_before_writing_or_discarding() {
+    for (raw, reason) in [
+        (
+            r#"{"build":"retired","build":"build.project"}"#,
+            "duplicate JSON member build at line 1 column ",
+        ),
+        (
+            r#"{"build":"retired"}"#,
+            "check.one does not register producer build.project for cache project",
+        ),
+    ] {
+        let (host, _, _) = recovery_host();
+        let root = host.path();
+        let directory = root.join(".chrono-harness/state/restore");
+        let before = fs::read(directory.join("plan.json")).unwrap();
+        fs::write(root.join(".chrono-harness/operations.json"), raw).unwrap();
+        let sealed = seal(root, &json!({"work":{"outcome":"success"}}));
+        let restored = recover(root, &json!({"cache_0_restore":{"outcome":"failure"}}));
+        for output in [sealed, restored] {
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(reason),
+                "{output:?}"
+            );
+        }
+        assert!(!directory.join("seal-output").exists());
+        assert!(!directory.join("seal.json").exists());
+        assert_eq!(fs::read(directory.join("plan.json")).unwrap(), before);
+        assert_eq!(
+            fs::read(root.join("out/project/partial")).unwrap(),
+            b"partial archive"
+        );
+        assert_eq!(
+            fs::read(root.join("out/other/keep")).unwrap(),
+            b"other consumer"
+        );
+        let report = result(root);
+        assert_eq!(report["status"], "failed");
+        assert!(
+            report["error"].as_str().unwrap().contains(reason),
+            "{report}"
+        );
+        assert_eq!(report["caches"], json!({}));
+    }
+}

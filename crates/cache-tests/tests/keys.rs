@@ -2588,3 +2588,142 @@ fn operation_union_preserves_source_receipts_and_rejects_the_first_retired_produ
         "E_CACHE_CONSUMER: E_CACHE_CONFIG: invalid registered name \"x\\n/y\""
     );
 }
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn duplicate_members_preserve_the_decoded_key_and_the_actual_parser_location() {
+    let (host, config) = fixture();
+    let root = host.path();
+    let source = root.join(".chrono-harness/operations.json");
+    let config_path = root.join(".chrono-harness/cache.json");
+    fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+    let output = ".chrono-harness/state/cache/check/plan.json";
+    let reject = |diagnostic: &str| {
+        let result = cache_host::invoke(root, output);
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(result.stdout.is_empty());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains(diagnostic), "{error}");
+        assert!(!root.join(output).exists());
+    };
+    // Reject ambiguity even off the selected pointer. The key contains the
+    // location delimiter and its second spelling uses a Unicode escape.
+    fs::write(
+        &source,
+        r#"{"build":"build.project","unused":{"λ at line 5":1,
+"\u03bb at line 5":2}}"#,
+    )
+    .unwrap();
+    reject("duplicate JSON member λ at line 5 at line 2 column ");
+    fs::write(&source, b"!").unwrap();
+    reject("expected value at line 1 column 1");
+    fs::write(&config_path, br#"{"schema":"a","schema":"b"}"#).unwrap();
+    reject("duplicate JSON member schema at line 1 column ");
+    fs::write(&config_path, br#"{"schema":"chrono-cache/v2"}"#).unwrap();
+    reject("missing field `namespace`");
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn late_contract_and_binding_faults_stop_at_the_first_registration_phase() {
+    let (host, mut config) = fixture();
+    let root = host.path();
+    cache_host::probe_config(root, &mut config, json!(["exit"]));
+    let command = config["inputs"]["compiler"]["command"].clone();
+    let output = ".chrono-harness/state/cache/check/plan.json";
+    let reject = |config: &Value, diagnostic: &str| {
+        fs::write(
+            root.join(".chrono-harness/cache.json"),
+            serde_json::to_vec(config).unwrap(),
+        )
+        .unwrap();
+        let result = cache_host::invoke(root, output);
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(result.stdout.is_empty());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains(diagnostic), "{error}");
+        assert!(!root.join(output).exists());
+        assert!(!root.join(".chrono-harness/state/cache-probes").exists());
+    };
+    let artifact = config["artifacts"]["target"].clone();
+    config["caches"]["project"]["source_inputs"] = json!([]);
+    config["artifacts"]["target"]["path"] = json!("../escape");
+    config["inputs"]["compiler"]["inherit"] = json!(["", "A"]);
+    let mut invalid = command.clone();
+    invalid["env"] = json!({"A":"ok","Z":"N\0UL"});
+    config["inputs"]["compiler"]["command"] = invalid;
+    let first = config["consumer_operations"]["check.two"][0].clone();
+    let bad_path = json!({"registry":"../outside","pointer":"bad"});
+    config["consumer_operations"]["check.two"] = json!([first, bad_path, first]);
+    reject(&config, "invalid relative path: \"../outside\"");
+    config["consumer_operations"]["check.two"] = json!([first, first, bad_path]);
+    reject(&config, "invalid operation source for check.two");
+    config["consumer_operations"]["check.two"] = json!([first]);
+    reject(&config, "invalid command/bounds");
+    for (field, value) in [
+        ("args", json!(["ok", "bad\0argument"])),
+        ("env", json!({"A":"ok","Y=Z":"last"})),
+        ("output_limit_bytes", json!(67_108_865)),
+        ("timeout_seconds", json!(0)),
+    ] {
+        let mut changed = command.clone();
+        changed[field] = value;
+        config["inputs"]["compiler"]["command"] = changed;
+        reject(&config, "invalid command/bounds");
+    }
+    config["inputs"]["compiler"]["command"] = command;
+    config["inputs"]["compiler"]["command"]["output_limit_bytes"] = json!(67_108_864);
+    reject(&config, "invalid or ambiguous probe environment");
+    config["inputs"]["compiler"]["inherit"] = json!([]);
+    reject(&config, "artifact target must be relative to the host");
+    config["artifacts"]["target"] = artifact;
+    reject(
+        &config,
+        "cache project requires consumers, artifacts and both input classes",
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn plan_receipts_distinguish_selected_json_bytes_source_files_and_planner() {
+    let (host, mut config) = fixture();
+    let root = host.path();
+    config["inputs"]["profile"] = json!({"kind":"json-value","path":"settings","pointer":"/build"});
+    let raw = r#"{"build":{"z":1,"a":[true,"λ"]},"other":2}"#.as_bytes();
+    fs::write(root.join("settings"), raw).unwrap();
+    fs::write(
+        root.join(".chrono-harness/cache.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    let output = ".chrono-harness/state/cache/check/plan.json";
+    let result = cache_host::invoke(root, output);
+    assert!(result.status.success(), "{result:?}");
+    let prepared: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        prepared,
+        serde_json::from_slice::<Value>(&fs::read(root.join(output)).unwrap()).unwrap()
+    );
+    let input = &prepared["inputs"]["profile"];
+    let canonical = r#"{"a":[true,"λ"],"z":1}"#;
+    assert_eq!(
+        input["observation"]["sha256"],
+        hex::encode(Sha256::digest(canonical.as_bytes()))
+    );
+    assert_eq!(
+        input["source_file"],
+        json!({"sha256":hex::encode(Sha256::digest(raw)), "length":raw.len()})
+    );
+    let planner = fs::canonicalize(env!("CARGO_BIN_EXE_chrono-cache-test-cli")).unwrap();
+    let bytes = fs::read(&planner).unwrap();
+    assert_eq!(prepared["planner"]["executable"], json!(planner));
+    assert_eq!(prepared["planner"]["bytes"], bytes.len());
+    assert_eq!(
+        prepared["planner"]["sha256"],
+        hex::encode(Sha256::digest(&bytes))
+    );
+    assert_eq!(
+        prepared["planner"]["version"],
+        plan(root, &config, "check.one").unwrap()["planner"]["version"]
+    );
+}

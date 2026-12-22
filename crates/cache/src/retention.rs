@@ -3,6 +3,8 @@
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
 pub open spec fn safe_field(bytes: Seq<u8>, key: bool) -> bool {
@@ -31,6 +33,41 @@ pub fn command_limits(program: &[u8], timeout: u64, limit: usize) -> (ok: bool)
         && timeout > 0 && 0 < limit <= 67108864),
 {
     program.len() > 0 && command_field(program, false) && timeout > 0 && limit > 0 && limit <= 67_108_864
+}
+
+/// Inspect every argument and explicit binding before inheriting environment.
+fn command_allowed(program: &str, timeout: u64, limit: usize, args: &[&str], env: &[(&str, &str)])
+    -> (allowed: bool)
+    ensures allowed == (program.spec_bytes().len() > 0 && safe_field(program.spec_bytes(), false)
+        && timeout > 0 && 0 < limit <= 67108864
+        && (forall|i:int| 0 <= i < args.len() ==> safe_field(args@[i].spec_bytes(), false))
+        && (forall|i:int| 0 <= i < env.len() ==> safe_field(env@[i].0.spec_bytes(), true)
+            && safe_field(env@[i].1.spec_bytes(), false))),
+{
+    if !command_limits(program.as_bytes(), timeout, limit) { return false; }
+    let mut i = 0usize;
+    while i < args.len()
+        invariant i <= args.len(),
+            forall|j:int| 0 <= j < i ==> safe_field(args@[j].spec_bytes(), false),
+        decreases args.len() - i,
+    {
+        if !command_field(args[i].as_bytes(), false) { return false; }
+        i += 1;
+    }
+    let mut j = 0usize;
+    while j < env.len()
+        invariant j <= env.len(),
+            forall|k:int| 0 <= k < j ==> safe_field(env@[k].0.spec_bytes(), true)
+                && safe_field(env@[k].1.spec_bytes(), false),
+        decreases env.len() - j,
+    {
+        let (key, value) = env[j];
+        if !command_field(key.as_bytes(), true) || !command_field(value.as_bytes(), false) {
+            return false;
+        }
+        j += 1;
+    }
+    true
 }
 
 /// Only open the target returned for this member length. A failed write
@@ -449,20 +486,21 @@ pub struct CommandSpec {
 }
 #[cfg(not(verus_keep_ghost))]
 impl CommandSpec {
-    // verus-boundary 4c477c63361411a7bb29c8ed0da2e2e93ae4121d53486ea5506ae6f7ee7af037 Enumerate native argv and environment bindings through command_field and command_limits.
+    // verus-boundary a977dd2c1c7ff7e86c83dbfb55cc4a1f4c00b3aae7d50636bac4e3d294d4ff2a Borrow all argument strings and ordered environment pairs for command_allowed and return the original command diagnostic.
     pub fn validate(&self) -> Result<(), String> {
-        if !command_limits(
-            self.program.as_bytes(),
+        let args: Vec<_> = self.args.iter().map(String::as_str).collect();
+        let env: Vec<_> = self
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        if !command_allowed(
+            &self.program,
             self.timeout_seconds,
             self.output_limit_bytes,
-        ) || self
-            .args
-            .iter()
-            .any(|a| !command_field(a.as_bytes(), false))
-            || self.env.iter().any(|(k, v)| {
-                !command_field(k.as_bytes(), true) || !command_field(v.as_bytes(), false)
-            })
-        {
+            &args,
+            &env,
+        ) {
             return Err("invalid command/bounds".into());
         }
         Ok(())
