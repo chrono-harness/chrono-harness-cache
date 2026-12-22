@@ -637,6 +637,190 @@ mod behavior {
     fn value(path: &Path) -> Value {
         serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
     }
+    fn requests(log: &Path) -> Vec<Value> {
+        fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn plan_reuses_the_canonical_owner_until_eof_and_reaps_it_before_returning() {
+        let (host, mut config) = fixture();
+        // Host::new uses a path containing "..". prepare also opens the
+        // canonical root, while publication still has the caller's spelling.
+        let root = host.path();
+        let count = root.join("invocations");
+        probe_config(root, &mut config, json!(["count", count]));
+        let events = root.join("custody-lifecycle");
+        let log = root.join("custody-requests.jsonl");
+        fs::write(&events, b"").unwrap();
+        let output = ".chrono-harness/state/cache/session/plan.json";
+        let args = plan_args(root, output);
+        for round in 0..2 {
+            fs::write(&log, b"").unwrap();
+            let reply = chrono_cache::dispatch(&args).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&reply).unwrap(),
+                value(&root.join(output))
+            );
+            let trace = requests(&log);
+            assert!(
+                trace
+                    .iter()
+                    .filter(|q| q["fact"]["action"] == "adoption")
+                    .count()
+                    > 1
+            );
+            assert!(trace.iter().any(|q| q["operation"] == "dependencies"));
+            let life = fs::read_to_string(&events).unwrap();
+            let lines: Vec<_> = life.lines().collect();
+            assert_eq!(lines.len(), 2 * (round + 1), "{life}");
+            let child: libc::pid_t = lines[round * 2]
+                .strip_prefix("open ")
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(child > 0);
+            assert_eq!(lines[round * 2 + 1], format!("eof {child}"));
+            // SAFETY: no status is requested. Only query this mock's PID.
+            let waited = unsafe { libc::waitpid(child, std::ptr::null_mut(), libc::WNOHANG) };
+            let err = std::io::Error::last_os_error();
+            assert_eq!(waited, -1, "owner {child} was not joined");
+            assert_eq!(err.raw_os_error(), Some(libc::ECHILD));
+            assert_eq!(fs::read(&count).unwrap(), b"x");
+        }
+    }
+
+    #[test]
+    fn missing_owner_or_declined_adoption_stops_before_the_first_probe() {
+        use std::os::unix::process::CommandExt;
+        for mode in ["spawn", "decline-adoption", "reject-adoption"] {
+            let (host, mut config) = fixture();
+            let root = host.path();
+            let count = root.join("invocations");
+            probe_config(root, &mut config, json!(["count", count]));
+            let log = root.join("custody-requests.jsonl");
+            fs::write(&log, b"").unwrap();
+            let output = ".chrono-harness/state/cache/refused/plan.json";
+            let run = if mode == "spawn" {
+                Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+                    .arg0(root.join("launcher"))
+                    .env("PATH", root)
+                    .args(plan_args(root, output))
+                    .output()
+                    .unwrap()
+            } else {
+                fs::write(root.join(mode), b"").unwrap();
+                invoke(root, output)
+            };
+            assert_eq!(run.status.code(), Some(2), "{mode}: {run:?}");
+            assert!(run.stdout.is_empty() && !count.exists() && !root.join(output).exists());
+            if mode == "spawn" {
+                assert!(requests(&log).is_empty());
+                assert!(
+                    run.stderr.starts_with(b"start retained-artifacts-v1: "),
+                    "{run:?}"
+                );
+            } else {
+                assert_eq!(
+                    requests(&log),
+                    [json!({"operation":"inventory","fact":{
+                    "action":"adoption","producers":["cache-plan","cache-probe-attempt"]}})]
+                );
+                let message = if mode == "decline-adoption" {
+                    "E_CACHE_ATTEMPT: host must adopt retention/v2 for cache probe originals\n"
+                } else {
+                    "fixture adoption refused\n"
+                };
+                assert_eq!(run.stderr, message.as_bytes(), "{mode}");
+            }
+        }
+    }
+
+    #[test]
+    fn declined_final_original_stops_before_binding_and_preserves_the_exact_plan() {
+        let (host, mut config) = fixture();
+        let root = host.path();
+        let count = root.join("调用-λ");
+        probe_config(root, &mut config, json!(["count", count]));
+        let policy = root.join(".chrono-harness/retention.json");
+        let mut rules = value(&policy);
+        rules["producers"]["cache-plan"] = json!([".chrono-harness/state/other/"]);
+        fs::write(&policy, serde_json::to_vec(&rules).unwrap()).unwrap();
+        let log = root.join("custody-requests.jsonl");
+        let output = ".chrono-harness/state/cache/publish/plan.json";
+        for _ in 0..2 {
+            fs::write(&log, b"").unwrap();
+            let run = invoke(root, output);
+            assert_eq!(run.status.code(), Some(2), "{run:?}");
+            assert_eq!(
+                run.stderr,
+                b"E_CACHE_ATTEMPT: cache-plan scope must be adopted\n"
+            );
+            assert!(run.stdout.is_empty() && !root.join(output).exists());
+            let result = value(&attempt_path(root, output).join("result.json"));
+            let bytes = serde_json::to_vec(&result["plan"]).unwrap();
+            let digest = hex::encode(Sha256::digest(&bytes));
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(text.contains("调用-λ"));
+            let trace = requests(&log);
+            assert_eq!(
+                trace.last().unwrap(),
+                &json!({"operation":"inventory","fact":{
+                "action":"final-original","producer":"cache-plan","path":output,"text":text,
+                "outcome":{"kind":"cache-plan","completion":"confirmed","plan_sha256":digest}}})
+            );
+            assert!(!trace.iter().any(|q| q["operation"]=="dependencies" || q["fact"]["action"]=="published"));
+            assert_eq!(fs::read(&count).unwrap(), b"x");
+        }
+    }
+
+    #[test]
+    fn refused_resume_reports_the_stored_probe_error_before_the_publication_error() {
+        for mode in ["exit", "count"] {
+            let (host, mut config) = fixture();
+            let root = host.path();
+            let count = root.join("invocations");
+            probe_config(root, &mut config, json!([mode, count]));
+            let output = ".chrono-harness/state/cache/resume/plan.json";
+            let attempt = attempt_path(root, output);
+            let relative = attempt.strip_prefix(root).unwrap().to_str().unwrap();
+            fs::write(root.join("interrupt-seal"), b"").unwrap();
+            let first = invoke(root, output);
+            assert_eq!(first.status.code(), Some(2), "{first:?}");
+            assert!(
+                String::from_utf8_lossy(&first.stderr).contains("fixture publication interrupted")
+            );
+            let raw = fs::read(attempt.join("result.json")).unwrap();
+            let stored: Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(stored["terminal"], true);
+            let prefix = if mode == "exit" {
+                let original = stored["error"].as_str().unwrap();
+                assert!(original.contains("exit 7"));
+                format!("{original}; ")
+            } else {
+                assert!(stored["error"].is_null());
+                String::new()
+            };
+            let log = root.join("custody-requests.jsonl");
+            fs::write(&log, b"").unwrap();
+            let replay = invoke(root, output);
+            assert_eq!(replay.status.code(), Some(2), "{replay:?}");
+            assert_eq!(replay.stderr,format!("{prefix}E_CACHE_ATTEMPT: terminal publication: fixture resume refused; original {relative}/result.json\n").as_bytes());
+            assert_eq!(
+                requests(&log).last().unwrap()["fact"],
+                json!({
+                "action":"resume-sealed","producer":"cache-probe-attempt","path":relative,
+                "outcome":{"request_sha256":stored["request_sha256"],"result":"result.json","completion":"confirmed"}})
+            );
+            assert!(replay.stdout.is_empty() && !root.join(output).exists());
+            assert_eq!(fs::read(attempt.join("result.json")).unwrap(), raw);
+            assert_eq!(fs::read(&count).unwrap(), b"x");
+        }
+    }
+
     #[test]
     fn multi_probe_plan_handoff_requires_the_whole_sealed_attempt() {
         let (root, mut config) = fixture();
@@ -799,8 +983,52 @@ mod behavior {
         state
             .maintain_originals(std::slice::from_ref(&original.0))
             .unwrap();
+        let log = root.path().join("custody-requests.jsonl");
+        let refused_id = root.path().join("reject-maintenance");
+        let expected =
+            json!({"operation":"inventory","fact":{"action":"maintain","ids":[original.0]}});
+        fs::write(&log, b"").unwrap();
+        fs::write(&refused_id, &original.0).unwrap();
+        let refused = invoke(root.path(), output);
+        assert_eq!(refused.status.code(), Some(2));
+        assert_eq!(
+            refused.stderr,
+            format!("fixture maintenance refused for {}\n", original.0).as_bytes()
+        );
+        let trace = requests(&log);
+        assert_eq!(trace.last(), Some(&expected));
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|q| q["fact"]["action"] == "maintain")
+                .count(),
+            1
+        );
+        assert_eq!(fs::read(&count).unwrap(), b"x");
+        assert_eq!(fs::read(attempt.join("result.json")).unwrap(), receipt);
+
+        // A refusal for an unrelated ID does not block this attempt.
+        fs::write(&refused_id, b"unrelated-attempt").unwrap();
+        fs::write(&log, b"").unwrap();
         let replay = invoke(root.path(), output);
         assert_eq!(replay.status.code(), Some(2));
+        let trace = requests(&log);
+        let relative = attempt.strip_prefix(root.path()).unwrap().to_str().unwrap();
+        assert_eq!(
+            &trace[trace.len() - 2..],
+            &[
+                expected,
+                json!({"operation":"inventory","fact":{
+            "action":"status","producer":"cache-probe-attempt","path":relative}})
+            ]
+        );
+        assert_eq!(
+            replay.stderr,
+            format!(
+                "E_CACHE_ATTEMPT: original sealing unfinished; no redispatch; original {relative}\n"
+            )
+            .as_bytes()
+        );
         assert_eq!(fs::read(&count).unwrap(), b"x");
         assert_eq!(fs::read(attempt.join("result.json")).unwrap(), receipt);
         assert!(

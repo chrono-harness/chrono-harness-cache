@@ -1698,7 +1698,7 @@ mod runtime {
     fn publication_error(relative: &str, publication: &str, original: Option<&str>) -> String {
         decision::cache_publication_error_fragments(relative, publication, original).concat()
     }
-    // verus-boundary 74b1a0e2f7509dc515f5fc815d5e26edcd3b052ee31f1621b47557bb07a60fb4 Supply replay_cache_attempt with the exact request and result bytes, phase observations, retention operations and native diagnostics.
+    // verus-boundary 1309de68d3ff0f691050ce77a45ec8db33afa889d5daa1407a787b1c1faf5f0a Supply replay_cache_attempt with the exact request and result bytes, phase observations, retention operations and native diagnostics.
     fn replay(
         state: &Inventory,
         root: &Path,
@@ -1720,7 +1720,7 @@ mod runtime {
             result.get("plan"),
             result["plan"].is_null(),
             error,
-            |s| (s, s.maintain_originals(std::slice::from_ref(id)).map(|_| ())),
+            |s| (s, s.maintain_originals(id)),
             |s| {
                 let status = s.producer_status(PRODUCER, relative).map(|value| {
                     value["records"][0]["phase"].as_str().unwrap_or_default().to_owned()
@@ -1835,7 +1835,7 @@ mod runtime {
 
     /// Publish the existing external plan slot through the same retention owner.
     /// Its pending handoff root protects the attempt dependency until seal returns.
-    // verus-boundary da6d2f0b0441fa2fec16f814798a26a0f86916cc614439e513914aed2ae10d6c Supply command_paths in plan order, serialize the plan and submit the confirmed original and dependency requests for publish_cache_plan.
+    // verus-boundary a5621844befd48ada826c964b1429a7b5dfb1ee6a063215a30246a30248f0385 Supply command_paths in plan order, serialize the plan and submit the confirmed original and dependency requests for publish_cache_plan.
     pub(crate) fn publish_plan(root: &Path, path: &str, plan: &Value) -> Result<bool, String> {
         let rows = custody_inputs(plan)?;
         let originals = decision::command_paths(&rows, true, |_, path| Ok(path))?;
@@ -1853,14 +1853,13 @@ mod runtime {
                 });
                 (paths, result)
             },
-            |paths| (paths, serde_json::to_vec(plan).map_err(|e| e.to_string())),
-            |paths, raw: &Vec<u8>| {
+            |paths| (paths, serde_json::to_string(plan).map_err(|e| e.to_string())),
+            |paths, raw: &String| {
                 (paths, crate::retention::publish_final(
                     root,
-                    "cache-plan",
                     path,
                     raw,
-                    json!({"kind":"cache-plan","completion":"confirmed","plan_sha256":sha256(raw)}),
+                    json!({"kind":"cache-plan","completion":"confirmed","plan_sha256":sha256(raw.as_bytes())}),
                 ))
             },
             |paths| {
@@ -1871,8 +1870,8 @@ mod runtime {
                 );
                 (paths, inventory(root))
             },
-            |paths, state: &Inventory, raw: &Vec<u8>| {
-                (paths, state.published_original(path, &sha256(raw), raw.len() as u64))
+            |paths, state: &Inventory, raw: &String| {
+                (paths, state.published_original(path, &sha256(raw.as_bytes()), raw.len() as u64))
             },
             |paths, state: Inventory| {
                 let result = state.dependencies_paths(path, paths).inspect(|_| {
