@@ -171,8 +171,29 @@ impl Inventory {
             Ok(())
         })
     }
-    pub fn maintain_originals(&self, _ids: &[String]) -> TestResult<Value> {
-        self.maintain_originals_at(&[], 0)
+    // Cache replay has one addressed attempt. Refuse a lost, broadened or
+    // unknown selection instead of silently treating it as a global round.
+    pub fn maintain_originals(&self, ids: &[String]) -> TestResult<Value> {
+        let [id] = ids else {
+            return Err("expected one fixture attempt".into());
+        };
+        self.update(|rows| {
+            if !rows
+                .values()
+                .any(|r| r["producer"] == "cache-probe-attempt" && r["id"] == *id)
+            {
+                return Err("unknown fixture attempt".into());
+            }
+            Ok(())
+        })?;
+        if fs::read_to_string(self.root.join("reject-maintenance"))
+            .as_ref()
+            .ok()
+            == Some(id)
+        {
+            return Err(format!("fixture maintenance refused for {id}"));
+        }
+        self.maintain_originals_at(ids, 0)
     }
     pub fn maintain_at(&self, observed: u64) -> TestResult<Value> {
         self.maintain_originals_at(&[], observed)

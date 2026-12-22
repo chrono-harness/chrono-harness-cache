@@ -61,13 +61,24 @@ fn fact(i: &Inventory, q: &Value) -> Reply {
     )
     .map_err(|e| e.to_string())?;
     match text(q, "action")? {
+        "adoption" if i.root.join("decline-adoption").is_file() => Ok(Value::Null),
+        "adoption" if i.root.join("reject-adoption").is_file() => {
+            Err("fixture adoption refused".into())
+        }
         "adoption" => Ok(
             json!({"cache-probe-attempt":policy["terminal_limits"]["cache-probe-attempt"].is_object(),"cache-plan":policy["terminal_limits"]["cache-plan"].is_object()}),
         ),
         "rooted" => Ok(json!(i.rooted_original(producer, text(q, "role")?)?)),
         "enrolled" => i.update(|r| Ok(json!(r.contains_key(path)))),
         "status" => i.producer_status(producer, Some(path)),
-        "maintain" => i.maintain_originals(&[]),
+        "maintain" => {
+            let ids: Vec<String> =
+                serde_json::from_value(q["ids"].clone()).map_err(|e| e.to_string())?;
+            i.maintain_originals(&ids)
+        }
+        "resume-sealed" if i.root.join("interrupt-seal").is_file() => {
+            Err("fixture resume refused".into())
+        }
         "resume-sealed" => {
             i.seal(path, &q["outcome"])?;
             Ok(json!(true))
@@ -233,6 +244,9 @@ fn answer(i: &Inventory, q: Value) -> Reply {
             }
             Ok(Value::Null)
         }
+        "seal-directory" if i.root.join("interrupt-seal").is_file() => {
+            Err("fixture publication interrupted".into())
+        }
         "seal-directory" => {
             i.seal(path, &q["outcome"])?;
             Ok(Value::Null)
@@ -330,10 +344,20 @@ fn main() {
         diagnostics(&PathBuf::from(&args[2]));
         return;
     }
-    assert_eq!(args.get(1).unwrap(), "retained-artifacts-v1");
+    assert_eq!(
+        &args[1..],
+        [std::ffi::OsString::from("retained-artifacts-v1")]
+    );
     let i = Inventory::adopted(&std::env::current_dir().unwrap())
         .unwrap()
         .unwrap();
+    let lifecycle = i.root.join("custody-lifecycle");
+    let mut events = lifecycle
+        .is_file()
+        .then(|| fs::OpenOptions::new().append(true).open(lifecycle).unwrap());
+    if let Some(log) = &mut events {
+        writeln!(log, "open {}", std::process::id()).unwrap();
+    }
     let trace = i.root.join("custody-requests.jsonl");
     let mut trace = trace
         .is_file()
@@ -353,7 +377,10 @@ fn main() {
             || output.flush().is_err()
             || incomplete
         {
-            break;
+            return;
         }
+    }
+    if let Some(log) = &mut events {
+        writeln!(log, "eof {}", std::process::id()).unwrap();
     }
 }

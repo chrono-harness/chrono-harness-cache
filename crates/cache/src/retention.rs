@@ -166,6 +166,94 @@ pub fn retain_session<T,E,F: FnOnce() -> Result<T,E>>(live: Option<T>, launch: F
     match live { Some(owner) => Ok(owner), None => launch() }
 }
 
+
+/// Make the child available to wait only after relinquishing the input pipe.
+fn close_and_wait<I,H,R,C,W>(input:Option<I>, close:C, wait:W) -> (out:R)
+    where C:FnOnce(Option<I>)->H, W:FnOnce(H)->R,
+    requires close.requires((input,)), forall|child:H| wait.requires((child,)),
+    ensures exists|child:H| #[trigger] close.ensures((input,),child)
+        && wait.ensures((child,),out),
+{
+    let child = close(input);
+    assert(close.ensures((input,),child));
+    wait(child)
+}
+
+/// retain_session calls this only on a miss. A failed launch must not
+/// install a key. Register the new connection at the same canonical root.
+fn start_connection<K,T,E,L,R>(root:K, launch:L, remember:R) -> (out:Result<T,E>)
+    where L:FnOnce(&K)->Result<T,E>, R:FnOnce(K,&T),
+    requires launch.requires((&root,)), forall|v:&T| remember.requires((root,v)),
+    ensures launch.ensures((&root,),out),
+        out matches Ok(value) ==> remember.ensures((root,&value),()),
+{
+    let value = launch(&root)?;
+    remember(root,&value);
+    Ok(value)
+}
+
+fn keep_connection(owners:usize) -> (keep:bool)
+    ensures keep == (owners > 0),
+{
+    owners != 0
+}
+
+/// Policy absence and a live service declining adoption are distinct inputs.
+/// Only the latter queries the owner. Retain that very session with its reply.
+fn adopt<S,P,I,E,Q,B>(scope:Result<Option<S>,E>, request:Q, build:B) -> (out:Result<Option<I>,E>)
+    where Q:FnOnce(&S,&'static str,&'static str)->Result<Option<P>,E>, B:FnOnce(S,P)->I,
+    requires forall|s:&S| request.requires((s,"cache-plan","cache-probe-attempt")),
+        forall|s:S,p:P| build.requires((s,p)),
+    ensures match scope {
+        Err(e) => out == Err::<Option<I>,E>(e),
+        Ok(None) => out == Ok::<Option<I>,E>(None),
+        Ok(Some(s)) => exists|reply:Result<Option<P>,E>|
+            #[trigger] request.ensures((&s,"cache-plan","cache-probe-attempt"),reply)
+            && match reply {
+                Err(e) => out == Err::<Option<I>,E>(e),
+                Ok(None) => out == Ok::<Option<I>,E>(None),
+                Ok(Some(p)) => out matches Ok(Some(i)) && build.ensures((s,p),i),
+            },
+    },
+{
+    let Some(s) = scope? else { return Ok(None); };
+    let reply = request(&s,"cache-plan","cache-probe-attempt");
+    assert(request.ensures((&s,"cache-plan","cache-probe-attempt"),reply));
+    match reply? { None => Ok(None), Some(p) => Ok(Some(build(s,p))) }
+}
+
+/// Replay addresses exactly the retained attempt. A successful maintenance
+/// reply only permits the caller to re-read status, never declares completion.
+fn maintain_one<'a,T,E,Q:FnOnce([&'a str;1])->Result<T,E>>(id:&'a str, send:Q)
+    -> (out:Result<(),E>)
+    requires send.requires(([id],)),
+    ensures exists|ids:[&'a str;1],reply:Result<T,E>| #[trigger] send.ensures((ids,),reply)
+        && ids[0] == id
+        && match reply { Err(e) => out == Err::<(),E>(e), Ok(_) => out.is_ok() },
+{
+    let ids = [id];
+    let reply = send(ids);
+    assert(send.ensures((ids,),reply));
+    reply?;
+    Ok(())
+}
+
+/// The only producer serializes a plan as JSON text. Forward its complete
+/// payload and the owner's answer, including a refusal.
+fn publish_text<'a,S,O,E,F>(scope:Result<Option<S>,E>, path:&'a str, text:&'a str,
+    outcome:O, publish:F) -> (out:Result<bool,E>)
+    where F:FnOnce(S,&'static str,&'a str,&'a str,O)->Result<bool,E>,
+    requires forall|s:S| publish.requires((s,"cache-plan",path,text,outcome)),
+    ensures match scope {
+        Err(e) => out == Err::<bool,E>(e),
+        Ok(None) => out == Ok::<bool,E>(false),
+        Ok(Some(s)) => publish.ensures((s,"cache-plan",path,text,outcome),out),
+    },
+{
+    let Some(s) = scope? else { return Ok(false); };
+    publish(s,"cache-plan",path,text,outcome)
+}
+
 pub fn complete_response(line: &[u8]) -> (ok: bool)
     ensures ok == (line.len() > 0 && line@[line.len()-1] == 10),
 {
@@ -319,10 +407,17 @@ struct Connection {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Connection {
-    // verus-boundary 71f727d349baa2c82f22ecd80625818434b45ecb45234b494e3b56e0a08f16b4 Close the child stdin pipe and reap the owned process before dropping the last connection.
+    // verus-boundary a00bb9dc508e01ec058857a890f389a30f27f58e0f2bf5db4685afe92d7e6c85 Close the child stdin pipe and reap the owned process before dropping the last connection.
     fn drop(&mut self) {
-        self.input.take();
-        let _ = self.child.wait();
+        let child = &mut self.child;
+        let _ = close_and_wait(
+            self.input.take(),
+            |input| {
+                drop(input);
+                child
+            },
+            Child::wait,
+        );
     }
 }
 
@@ -364,32 +459,38 @@ impl Session {
             Self::open(root)
         })
     }
-    // verus-boundary aed4c9ffc1d4382b2695c6a6586b05242fa751955fc90ca7a69d36d5801ffbc9 Pass the canonical path's weak connection to retain_session and construct a native child and pipes on demand.
+    // verus-boundary f7ba4b7b0c29958324ec0b214eb421c24b11552897ac61a6794ef4606ad9e2b6 Pass the canonical path's weak connection to retain_session and construct a native child and pipes on demand.
     pub fn open(root: &Path) -> Result<Self, String> {
         let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
         let live = ACTIVE.with(|active| active.borrow().get(&root).and_then(Weak::upgrade));
         retain_session(live, || {
-            let mut child = Command::new(installed("chrono-harness"))
-                .arg("retained-artifacts-v1")
-                .current_dir(&root)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .map_err(|e| format!("start retained-artifacts-v1: {e}"))?;
-            let input = child.stdin.take();
-            let output = BufReader::new(child.stdout.take().unwrap());
-            let io = Rc::new(RefCell::new(Connection {
-                child,
-                input,
-                output,
-            }));
-            ACTIVE.with(|active| {
-                let mut active = active.borrow_mut();
-                active.retain(|_, entry| entry.strong_count() != 0);
-                active.insert(root, Rc::downgrade(&io));
-            });
-            Ok(io)
+            start_connection(
+                root,
+                |root| {
+                    let mut child = Command::new(installed("chrono-harness"))
+                        .arg("retained-artifacts-v1")
+                        .current_dir(root)
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::inherit())
+                        .spawn()
+                        .map_err(|e| format!("start retained-artifacts-v1: {e}"))?;
+                    let input = child.stdin.take();
+                    let output = BufReader::new(child.stdout.take().unwrap());
+                    Ok(Rc::new(RefCell::new(Connection {
+                        child,
+                        input,
+                        output,
+                    })))
+                },
+                |root, io| {
+                    ACTIVE.with(|active| {
+                        let mut active = active.borrow_mut();
+                        active.retain(|_, entry| keep_connection(entry.strong_count()));
+                        active.insert(root, Rc::downgrade(io));
+                    });
+                },
+            )
         })
         .map(|io| Self { io })
     }
@@ -436,18 +537,19 @@ pub struct Inventory {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Inventory {
-    // verus-boundary d42d6c8ca0847ef2f2bb9cc1cb94d31b2b6cc6fef5c3982c43d76821d9ce5d6f Decode the optional host adoption reply into native session and policy handles.
+    // verus-boundary 675cf691bcf796f3882ff8fe1601daf50007cd33078cc3894c9d161f53ab5afd Decode the optional host adoption reply into native session and policy handles.
     pub fn adopted(root: &Path) -> Result<Option<Self>, String> {
-        let Some(session) = Session::scope(root)? else {
-            return Ok(None);
-        };
-        let policies: Option<BTreeMap<String, bool>> = session
-            .fact(json!({"action":"adoption","producers":["cache-plan","cache-probe-attempt"]}))?;
-        Ok(policies.map(|policies| Self {
-            session,
-            root: root.to_owned(),
-            policies,
-        }))
+        adopt(
+            Session::scope(root),
+            |session, plan, attempt| {
+                session.fact(json!({"action":"adoption","producers":[plan,attempt]}))
+            },
+            |session, policies| Self {
+                session,
+                root: root.to_owned(),
+                policies,
+            },
+        )
     }
     // verus-boundary b1243e73e9bf4c74e37e716ba4fb1d61007bd403cbfd238a85a94d77185dd1a7 Look up the producer in the deserialized BTreeMap for limits_adopted.
     pub fn has_terminal_limits(&self, id: &str) -> bool {
@@ -471,9 +573,12 @@ impl Inventory {
         self.session
             .fact(json!({"action":"status","producer":producer,"path":path}))
     }
-    // verus-boundary 1b6de2d3d27e767bfb638731a807dfb74a3a844bcb70fd93d2bd4ee1e827a238 Submit original IDs to the retention owner's maintenance operation.
-    pub fn maintain_originals(&self, ids: &[String]) -> Result<Value, String> {
-        self.session.fact(json!({"action":"maintain","ids":ids}))
+    // verus-boundary 1fb95797543676987dd7132a5331b487e137a5c040a9ae9c742c517f77403ae3 Encode maintain_one's singleton attempt selection for the retention owner.
+    pub fn maintain_originals(&self, id: &str) -> Result<(), String> {
+        maintain_one(id, |ids| {
+            self.session
+                .fact::<Value>(json!({"action":"maintain","ids":ids}))
+        })
     }
     // verus-boundary e0b155b59b5773951d04a22efd1e1116abe590cf87c9f187715267a590cd9a5a Submit the sealed outcome to the external owner for resumption.
     pub fn resume(&self, producer: &str, path: &str, outcome: Value) -> Result<bool, String> {
@@ -595,18 +700,17 @@ impl Publication {
     }
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f21b0e70000899f475960f86f9be89f6abcf6a9965b9c9a6f51f71f1cf1f98d8 Serialize the original UTF-8 bytes and outcome into the optional host retention session.
-pub fn publish_final(
-    root: &Path,
-    producer: &str,
-    path: &str,
-    raw: &[u8],
-    outcome: Value,
-) -> Result<bool, String> {
-    let Some(session) = Session::scope(root)? else {
-        return Ok(false);
-    };
-    session.fact(json!({"action":"final-original","producer":producer,"path":path,"text":std::str::from_utf8(raw).map_err(|e|e.to_string())?,"outcome":outcome}))
+// verus-boundary 7902ef8a4fdaefc9b8291a710aac4089ab1cd5aca5fbef425d28a1e6765adb8e Encode the plan text and outcome selected by publish_text into the retention protocol.
+pub fn publish_final(root: &Path, path: &str, text: &str, outcome: Value) -> Result<bool, String> {
+    publish_text(
+        Session::scope(root),
+        path,
+        text,
+        outcome,
+        |session, producer, path, text, outcome| {
+            session.fact(json!({"action":"final-original","producer":producer,"path":path,"text":text,"outcome":outcome}))
+        },
+    )
 }
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
