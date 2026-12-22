@@ -222,6 +222,15 @@ fn answer(i: &Inventory, q: Value) -> Reply {
             {
                 return Err("receipt differs from launch".into());
             }
+            // Recovery has checked for old results by the time it validates
+            // the launch. Give a competing writer the selected slot now.
+            for name in ["recovery-intent.json", "recovery.json"] {
+                let occupied = i.root.join("occupied-members").join(name);
+                let target = i.root.join(".chrono-harness/state/restore").join(name);
+                reserve_member(target, occupied.is_file(), |member| {
+                    fs::hard_link(occupied, member).map_err(|e| e.to_string())
+                })?;
+            }
             Ok(Value::Null)
         }
         "seal-directory" => {
@@ -301,10 +310,14 @@ fn main() {
         if let Some(log) = trace.as_mut() {
             writeln!(log, "{line}").unwrap();
         }
-        let result = answer(&i, serde_json::from_str(&line).unwrap());
+        let request: Value = serde_json::from_str(&line).unwrap();
+        let incomplete = request["operation"] == "read-original"
+            && i.root.join("unterminated-original").is_file();
+        let result = answer(&i, request);
         if serde_json::to_writer(&mut output, &result).is_err()
-            || writeln!(output).is_err()
+            || (!incomplete && writeln!(output).is_err())
             || output.flush().is_err()
+            || incomplete
         {
             break;
         }

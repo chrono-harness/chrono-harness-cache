@@ -10,6 +10,7 @@ use crate::verified_planner as planner;
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+use vstd::string::StringExecFns;
 
 #[cfg(verus_keep_ghost)]
 use super::text::exec_same_text;
@@ -1776,6 +1777,156 @@ pub fn admit_recovery_replay<'a>(report: &RecoveryReplay, path: &str,
     Ok(())
 }
 
+/// The intent and the final pointer are write-once. Neither retries nor an
+/// already-occupied target may substitute for writing the encoded document.
+fn publish_once<A, F, P, O, W>(path: &str, encoded: Result<Vec<u8>, String>,
+    prepare: P, open: O, write: W) -> (out: Result<(), String>)
+    where P: FnOnce(&str) -> Result<A, String>, O: FnOnce(A) -> Result<F, String>,
+        W: FnOnce(F, Vec<u8>) -> Result<(), String>,
+    requires prepare.requires((path,)), forall|target: A| open.requires((target,)),
+        forall|file: F, bytes: Vec<u8>| write.requires((file, bytes)),
+    ensures match encoded {
+        Err(e) => out == Err::<(), String>(e),
+        Ok(bytes) => exists|target: Result<A, String>| #[trigger] prepare.ensures((path,), target)
+            && match target {
+                Err(e) => out == Err::<(), String>(e),
+                Ok(address) => exists|opened: Result<F, String>|
+                    #[trigger] open.ensures((address,), opened) && match opened {
+                        Err(e) => out == Err::<(), String>(e),
+                        Ok(file) => write.ensures((file, bytes), out),
+                    },
+            },
+    },
+{
+    let bytes = encoded?;
+    let target = prepare(path)?;
+    let file = open(target)?;
+    write(file, bytes)
+}
+
+/// Decode the exact pointer first. Only the owner can supply its report bytes.
+/// Return that pointer with the decoded report, preserving the first error.
+fn retained<P, T, D, R, J>(pointer: Result<Vec<u8>, String>, decode_pointer: D,
+    read: R, decode_report: J) -> (out: Result<(P, T), String>)
+    where D: FnOnce(Vec<u8>) -> Result<P, String>, R: FnOnce(&P) -> Result<Vec<u8>, String>,
+        J: FnOnce(Vec<u8>) -> Result<T, String>,
+    requires forall|bytes: Vec<u8>| decode_pointer.requires((bytes,)),
+        forall|p: &P| read.requires((p,)), forall|bytes: Vec<u8>| decode_report.requires((bytes,)),
+    ensures match pointer {
+        Err(e) => out == Err::<(P, T), String>(e),
+        Ok(bytes) => exists|decoded: Result<P, String>| #[trigger] decode_pointer.ensures((bytes,), decoded)
+            && match decoded {
+                Err(e) => out == Err::<(P, T), String>(e),
+                Ok(p) => exists|raw: Result<Vec<u8>, String>| #[trigger] read.ensures((&p,), raw)
+                    && match raw {
+                        Err(e) => out == Err::<(P, T), String>(e),
+                        Ok(data) => match out {
+                            Err(e) => decode_report.ensures((data,), Err::<T, String>(e)),
+                            Ok((original, report)) => original == p
+                                && decode_report.ensures((data,), Ok::<T, String>(report)),
+                        },
+                    },
+            },
+    },
+{
+    let bytes = pointer?;
+    let original = decode_pointer(bytes)?;
+    let raw = read(&original);
+    assert(read.ensures((&original,), raw));
+    let report = decode_report(raw?)?;
+    Ok((original, report))
+}
+
+/// A completed, input-bound report is the only document that may be replayed.
+fn replay_report<E>(report: &RecoveryReplay, path: &str, plan_hash: &str, steps_hash: &str,
+    original_path: &str, encode: E) -> (out: Result<String, String>)
+    where E: FnOnce(bool) -> Result<String, String>,
+    requires encode.requires((true,)),
+    ensures if !recovery_replay_bound(report, path, plan_hash, steps_hash) {
+        out matches Err(e) && e@ == "E_CACHE_RECOVERY: previous recovery belongs to different inputs"@
+    } else if !recovery_replay_completed(report) {
+        out matches Err(e) && e@ == "E_CACHE_RECOVERY: previous attempt failed; original "@ + original_path@
+    } else { encode.ensures((true,), out) },
+{
+    match admit_recovery_replay(report, path, plan_hash, steps_hash, original_path) {
+        Err(parts) => {
+            proof {
+                if !recovery_replay_bound(report, path, plan_hash, steps_hash) {
+                    reveal_strlit("");
+                    assert(parts[0]@ + parts[1]@ =~= parts[0]@);
+                }
+            }
+            Err(parts[0].to_string().concat(parts[1]))
+        },
+        Ok(()) => encode(true),
+    }
+}
+
+enum RecoveryStart<T> {
+    Replayed(String),
+    Fresh(T),
+}
+
+/// A replay or entry failure cannot supply the receipt needed for a fresh
+/// report. Only the confirmed absence of both paths admits step retention.
+fn begin_recovery<S, T, K>(state: S, entry: Result<Option<String>, RecoveryEntryError>,
+    steps: &[u8], keep: K) -> (out: (S, Result<RecoveryStart<T>, String>))
+    where K: FnOnce(S, &[u8]) -> (S, Result<T, String>),
+    requires keep.requires((state, steps)),
+    ensures match entry {
+        Err((prefix, original, suffix)) => out.0 == state && match out.1 {
+            Err(e) => e@ == prefix@ + original@ + suffix@,
+            _ => false,
+        },
+        Ok(Some(previous)) => out == (state, Ok::<RecoveryStart<T>, String>(RecoveryStart::Replayed(previous))),
+        Ok(None) => match out.1 {
+            Err(e) => keep.ensures((state, steps), (out.0, Err::<T, String>(e))),
+            Ok(RecoveryStart::Fresh(receipt)) => keep.ensures((state, steps), (out.0, Ok::<T, String>(receipt))),
+            _ => false,
+        },
+    },
+{
+    match entry {
+        Err((prefix, original, suffix)) =>
+            (state, Err(prefix.to_string().concat(original.as_str()).concat(suffix))),
+        Ok(Some(previous)) => (state, Ok(RecoveryStart::Replayed(previous))),
+        Ok(None) => {
+            let (ready, result) = keep(state, steps);
+            assert(keep.ensures((state, steps), (ready, result)));
+            (ready, match result {
+                Ok(receipt) => Ok(RecoveryStart::Fresh(receipt)),
+                Err(e) => Err(e),
+            })
+        },
+    }
+}
+
+/// Do not mark pending rows as discarded or refresh any source after a
+/// publication or removal failure. The report then contains the exact prefix.
+fn after_removals<S, T, C, R>(state: S, removed: Result<(), RecoveryRemovalError>,
+    refreshes: Vec<T>, complete: C, refresh: R) -> (out: (S, Result<(), String>))
+    where C: FnOnce(S) -> S, R: FnOnce(S, Vec<T>) -> (S, Result<(), String>),
+    requires complete.requires((state,)), forall|s: S| refresh.requires((s, refreshes)),
+    ensures match removed {
+        Err((prefix, path, separator, error)) => out.0 == state && match out.1 {
+            Err(e) => e@ == prefix@ + path@ + separator@ + error@,
+            _ => false,
+        },
+        Ok(()) => exists|ready: S| #[trigger] complete.ensures((state,), ready)
+            && refresh.ensures((ready, refreshes), out),
+    },
+{
+    match removed {
+        Err((prefix, path, separator, error)) =>
+            (state, Err(prefix.to_string().concat(path.as_str()).concat(separator).concat(error.as_str()))),
+        Ok(()) => {
+            let ready = complete(state);
+            assert(complete.ensures((state,), ready));
+            refresh(ready, refreshes)
+        },
+    }
+}
+
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1799,36 +1950,7 @@ fn restore_prefixes(cache: &Value) -> Vec<Option<&str>> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 718b4e48a1d90a1cfcc347ea235956f28a250325dd077ed91abb33eb2145d0db Publish original bytes to the retained filesystem with exclusive creation.
-fn publish_once(root: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
-    let destination = crate::files::prepare_publication(root, path)?;
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)
-        .and_then(|mut file| file.write_all(bytes))
-        .map_err(|e| format!("E_CACHE_RECOVERY: {path}: {e}"))
-}
-
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary f453e6ab69e57a4ba1257a11216469928b7623eb24054ec7a25b9747904098cc Obtain the retained plan bytes and decode the JSON document.
-fn retained(root: &Path, plan_path: &str) -> Result<(prepared::Original, Value), String> {
-    let directory = plan_path
-        .rsplit_once('/')
-        .ok_or("E_CACHE_RECOVERY: plan directory")?
-        .0;
-    let pointer = fs::read(no_symlink_parents(
-        root,
-        &format!("{directory}/recovery.json"),
-    )?)
-    .map_err(|e| format!("E_CACHE_RECOVERY: missing recovery result: {e}"))?;
-    let original: prepared::Original = decode(&pointer)?;
-    let raw = prepared::read_original(root, &original)?;
-    Ok((original, decode(&raw)?))
-}
-
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary 3be04abb10feec0f68cdca5ccc74b434095412e116e560b9c3335adaf82c64ec Supply JSON, native retention and filesystem operations to parse_recovery_options, admit_recovery_replay, preflight_recovery, run_recovery_removals, run_recovery_refreshes and finalize_recovery.
+// verus-boundary 66f78805ffcb6d1d3f10477515384031cc1872aa89a24b2f3b60ceef3fc440b1 Supply JSON fields, owner requests and native filesystem operations for entry selection, retained replay, recovery planning, removals, refreshes and write-once publication.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let options = parse_recovery_options(args)?;
     let root = fs::canonicalize(options.required(&RecoveryOption::HostRoot)?)
@@ -1873,8 +1995,15 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         },
         |()| {
             let result = (|| {
-                let (original, report) = retained(&root, plan_path)?;
-                admit_recovery_replay(
+                let pointer = fs::read(no_symlink_parents(&root, &output)?)
+                    .map_err(|e| format!("E_CACHE_RECOVERY: missing recovery result: {e}"));
+                let (original, report): (prepared::Original, Value) = retained(
+                    pointer,
+                    |bytes| decode(&bytes),
+                    |reference| prepared::read_original(&root, reference),
+                    |bytes| decode(&bytes),
+                )?;
+                replay_report(
                     &RecoveryReplay {
                         schema: report["schema"].as_str(),
                         plan_fields: report["plan"].as_object().map(serde_json::Map::len),
@@ -1887,26 +2016,44 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
                     &plan_hash,
                     &steps_hash,
                     &original.path,
+                    |replayed| {
+                        serde_json::to_string(
+                            &json!({"report":original,"observation":report,"replayed":replayed}),
+                        )
+                        .map(|text| text + "\n")
+                        .map_err(|e| e.to_string())
+                    },
                 )
-                .map_err(|parts| parts.concat())?;
-                // This is the previous operation's result, never a second deletion of
-                // outputs that a later producer may already have rebuilt.
-                Ok(serde_json::to_string(
-                    &json!({"report":original,"observation":report,"replayed":true}),
-                )
-                .map_err(|e| e.to_string())?
-                    + "\n")
             })();
             ((), result)
         },
     )
-    .1
-    .map_err(|(prefix, original, suffix)| [prefix, original.as_str(), suffix].concat())?;
-    if let Some(previous) = previous {
-        return Ok(previous);
-    }
-    let steps_original =
-        super::retain_original(&root, &directory, "restore-steps", steps_raw.as_bytes())?;
+    .1;
+    let (directory, start) =
+        begin_recovery(directory, previous, steps_raw.as_bytes(), |dir, bytes| {
+            let kept = super::retain_original(&root, &dir, "restore-steps", bytes);
+            (dir, kept)
+        });
+    let steps_original = match start? {
+        RecoveryStart::Replayed(text) => return Ok(text),
+        RecoveryStart::Fresh(original) => original,
+    };
+    let publish = |path: &str, encoded: serde_json::Result<Vec<u8>>| {
+        let failure = |e| format!("E_CACHE_RECOVERY: {path}: {e}");
+        publish_once(
+            path,
+            encoded.map_err(|e| e.to_string()),
+            |relative| crate::files::prepare_publication(&root, relative),
+            |target| {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)
+                    .map_err(failure)
+            },
+            |mut file, bytes| file.write_all(&bytes).map_err(failure),
+        )
+    };
     let mut report = json!({"schema":"chrono-cache-recovery/v1","plan":binding,"native_steps":steps_original,
         "status":RecoverySummary::new().status(false),"caches":{},"error":null,
         "limits":["isolated provider restore phase, before producers", "restore classification uses provider observations, configured producer manifests check restored contents, and the native command determines build and test outcomes", "missing matched keys do not distinguish miss from backend or extraction failure", "linked worktree recovery unsupported"]});
@@ -2055,9 +2202,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
             std::mem::take(&mut report),
             &paths,
             |report| {
-                let published = serde_json::to_vec(&report)
-                    .map_err(|error| error.to_string())
-                    .and_then(|bytes| publish_once(&root, &intent_path, &bytes));
+                let published = publish(&intent_path, serde_json::to_vec(&report));
                 (report, published)
             },
             &|report, index| {
@@ -2099,34 +2244,39 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
                 report
             },
         );
-        report = updated;
-        removed.map_err(|(prefix, path, separator, error)| {
-            [prefix, path.as_str(), separator, error.as_str()].concat()
-        })?;
-        for cache in report["caches"].as_object_mut().unwrap().values_mut() {
-            if let Some(status) = complete_recovery_cache(cache["status"].as_str()) {
-                cache["status"] = json!(status);
-            }
-        }
-        let (updated, refreshed) = run_recovery_refreshes(
-            std::mem::take(&mut report),
+        let (updated, refreshed) = after_removals(
+            updated,
+            removed,
             refreshes,
-            &|mut report: Value, id: &String, refresh| {
-                let refreshed = super::freshness::apply(
-                    &root,
-                    refresh,
-                    &mut report["caches"][id]["source_freshness"],
-                );
-                (report, refreshed)
-            },
-            &|mut report: Value, id: &String, status| {
-                report["caches"][id]["status"] = json!(status);
+            |mut report| {
+                for cache in report["caches"].as_object_mut().unwrap().values_mut() {
+                    if let Some(status) = complete_recovery_cache(cache["status"].as_str()) {
+                        cache["status"] = json!(status);
+                    }
+                }
                 report
+            },
+            |report, rows| {
+                run_recovery_refreshes(
+                    report,
+                    rows,
+                    &|mut report: Value, id: &String, refresh| {
+                        let refreshed = super::freshness::apply(
+                            &root,
+                            refresh,
+                            &mut report["caches"][id]["source_freshness"],
+                        );
+                        (report, refreshed)
+                    },
+                    &|mut report: Value, id: &String, status| {
+                        report["caches"][id]["status"] = json!(status);
+                        report
+                    },
+                )
             },
         );
         report = updated;
-        refreshed?;
-        Ok(())
+        refreshed
     })();
     let caches: Vec<_> = report["caches"]
         .as_object()
@@ -2154,9 +2304,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
             (report, original)
         },
         |report, original| {
-            let published = serde_json::to_vec(original)
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| publish_once(&root, &output, &bytes));
+            let published = publish(&output, serde_json::to_vec(original));
             (report, published)
         },
         |report, original| {

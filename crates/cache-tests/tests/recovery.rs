@@ -1667,3 +1667,207 @@ fn seal_and_recovery_recheck_the_operation_source_before_writing_or_discarding()
         assert_eq!(report["caches"], json!({}));
     }
 }
+
+#[cfg(not(verus_keep_ghost))]
+fn refused_recovery(root: &Path, steps: &Value, cause: &str) {
+    let out = recover(root, steps);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(cause),
+        "{out:?}"
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn replay_uses_the_bound_original_and_never_falls_back_to_a_fresh_restore() {
+    let (host, _, _) = recovery_host();
+    let root = host.path();
+    let dir = root.join(".chrono-harness/state/restore");
+    let steps = json!({"cache_0_restore":{"outcome":"skipped"}});
+    let first = recover(root, &steps);
+    assert!(first.status.success(), "{first:?}");
+    let mut expected: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(expected["replayed"], false);
+    assert_eq!(expected["observation"]["status"], "not-required");
+    let pointer_path = dir.join("recovery.json");
+    let pointer = fs::read(&pointer_path).unwrap();
+    let reference: Value = serde_json::from_slice(&pointer).unwrap();
+    assert_eq!(expected["report"], reference);
+    let original = root.join(reference["path"].as_str().unwrap());
+    let saved = fs::read(&original).unwrap();
+    let intent = fs::read(dir.join("recovery-intent.json")).unwrap();
+    let plan = fs::read(dir.join("plan.json")).unwrap();
+    let trace = root.join("custody-requests.jsonl");
+    fs::write(&trace, b"").unwrap();
+    fs::write(root.join("out/project/partial"), b"rebuilt").unwrap();
+    expected["replayed"] = json!(true);
+    let replay = || {
+        let out = recover(root, &steps);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            expected
+        );
+    };
+    replay();
+    let request: Value = serde_json::from_slice(&fs::read(&trace).unwrap()).unwrap();
+    assert_eq!(
+        request,
+        json!({"operation":"read-original","original":reference})
+    );
+
+    // Changed bytes are different inputs even when the plan parses identically.
+    let different = "previous recovery belongs to different inputs";
+    fs::write(dir.join("plan.json"), [&plan[..], b" "].concat()).unwrap();
+    refused_recovery(root, &steps, different);
+    fs::write(dir.join("plan.json"), &plan).unwrap();
+    let changed = json!({"cache_0_restore":{"outcome":"failure"}});
+    refused_recovery(root, &changed, different);
+    let bytes = serde_json::to_vec(&changed).unwrap();
+    let digest = hex::encode(Sha256::digest(bytes));
+    assert!(!dir.join(format!("restore-steps-{digest}.json")).exists());
+
+    // A pointer error stops before the owner, an owner error before JSON decoding.
+    fs::write(&trace, b"").unwrap();
+    fs::write(&pointer_path, br#"{"path":"a","path":"b"}"#).unwrap();
+    refused_recovery(root, &steps, "duplicate JSON member path");
+    assert!(fs::read(&trace).unwrap().is_empty());
+    fs::write(&pointer_path, &pointer).unwrap();
+    fs::rename(&original, dir.join("absent")).unwrap();
+    let missing = fs::read(&original).unwrap_err().to_string();
+    refused_recovery(root, &steps, &missing);
+    fs::write(&original, b"!").unwrap();
+    refused_recovery(root, &steps, "original digest differs");
+    fs::write(&original, &saved).unwrap();
+    let truncate = root.join("unterminated-original");
+    fs::write(&truncate, b"").unwrap();
+    refused_recovery(root, &steps, "incomplete retained artifact response");
+    fs::remove_file(truncate).unwrap();
+    replay();
+    assert_eq!(fs::read(&pointer_path).unwrap(), pointer);
+    assert_eq!(fs::read(&original).unwrap(), saved);
+    assert_eq!(fs::read(dir.join("recovery-intent.json")).unwrap(), intent);
+    assert_eq!(
+        fs::read(root.join("out/project/partial")).unwrap(),
+        b"rebuilt"
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn intent_and_result_collisions_preserve_the_winner_and_stop_at_different_stages() {
+    for name in ["recovery-intent.json", "recovery.json"] {
+        let (host, mut config) = fixture();
+        let root = host.path();
+        fs::create_dir(root.join(".git")).unwrap();
+        config["require_primary_checkout"] = json!(true);
+        config["recover_failed_restores"] = json!(true);
+        let count = root.join("invocations");
+        cache_host::probe_config(root, &mut config, json!(["count", count]));
+        let prepared = cache_host::invoke(root, ".chrono-harness/state/restore/plan.json");
+        assert!(prepared.status.success(), "{prepared:?}");
+        let dir = root.join(".chrono-harness/state/restore");
+        let artifact = root.join("out/project/partial");
+        fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+        fs::write(&artifact, b"before").unwrap();
+        fs::create_dir(root.join("occupied-members")).unwrap();
+        let competitor = root.join("occupied-members").join(name);
+        fs::write(&competitor, b"!").unwrap();
+        let steps = json!({"cache_0_restore":{"outcome":"failure"}});
+        refused_recovery(
+            root,
+            &steps,
+            &format!("E_CACHE_RECOVERY: .chrono-harness/state/restore/{name}:"),
+        );
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"!");
+        assert_eq!(fs::read(&competitor).unwrap(), b"!");
+        if name == "recovery-intent.json" {
+            assert_eq!(fs::read(&artifact).unwrap(), b"before");
+            let failed = result(root);
+            assert_eq!(failed["status"], "failed");
+            assert_eq!(failed["caches"]["project"]["status"], "pending");
+            assert_eq!(
+                failed["caches"]["project"]["artifacts"][0]["status"],
+                "pending"
+            );
+            refused_recovery(root, &steps, "previous attempt failed");
+        } else {
+            assert!(!artifact.exists());
+            let intent: Value =
+                serde_json::from_slice(&fs::read(dir.join("recovery-intent.json")).unwrap())
+                    .unwrap();
+            assert_eq!(intent["caches"]["project"]["status"], "pending");
+            fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+            fs::write(&artifact, b"after").unwrap();
+            refused_recovery(root, &steps, "expected value");
+            assert_eq!(fs::read(&artifact).unwrap(), b"after");
+        }
+        assert_eq!(fs::read(&count).unwrap(), b"x");
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"!");
+    }
+}
+
+#[test]
+#[cfg(all(unix, not(verus_keep_ghost)))]
+fn recovery_checks_policy_and_unfinished_intent_before_creating_steps() {
+    let (host, _, _) = recovery_host();
+    let root = host.path();
+    let steps = json!({"cache_0_restore":{"outcome":"failure"}});
+    let file = root.join("source");
+    let error = fs::symlink_metadata(file.join(".chrono-harness/logging.json")).unwrap_err();
+    refused_recovery(&file, &steps, &format!("chrono-cache diagnostics: {error}"));
+
+    let dir = root.join(".chrono-harness/state/restore");
+    let policy = root.join(".chrono-harness/retention.json");
+    fs::rename(&policy, root.join("saved-policy")).unwrap();
+    std::os::unix::fs::symlink(root.join("saved-policy"), &policy).unwrap();
+    let intent = dir.join("recovery-intent.json");
+    fs::write(&intent, b"unfinished").unwrap();
+    refused_recovery(root, &steps, "symlink path is not allowed");
+    fs::remove_file(&policy).unwrap();
+    refused_recovery(root, &steps, "unfinished original intent");
+    assert_eq!(fs::read(&intent).unwrap(), b"unfinished");
+    assert!(!dir.join("recovery.json").exists());
+    let digest = hex::encode(Sha256::digest(serde_json::to_vec(&steps).unwrap()));
+    assert!(!dir.join(format!("restore-steps-{digest}.json")).exists());
+    assert_eq!(
+        fs::read(root.join("out/project/partial")).unwrap(),
+        b"partial archive"
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn only_an_advertised_prefix_allows_a_different_source_key() {
+    for mode in ["compatible", "exact"] {
+        let (host, mut config, _) = recovery_host();
+        let root = host.path();
+        config["recover_unconfirmed_restores"] = json!(true);
+        config["caches"]["project"]["restore"] = json!(mode);
+        let plan = save_rebuilt_plan(root, &config);
+        let cache = &plan["caches"]["project"];
+        let key = cache["key"].as_str().unwrap();
+        let prefix = key.rsplit_once('-').unwrap().0;
+        let matched = format!("{prefix}-earlier");
+        let steps = json!({"cache_0_restore":{"outcome":"success","outputs":{"cache-matched-key":matched}}});
+        let out = recover(root, &steps);
+        assert!(out.status.success(), "{out:?}");
+        let report = result(root);
+        let artifact = root.join("out/project/partial");
+        if mode == "compatible" {
+            assert_eq!(cache["restore_keys"], json!([format!("{prefix}-")]));
+            assert_eq!(report["caches"]["project"]["reason"], "compatible");
+            assert_eq!(fs::read(&artifact).unwrap(), b"partial archive");
+        } else {
+            assert_eq!(cache["restore_keys"], json!([]));
+            assert_eq!(report["caches"]["project"]["reason"], "incompatible");
+            assert!(!artifact.exists());
+        }
+        assert_eq!(
+            fs::read(root.join("out/other/keep")).unwrap(),
+            b"other consumer"
+        );
+    }
+}
