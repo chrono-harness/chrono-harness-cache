@@ -13,9 +13,11 @@ mise trust
 mise run harness-setup
 ```
 
-The [pinned recipe](../.config/mise/conf.d/chrono-harness.toml) applies to branches, tags and detached HEADs. In [template answers](template-answers.yml), `tool_versions` can select stable, preview or an exact tag per tool. For a temporary install run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. This resolves each selected organization tool to its latest preview. Substitute `stable` or an exact `v` tag as needed. Rerun ordinary setup to restore the host selection.
+On every ordinary setup, the [installation request](installer/request.json) selects the latest stable release of each of the 21 Chrono commands. The [template answers](template-answers.yml) set `tool_install_channels: stable` with no per-tool overrides. This applies on branches, tags and detached HEADs. For one invocation you can set `CHRONO_TOOL_CHANNEL` to `preview`, `stable` or an exact `v` tag. Rerun ordinary setup to follow stable again.
 
-The pinned v0.1.35 supports offline `mise exec -- chrono-pr pr-reminders` for PRs opened by this tool in this worktree. Check GitHub with `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA`, replacing both values.
+After verification, mise reads the versions and platform checksums from `.chrono-harness/state/tool-selection/versions.toml` through the [selection recipe](../.config/mise/conf.d/selected-chrono-harness.toml). Check the active path with `mise which chrono-harness`. The [base recipe](../.config/mise/conf.d/chrono-harness.toml) supplies defaults before setup and keeps Rust and Verus paired. The [scoped CI jobs](ci/units.json) use [fixed Actions](ci/fixed-components/action.yml) updated through dependency PRs. Local and hosted versions can differ.
+
+Use `mise exec -- chrono-pr pr-reminders` for offline reminders about PRs opened by this tool in this worktree. Check GitHub with `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA`, replacing both values.
 
 <a id="本仓验证"></a>
 

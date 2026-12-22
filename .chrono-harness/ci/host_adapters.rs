@@ -97,9 +97,9 @@ fn prepare_cargo_entry() -> &'static str { include_str!("../../crates/cache/exam
 fn ci_installer_launcher() -> &'static str { include_str!("install.sh") }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "adaa390a3410d726c64e85f1a72feed9738fcd89cb8c1361e64ff8b52bf51fd4"@),
+    ensures accepted == (digest@ == "fb121ee7c8885afd87e4b2aa261a02756d5d41950cf2a6f8a9a408a9eb4d9dc0"@),
 {
-    *digest == "adaa390a3410d726c64e85f1a72feed9738fcd89cb8c1361e64ff8b52bf51fd4".to_string()
+    *digest == "fb121ee7c8885afd87e4b2aa261a02756d5d41950cf2a6f8a9a408a9eb4d9dc0".to_string()
 }
 
 }
@@ -259,6 +259,14 @@ mod native {
 
     #[test]
     fn installed_assets_use_the_verified_platforms() {
+        let answers: serde_json::Value =
+            serde_yaml::from_str(include_str!("../template-answers.yml")).unwrap();
+        assert_eq!(answers["tool_install_channels"], "stable");
+        assert_eq!(answers["tool_versions"], serde_json::json!({}));
+        let request: serde_json::Value =
+            serde_json::from_str(include_str!("../installer/request.json")).unwrap();
+        assert_eq!(request["selection"], "receipt");
+        let requested = request["tools"].as_array().unwrap();
         let document: toml::Value = toml::from_str(installed_config()).unwrap();
         assert_eq!(
             document["vars"]["chrono_selection"].as_str(),
@@ -270,6 +278,7 @@ mod native {
         );
         let entries = document["tools"].as_table().unwrap();
         assert_eq!(entries.len(), 21);
+        assert_eq!(requested.len(), entries.len());
         for (key, tool) in entries {
             let command = key.strip_prefix("http:").unwrap();
             let repository = match command {
@@ -296,6 +305,13 @@ mod native {
                 "chrono-worktree" => "chrono-harness/chrono-harness-worktree",
                 _ => panic!("unexpected selected tool {command}"),
             };
+            // Match by command, including both binaries from the test-git release.
+            let row = requested
+                .iter()
+                .find(|row| row["command"] == command)
+                .unwrap_or_else(|| panic!("missing installation request for {command}"));
+            assert_eq!(row["repository"], repository, "{command}");
+            assert_eq!(row["selector"], answers["tool_install_channels"], "{command}");
             let variable = format!("selected_{}", command.replace('-', "_"));
             assert_eq!(
                 document["vars"][&variable].as_str(),
