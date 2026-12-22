@@ -1121,6 +1121,399 @@ fn retired_acceptance_registration_and_cli_fail_without_changing_outputs() {
     assert!(root.path().join("out/project/partial").is_file());
 }
 
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn regular_file_checks_the_lookup_and_open_handle_before_streaming() {
+    use std::cell::RefCell;
+    for (fault, expected) in [
+        ("lookup", "lookup"),
+        ("path-type", "not regular"),
+        ("open", "open"),
+        ("metadata", "metadata"),
+        ("handle-type", "not regular"),
+        ("stream", "stream"),
+        ("", ""),
+    ] {
+        let trace = RefCell::new(Vec::new());
+        let step = |name: &'static str| {
+            trace.borrow_mut().push(name);
+            if fault == name {
+                Err(name.to_string())
+            } else {
+                Ok(())
+            }
+        };
+        let result = policy::read_regular(
+            step("lookup").map(|_| fault != "path-type"),
+            || step("open").map(|_| 42u8),
+            |file| {
+                assert_eq!(*file, 42);
+                step("metadata").map(|_| fault != "handle-type")
+            },
+            |file| {
+                assert_eq!(file, 42);
+                step("stream").map(|_| (17, 0u64))
+            },
+            || "not regular".to_string(),
+        );
+        if expected.is_empty() {
+            assert_eq!(result, Ok((17, 0)));
+        } else {
+            assert_eq!(result.unwrap_err(), expected);
+        }
+        let n = match fault {
+            "lookup" | "path-type" => 1,
+            "open" => 2,
+            "metadata" | "handle-type" => 3,
+            _ => 4,
+        };
+        assert_eq!(
+            trace.into_inner(),
+            &["lookup", "open", "metadata", "stream"][..n]
+        );
+    }
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn missing_address_or_publication_error_stops_the_manifest_prefix() {
+    use policy::content_preflight::{map_manifests, publish_marker};
+    use std::cell::RefCell;
+    for fault in ["path", "encoding", "prepare", "write", "retain", ""] {
+        let trace = RefCell::new(Vec::new());
+        let rows = [
+            ("first", &1u8, Some("out/a")),
+            ("second", &2, (fault != "path").then_some("out/b")),
+            ("last", &3, Some("out/c")),
+        ];
+        let result = map_manifests(&rows, 0u8, |prev, _, data, relative| {
+            assert_eq!(prev + 1, *data);
+            let stage = |name: &'static str| {
+                trace.borrow_mut().push((*data, name));
+                if *data == 2 && name == fault {
+                    Err(format!("first {name}/λ\0"))
+                } else {
+                    Ok(())
+                }
+            };
+            let original = publish_marker(
+                stage("encoding").map(|_| vec![*data, 0, 255]),
+                || stage("prepare").map(|_| relative),
+                |path, bytes| {
+                    assert_eq!(path, relative);
+                    assert_eq!(bytes, &[*data, 0, 255]);
+                    stage("write")
+                },
+                |bytes| {
+                    assert_eq!(bytes, &[*data, 0, 255]);
+                    stage("retain").map(|_| *data)
+                },
+            )?;
+            Ok((*data, original))
+        });
+        let mut expected = Vec::new();
+        'rows: for id in 1..=3 {
+            if id == 2 && fault == "path" {
+                break;
+            }
+            for stage in ["encoding", "prepare", "write", "retain"] {
+                expected.push((id, stage));
+                if id == 2 && fault == stage {
+                    break 'rows;
+                }
+            }
+        }
+        assert_eq!(trace.into_inner(), expected);
+        match fault {
+            "path" => assert_eq!(result.unwrap_err(), "E_CACHE_CONTENT: artifact path"),
+            "" => assert_eq!(
+                result.unwrap(),
+                (3, vec![("first", 1), ("second", 2), ("last", 3)])
+            ),
+            _ => assert_eq!(result.unwrap_err(), format!("first {fault}/λ\0")),
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn save_rebuilt_plan(root: &Path, config: &Value) -> Value {
+    register_artifacts(root, config);
+    let mut prepared = plan(root, config, "check.one").unwrap();
+    bind_installed_planner(&mut prepared);
+    for (path, value) in [
+        (".chrono-harness/cache.json", config),
+        (".chrono-harness/state/restore/plan.json", &prepared),
+    ] {
+        fs::write(root.join(path), serde_json::to_vec(value).unwrap()).unwrap();
+    }
+    prepared
+}
+
+#[test]
+#[cfg(all(unix, not(verus_keep_ghost)))]
+fn recovery_preserves_marker_bytes_and_later_matches_cannot_repair_a_bad_row() {
+    let marker = ".chrono-cache-content-v1.json";
+    for fault in ["none", "malformed", "link", "wrong-artifact", "occupied"] {
+        let (host, mut config, _) = verified_host();
+        let root = host.path();
+        config["artifacts"]["alpha"] = json!({"owner":"project","path":"out/alpha"});
+        config["caches"]["project"]["artifacts"] = json!(["target", "alpha"]);
+        let prepared = save_rebuilt_plan(root, &config);
+        let cache = &prepared["caches"]["project"];
+        let first = root.join("out/alpha");
+        let last = root.join("out/project");
+        fs::create_dir(&first).unwrap();
+        fs::write(first.join("binary"), [0, 0xff, 1]).unwrap();
+        let sealed = seal(root, &json!({"work":{"outcome":"success"}}));
+        assert!(sealed.status.success(), "{sealed:?}");
+        let report: Value = serde_json::from_slice(&sealed.stdout).unwrap();
+        let read_original = |pointer: &Value| {
+            let bytes = fs::read(root.join(pointer["path"].as_str().unwrap())).unwrap();
+            assert_eq!(pointer["sha256"], hex::encode(Sha256::digest(&bytes)));
+            bytes
+        };
+        let pointers = &report["observation"]["caches"]["project"]["manifests"];
+        assert_eq!(pointers.as_object().unwrap().len(), 2);
+        for (id, dir, name, bytes) in [
+            ("alpha", &first, "binary", &[0u8, 0xff, 1][..]),
+            ("target", &last, "partial", &b"partial archive"[..]),
+        ] {
+            let raw = fs::read(dir.join(marker)).unwrap();
+            assert_eq!(read_original(&pointers[id]), raw);
+            let expected = json!({"schema":"producer-manifest/v1","cache":"project",
+                "producer":"build.project","key":cache["key"],"artifact_id":id,
+                "artifact":cache["artifacts"][id],"files":{"":{"kind":"directory"},
+                (name):{"kind":"file","sha256":hex::encode(Sha256::digest(bytes)),
+                    "bytes":bytes.len(),"executable":0}}});
+            assert_eq!(raw, serde_json::to_vec(&expected).unwrap());
+        }
+        let file = first.join(marker);
+        let other = fs::read(last.join(marker)).unwrap();
+        let saved = root.join("saved-marker");
+        match fault {
+            "malformed" | "occupied" => fs::write(&file, b"bad\0\xff").unwrap(),
+            "link" => {
+                fs::rename(&file, &saved).unwrap();
+                std::os::unix::fs::symlink(&saved, &file).unwrap();
+            }
+            "wrong-artifact" => fs::write(&file, &other).unwrap(),
+            _ => (),
+        }
+        let raw = fs::read(&file).unwrap();
+        let retained = |bytes: &[u8]| {
+            root.join(format!(
+                ".chrono-harness/state/restore/content-manifest-{}.json",
+                hex::encode(Sha256::digest(bytes))
+            ))
+        };
+        if fault == "occupied" {
+            fs::write(retained(&raw), b"keep existing").unwrap();
+        }
+        let steps = json!({"cache_0_restore":{"outcome":"success","outputs":{"cache-matched-key":cache["key"]}}});
+        let recovery = recover(root, &steps);
+        let report = result(root);
+        if fault == "occupied" {
+            assert_eq!(recovery.status.code(), Some(2), "{recovery:?}");
+            assert_eq!(report["status"], "failed");
+            assert_eq!(
+                report["error"],
+                "E_CACHE_ORIGINAL: retained original differs"
+            );
+            assert_eq!(fs::read(retained(&raw)).unwrap(), b"keep existing");
+            assert!(!retained(&other).exists());
+            assert_eq!(fs::read(file).unwrap(), raw);
+            assert_eq!(fs::read(last.join(marker)).unwrap(), other);
+            continue;
+        }
+        assert!(recovery.status.success(), "{fault}: {recovery:?}");
+        let verification = &report["caches"]["project"]["verification"];
+        let expected = if fault == "none" {
+            "matched"
+        } else {
+            "unusable"
+        };
+        assert_eq!(verification["status"], expected, "{fault}");
+        let original: Value =
+            serde_json::from_slice(&read_original(&verification["original"])).unwrap();
+        assert_eq!(original["matched_key"], cache["key"]);
+        let details = &original["artifacts"];
+        assert_eq!(details.as_object().unwrap().len(), 2);
+        assert_eq!(details["target"]["status"], "matched");
+        assert_eq!(
+            read_original(&details["target"]["manifest_original"]),
+            other
+        );
+        assert_eq!(details["alpha"]["status"], expected);
+        if fault == "link" {
+            assert_eq!(
+                details["alpha"]["manifest_error"],
+                "manifest is not a regular file"
+            );
+            assert!(details["alpha"].get("manifest_original").is_none());
+            assert_eq!(fs::read(saved).unwrap(), raw);
+            assert!(!retained(&raw).exists());
+        } else {
+            assert_eq!(read_original(&details["alpha"]["manifest_original"]), raw);
+            assert_eq!(
+                details["alpha"]["manifest_error"].is_string(),
+                fault == "malformed"
+            );
+        }
+        assert_eq!(first.exists(), fault == "none");
+        assert_eq!(last.exists(), fault == "none");
+        assert_eq!(
+            fs::read(root.join("out/other/keep")).unwrap(),
+            b"other consumer"
+        );
+    }
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn seal_keeps_plan_indices_and_does_not_append_flags_after_a_later_failure() {
+    use super::cache_host::seal_command;
+    let (host, mut config, _) = verified_host();
+    let root = host.path();
+    config["caches"]["other"]["consumers"] = json!(["check.other", "check.one"]);
+    config["caches"]["other"]["source_inputs"] = json!(["source"]);
+    config["caches"]["other"]["verify_contents"] = json!(true);
+    fs::write(
+        root.join(".chrono-harness/operations.json"),
+        br#"{"build":["build.project","build.other"],"other":"build.other"}"#,
+    )
+    .unwrap();
+    let prepared = save_rebuilt_plan(root, &config);
+    assert_eq!(prepared["caches"].as_object().unwrap().len(), 2);
+    let first = root.join("out/other/.chrono-cache-content-v1.json");
+    let second = root.join("out/project/.chrono-cache-content-v1.json");
+    let output = root.join("flags");
+    fs::write(&output, b"existing=yes\n").unwrap();
+    let run = |saves: &str, bootstrap: &str, build: &str| {
+        seal_command(root, ".chrono-harness/state/restore/plan.json", None)
+            .args([
+                "--save-caches",
+                saves,
+                "--save-after-bootstrap",
+                bootstrap,
+                "--bootstrap",
+                "setup",
+                "--github-output",
+            ])
+            .arg(&output)
+            .env(
+                "CACHE_STEPS",
+                json!({"setup":{"outcome":"success"},"build":{"outcome":build}}).to_string(),
+            )
+            .output()
+            .unwrap()
+    };
+    for (saves, bootstrap) in [
+        (r#"["other","other"]"#, "[]"),
+        ("[]", r#"["project","project"]"#),
+        (r#"["missing"]"#, "[]"),
+    ] {
+        let rejected = run(saves, bootstrap, "success");
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("invalid cache selection"));
+        assert!(!first.exists() && !second.exists());
+    }
+    let both = r#"["project","other"]"#;
+    let failed = run(both, r#"["other"]"#, "failure");
+    assert_eq!(failed.status.code(), Some(2), "{failed:?}");
+    assert!(
+        String::from_utf8_lossy(&failed.stderr)
+            .contains("step build has no accepted outcome for project")
+    );
+    assert!(first.is_file() && !second.exists());
+    assert_eq!(fs::read(&output).unwrap(), b"existing=yes\n");
+    assert!(
+        !root
+            .join(".chrono-harness/state/restore/seal.json")
+            .exists()
+    );
+    let only_second = run(r#"["project"]"#, "[]", "success");
+    assert!(only_second.status.success(), "{only_second:?}");
+    let report: Value = serde_json::from_slice(&only_second.stdout).unwrap();
+    assert_eq!(
+        report["observation"]["caches"].as_object().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        report["observation"]["caches"]["project"]["producer_step"],
+        "build"
+    );
+    assert_eq!(
+        fs::read(&output).unwrap(),
+        b"existing=yes\ncache_1_sealed=true\n"
+    );
+    let full = run(both, r#"["other"]"#, "success");
+    assert!(full.status.success(), "{full:?}");
+    let report: Value = serde_json::from_slice(&full.stdout).unwrap();
+    assert_eq!(
+        report["observation"]["caches"]["other"]["producer_step"],
+        "setup"
+    );
+    assert_eq!(
+        fs::read(&output).unwrap(),
+        b"existing=yes\ncache_1_sealed=true\ncache_0_sealed=true\ncache_1_sealed=true\n"
+    );
+}
+
+#[test]
+#[cfg(all(unix, not(verus_keep_ghost)))]
+fn non_utf8_entries_and_link_targets_stop_before_marker_replacement() {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    for link in [false, true] {
+        let (host, _, _) = verified_host();
+        let artifact = host.path().join("out/project");
+        let marker = artifact.join(".chrono-cache-content-v1.json");
+        fs::write(&marker, b"previous marker").unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"invalid\xff");
+        let expected = if link {
+            "non-UTF8 cache symlink"
+        } else {
+            "non-UTF8 cache content path"
+        };
+        assert_eq!(
+            policy::content_name(name.to_str(), link).unwrap_err(),
+            expected
+        );
+        let created = if link {
+            symlink(name, artifact.join("link"))
+        } else {
+            fs::write(artifact.join(name), b"data")
+        };
+        match created {
+            Ok(()) => {
+                let output = seal(host.path(), &json!({"work":{"outcome":"success"}}));
+                assert_eq!(output.status.code(), Some(2), "{output:?}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains(expected),
+                    "{output:?}"
+                );
+            }
+            // macOS may reject the invalid bytes at creation (EILSEQ).
+            #[cfg(target_os = "macos")]
+            Err(error) if error.raw_os_error() == Some(92) => {
+                let mut names: Vec<_> = fs::read_dir(&artifact)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect();
+                names.sort();
+                assert_eq!(names, [".chrono-cache-content-v1.json", "partial"]);
+            }
+            Err(error) => panic!("could not create content fixture: {error}"),
+        }
+        assert_eq!(fs::read(marker).unwrap(), b"previous marker");
+        assert!(
+            !host
+                .path()
+                .join(".chrono-harness/state/restore/seal-output")
+                .exists()
+        );
+    }
+}
+
 verus! {
 #[cfg(not(verus_keep_ghost))]
 fn expect_cache_true(v: bool) { assert!(v); }

@@ -6,7 +6,62 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use super::producer_can_seal;
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_planner::producer_can_seal;
+
 verus! {
+
+pub const METHOD: &str = "producer-manifest/v1";
+
+#[cfg_attr(not(verus_keep_ghost), derive(serde::Serialize))]
+pub struct Manifest<'a, V, K> {
+    schema: &'static str,
+    cache: &'a str,
+    producer: &'a V,
+    key: K,
+    artifact_id: &'a str,
+    artifact: &'a V,
+    files: &'a V,
+}
+
+fn content_manifest<'a, V, K>(cache: &'a str, producer: &'a V, key: K,
+    artifact_id: &'a str, artifact: &'a V, files: &'a V) -> (out: Manifest<'a, V, K>)
+    ensures out.schema@ == "producer-manifest/v1"@ && out.cache == cache
+        && out.producer == producer && out.key == key && out.artifact_id == artifact_id
+        && out.artifact == artifact && out.files == files,
+{
+    Manifest { schema: METHOD, cache, producer, key, artifact_id, artifact, files }
+}
+
+pub fn content_name(text: Option<&str>, link: bool) -> (out: Result<&str, String>)
+    ensures match text {
+        Some(s) => out == Ok::<&str, String>(s),
+        None => out matches Err(e) && e@ == if link { "non-UTF8 cache symlink"@ }
+            else { "non-UTF8 cache content path"@ },
+    },
+{
+    match text {
+        Some(s) => Ok(s),
+        None => Err(if link { "non-UTF8 cache symlink".to_string() }
+            else { "non-UTF8 cache content path".to_string() }),
+    }
+}
+
+fn seal_outcome<'a, F: FnOnce() -> String>(
+    save_on_failure: bool, outcome: Option<&'a str>, reject: F,
+) -> (out: Result<&'a str, String>)
+    requires reject.requires(()),
+    ensures match outcome {
+        Some(value) if value@ == "success"@ || (save_on_failure && value@ == "failure"@) =>
+            out == Ok::<&str, String>(value),
+        _ => out matches Err(e) && reject.ensures((), e),
+    },
+{
+    if producer_can_seal(save_on_failure, outcome) { Ok(outcome.unwrap()) }
+    else { Err(reject()) }
+}
 pub fn seal_step(method: bool, requested: Option<&str>, id: &str, saved: Option<bool>, bootstrap: bool)
     -> (step: Option<&'static str>)
     ensures step == if !method || (requested matches Some(name) && name@ != id@) || saved == Some(false) {
@@ -454,24 +509,13 @@ use std::{
 #[cfg(not(verus_keep_ghost))]
 pub(crate) const MARKER: &str = ".chrono-cache-content-v1.json";
 #[cfg(not(verus_keep_ghost))]
-pub(crate) const METHOD: &str = "producer-manifest/v1";
+use crate::verified_planner::content_preflight::{
+    ArtifactIo, manifest_status, map_manifests, observe_manifest, publish_marker, read_marker,
+    require_artifacts, with_artifacts,
+};
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e77d69215c9d1930b78227305246a2293ebd436d4debcf448202865d6484301d Construct the JSON manifest from native artifact and producer observations.
-fn content_manifest(
-    cache: &str,
-    producer: &Value,
-    key: impl serde::Serialize,
-    artifact_id: &str,
-    artifact: &Value,
-    files: &Value,
-) -> Value {
-    json!({"schema":METHOD,"cache":cache,"producer":producer,"key":key,
-        "artifact_id":artifact_id,"artifact":artifact,"files":files})
-}
-
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary 246c951af34b813430596d56542c468d414e73ccd0b7c3d46c065ebf5751e972 Supply filesystem observations and serialization to walk_inventory.
+// verus-boundary 53661d60e5c29ef3d1712b9dfe762310257c324f55a67e9d877d68538136aaba Supply physical file types, names, links, modes, directory entries and bytes to content_name, inventory_row and walk_inventory. Serialize the path map.
 fn inventory(root: &Path) -> Result<Value, String> {
     let physical = fs::symlink_metadata(root)
         .map(|metadata| metadata.is_dir())
@@ -482,10 +526,7 @@ fn inventory(root: &Path) -> Result<Value, String> {
         |relative: &PathBuf| {
             let path = root.join(relative);
             let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
-            let key = relative
-                .to_str()
-                .ok_or("non-UTF8 cache content path")?
-                .to_owned();
+            let key = content_name(relative.to_str(), false)?.to_owned();
             let row = inventory_row(
                 &path,
                 (metadata.is_file(), metadata.is_symlink(), metadata.is_dir()),
@@ -502,10 +543,7 @@ fn inventory(root: &Path) -> Result<Value, String> {
                 },
                 || {
                     let target = fs::read_link(&path).map_err(|error| error.to_string())?;
-                    target
-                        .to_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| "non-UTF8 cache symlink".into())
+                    content_name(target.to_str(), true).map(str::to_owned)
                 },
             )
             .map_err(|error| match error {
@@ -582,7 +620,7 @@ pub(crate) fn revalidate(
 
 /// Keep the producer manifest and observed inventory before recovery removes outputs.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ce2f110f3bdf4145876d2de5af9f3b358c8dbbced757b9833d9018f5b80a0462 Supply native inventories and decoded markers to observe_manifest and publish the original evidence bytes.
+// verus-boundary 0b7cd9ce0700015a3d98ef728f032f0e82d0d4b53cdb4abb0d92ce66d569cf07 Supply plan fields, marker metadata, bytes, retention IO and JSON comparison to map_manifests, read_marker, observe_manifest and manifest_status.
 pub(crate) fn verify(
     root: &Path,
     directory: &str,
@@ -591,72 +629,61 @@ pub(crate) fn verify(
     matched: &str,
 ) -> Result<Value, String> {
     let start = Instant::now();
-    let mut observations = BTreeMap::new();
-    let mut valid = true;
-    for (artifact_id, artifact) in cache["artifacts"]
-        .as_object()
-        .ok_or("E_CACHE_CONTENT: artifacts missing")?
-    {
-        let target = super::path(
-            root,
-            artifact["path"]
-                .as_str()
-                .ok_or("E_CACHE_CONTENT: artifact path")?,
-        )?;
-        let observed = inventory(&target);
-        let marker = target.join(MARKER);
-        // Refuse a linked marker; reading it must never follow an archive-supplied link.
-        let raw = match fs::symlink_metadata(&marker) {
-            Ok(metadata) if metadata.is_file() => fs::read(&marker).map_err(|e| e.to_string()),
-            Ok(_) => Err("manifest is not a regular file".into()),
-            Err(e) => Err(e.to_string()),
-        };
-        let mut row =
-            json!({"observed":observed.as_ref().ok(),"observation_error":observed.as_ref().err()});
-        let decoded = match raw {
-            Ok(raw) => {
-                row["manifest_original"] = json!(super::retain_original(
-                    root,
-                    directory,
-                    "content-manifest",
-                    &raw
-                )?);
-                decode::<Value>(&raw)
+    let artifacts = require_artifacts(cache["artifacts"].as_object())?;
+    let rows: Vec<_> = artifacts
+        .iter()
+        .map(|(id, value)| (id.as_str(), value, value["path"].as_str()))
+        .collect();
+    let (valid, observations) =
+        map_manifests(&rows, true, |mut valid, artifact_id, artifact, relative| {
+            let target = super::path(root, relative)?;
+            let observed = inventory(&target);
+            let path = target.join(MARKER);
+            let marker = read_marker(
+                fs::symlink_metadata(&path)
+                    .map(|metadata| metadata.is_file())
+                    .map_err(|e| e.to_string()),
+                || fs::read(&path).map_err(|e| e.to_string()),
+                |raw| super::retain_original(root, directory, "content-manifest", raw),
+                |raw| decode::<Value>(raw),
+            )?;
+            let matches = observe_manifest(
+                &mut valid,
+                observed.as_ref().ok(),
+                marker.decoded.as_ref().ok(),
+                |files, value| {
+                    *value
+                        == json!(content_manifest(
+                            id,
+                            &cache["producer"],
+                            matched,
+                            artifact_id,
+                            artifact,
+                            files,
+                        ))
+                },
+            );
+            let mut row = json!({"observed":observed.as_ref().ok(),
+            "observation_error":observed.as_ref().err(),"status":manifest_status(matches)});
+            if let Some(original) = marker.original {
+                row["manifest_original"] = json!(original);
             }
-            Err(error) => Err(error),
-        };
-        if let Err(error) = &decoded {
-            row["manifest_error"] = json!(error);
-        }
-        let matches = super::verified_planner::content_preflight::observe_manifest(
-            &mut valid,
-            observed.as_ref().ok(),
-            decoded.as_ref().ok(),
-            |files, marker| {
-                *marker
-                    == content_manifest(
-                        id,
-                        &cache["producer"],
-                        matched,
-                        artifact_id,
-                        artifact,
-                        files,
-                    )
-            },
-        );
-        row["status"] = json!(if matches { "matched" } else { "unusable" });
-        observations.insert(artifact_id, row);
-    }
+            if let Err(error) = marker.decoded {
+                row["manifest_error"] = json!(error);
+            }
+            Ok((valid, row))
+        })?;
+    let observations: BTreeMap<_, _> = observations.into_iter().collect();
     let raw = serde_json::to_vec(&json!({"schema":METHOD,"cache":id,"producer":cache["producer"],"matched_key":matched,"artifacts":observations})).map_err(|e| e.to_string())?;
     let original = super::retain_original(root, directory, "content-verification", &raw)?;
     Ok(
-        json!({"method":METHOD,"status":if valid {"matched"} else {"unusable"},"original":original,
+        json!({"method":METHOD,"status":manifest_status(valid),"original":original,
         "elapsed_seconds":start.elapsed().as_secs_f64(),"measurement":"wall-clock inventory, manifest read and evidence publication"}),
     )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ad2b92f1a0950342e2bd475d9a332ea59ea9c5d7e8437d5ba58400eec754ee7c Read plan and producer outcomes into option_allowed, seal_step and producer_can_seal. Supply native files to with_artifacts, finish_handoff and publish_seal_outputs.
+// verus-boundary 6d52e18ac4a7feb16dbc2600444c3c7621b045959da3951e14effbed085aba8c Supply native options, step observations and targets for plan_recovery_caches, seal_step, seal_outcome, with_artifacts, map_manifests, publish_marker, finish_handoff and publish_seal_outputs.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let mut options = BTreeMap::new();
     for pair in args.chunks(2) {
@@ -718,7 +745,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         let mut seen = std::collections::BTreeSet::new();
         if ids
             .iter()
-            .any(|id| !caches.contains_key(id) || !seen.insert(id))
+            .any(|id| !super::unique_known_input(caches.contains_key(id), seen.insert(id)))
         {
             return Err("E_CACHE_CONTENT: invalid cache selection".into());
         }
@@ -729,10 +756,12 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     {
         return Err("E_CACHE_CONTENT: unknown cache".into());
     }
-    let mut report = json!({"schema":"chrono-cache-seal/v1","plan":{"path":plan_path,"sha256":crate::sha256(&plan_raw)},
+    let report = json!({"schema":"chrono-cache-seal/v1","plan":{"path":plan_path,"sha256":crate::sha256(&plan_raw)},
         "native_steps":super::retain_original(&root,&directory,"producer-steps",steps_raw.as_bytes())?,"caches":{}});
-    let mut outputs = String::new();
-    for (index, (id, cache)) in caches.iter().enumerate() {
+    let seal_cache = |index: usize,
+                      id: &String,
+                      cache: &Value|
+     -> Result<Option<(Value, String)>, String> {
         let Some(step) = seal_step(
             cache["content_verification"] == METHOD,
             options.get("--cache").copied(),
@@ -740,15 +769,15 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
             saves.as_ref().map(|items| items.contains(id)),
             bootstrap_saves.contains(id),
         ) else {
-            continue;
+            return Ok(None);
         };
         let work = required(step)?;
         let outcome = steps[work]["outcome"].as_str();
-        if !super::verified_planner::producer_can_seal(cache["save_on_failure"] == true, outcome) {
-            return Err(format!(
+        let outcome = seal_outcome(cache["save_on_failure"] == true, outcome, || {
+            format!(
                 "E_CACHE_CONTENT: producer step {work} has no accepted outcome for {id}: {outcome:?}"
-            ));
-        }
+            )
+        })?;
         // A scoped check may not produce every statically declared cache.
         // Check all roots before publishing any marker for this cache.
         let artifacts = cache["artifacts"].as_object().map(|artifacts| {
@@ -757,7 +786,6 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
                 .map(|(id, artifact)| (id.as_str(), artifact["path"].as_str()))
                 .collect::<Vec<_>>()
         });
-        use super::verified_planner::content_preflight::{ArtifactIo, with_artifacts};
         let io = ArtifactIo {
             resolve: |(), relative: &str| ((), super::path(&root, relative)),
             observe: |(), target: &std::path::PathBuf| {
@@ -790,42 +818,44 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
                     (),
                     (|| {
                         let start = Instant::now();
-                        let mut manifests = BTreeMap::new();
-                        for (artifact_id, artifact) in cache["artifacts"]
-                            .as_object()
-                            .ok_or("E_CACHE_CONTENT: artifacts missing")?
-                        {
-                            let relative = artifact["path"]
-                                .as_str()
-                                .ok_or("E_CACHE_CONTENT: artifact path")?;
-                            let target = super::path(&root, relative)?;
-                            let files = inventory(&target)
-                                .map_err(|e| format!("E_CACHE_CONTENT: {relative}: {e}"))?;
-                            let manifest = content_manifest(
-                                id,
-                                &cache["producer"],
-                                &cache["key"],
-                                artifact_id,
-                                artifact,
-                                &files,
-                            );
-                            let raw = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-                            // Publication validates marker and parent links; a failed seal never authorizes save.
-                            let marker = crate::files::prepare_publication(
-                                &root,
-                                &format!("{}/{MARKER}", relative.trim_end_matches('/')),
-                            )?;
-                            fs::write(marker, &raw).map_err(|e| e.to_string())?;
-                            manifests.insert(
-                                artifact_id,
-                                super::retain_original(
-                                    &root,
-                                    &directory,
-                                    "producer-manifest",
-                                    &raw,
-                                )?,
-                            );
-                        }
+                        let inputs: Vec<_> = require_artifacts(cache["artifacts"].as_object())?
+                            .iter()
+                            .map(|(id, value)| (id.as_str(), value, value["path"].as_str()))
+                            .collect();
+                        let ((), manifests) =
+                            map_manifests(&inputs, (), |(), artifact_id, artifact, relative| {
+                                let target = super::path(&root, relative)?;
+                                let files = inventory(&target)
+                                    .map_err(|e| format!("E_CACHE_CONTENT: {relative}: {e}"))?;
+                                let manifest = json!(content_manifest(
+                                    id,
+                                    &cache["producer"],
+                                    &cache["key"],
+                                    artifact_id,
+                                    artifact,
+                                    &files,
+                                ));
+                                let original = publish_marker(
+                                    serde_json::to_vec(&manifest).map_err(|e| e.to_string()),
+                                    || {
+                                        crate::files::prepare_publication(
+                                            &root,
+                                            &format!("{}/{MARKER}", relative.trim_end_matches('/')),
+                                        )
+                                    },
+                                    |marker, raw| fs::write(marker, raw).map_err(|e| e.to_string()),
+                                    |raw| {
+                                        super::retain_original(
+                                            &root,
+                                            &directory,
+                                            "producer-manifest",
+                                            raw,
+                                        )
+                                    },
+                                )?;
+                                Ok(((), original))
+                            })?;
+                        let manifests: BTreeMap<_, _> = manifests.into_iter().collect();
                         Ok((
                             json!({"status":"sealed","producer":cache["producer"],"producer_step":work,"producer_outcome":outcome,"manifests":manifests,"elapsed_seconds":start.elapsed().as_secs_f64(),"measurement":"wall-clock content hashing and manifest publication"}),
                             format!("cache_{index}_sealed=true\n"),
@@ -834,10 +864,24 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
                 )
             },
         );
-        let (row, output) = result?;
-        report["caches"][id] = row;
-        outputs.push_str(&output);
-    }
+        result.map(Some)
+    };
+    // Use recovery's first-error traversal. Indices stay relative to the full plan.
+    let groups: Vec<_> = caches.iter().collect();
+    let ((report, outputs), status) = super::verified_planner::plan_recovery_caches(
+        (report, String::new()),
+        &groups,
+        &|(mut report, mut outputs), index, &(id, cache)| {
+            let status = seal_cache(index, id, cache).map(|entry| {
+                if let Some((row, output)) = entry {
+                    report["caches"][id] = row;
+                    outputs.push_str(&output);
+                }
+            });
+            ((report, outputs), status)
+        },
+    );
+    status?;
     let raw = serde_json::to_vec(&report).map_err(|e| e.to_string())?;
     let original = super::retain_original(&root, &directory, "producer-seal", &raw)?;
     let pointer = crate::files::prepare_publication(&root, &format!("{directory}seal.json"))?;

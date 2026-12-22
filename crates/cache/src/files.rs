@@ -3,6 +3,39 @@
 use vstd::prelude::*;
 
 verus! {
+/// A path lookup and the opened handle must both denote regular files.
+pub fn read_regular<F, T, O, M, R, E>(lookup: Result<bool, String>, open: O,
+    metadata: M, read: R, wrong_type: E) -> (out: Result<T, String>)
+    where O: FnOnce() -> Result<F, String>, M: FnOnce(&F) -> Result<bool, String>,
+        R: FnOnce(F) -> Result<T, String>, E: FnOnce() -> String,
+    requires open.requires(()), wrong_type.requires(()),
+        forall|f: &F| metadata.requires((f,)), forall|f: F| read.requires((f,)),
+    ensures match lookup {
+        Err(e) => out == Err::<T, String>(e),
+        Ok(false) => out matches Err(e) && wrong_type.ensures((), e),
+        Ok(true) => exists|opened: Result<F, String>| #[trigger] open.ensures((), opened) &&
+            match opened {
+                Err(e) => out == Err::<T, String>(e),
+                Ok(file) => exists|observed: Result<bool, String>|
+                    #[trigger] metadata.ensures((&file,), observed) &&
+                    match observed {
+                        Err(e) => out == Err::<T, String>(e),
+                        Ok(false) => out matches Err(e) && wrong_type.ensures((), e),
+                        Ok(true) => read.ensures((file,), out),
+                    },
+            },
+    },
+{
+    if !lookup? { return Err(wrong_type()); }
+    let opened = open();
+    assert(open.ensures((), opened));
+    let file = opened?;
+    let observed = metadata(&file);
+    assert(metadata.ensures((&file,), observed));
+    if !observed? { return Err(wrong_type()); }
+    read(file)
+}
+
 /// Rust paths on the supported Unix hosts admit internal empty and dot components.
 pub open spec fn invalid_relative_byte(raw: Seq<u8>, i: int) -> bool
     recommends 0 <= i < raw.len(),
@@ -74,21 +107,25 @@ pub fn digest<T: Serialize>(input: &T) -> Result<String, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c7d569f455360b2be8ab2f01dedf7bf66e70aa8fd2fa3cfc4b28e40693ad75a9 Validate the native file type at lookup and open, then stream bytes through the SHA-256 writer.
+// verus-boundary 096581b72086075e4ced69c7fc9444a24d1b4efcfa30bbdf92256ccc0e17cd03 Supply metadata, the opened file and streaming SHA-256 to read_regular. Format the original path and IO error.
 pub fn file_identity(path: &Path) -> Result<(String, u64), String> {
-    if !fs::metadata(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .is_file()
-    {
-        return Err(format!("not a regular input file: {}", path.display()));
-    }
-    let mut input = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if !input.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err(format!("not a regular input file: {}", path.display()));
-    }
-    let mut hash = digest_io::IoWrapper(Sha256::new());
-    let size = io::copy(&mut input, &mut hash).map_err(|e| e.to_string())?;
-    Ok((hex::encode(hash.0.finalize()), size))
+    read_regular(
+        fs::metadata(path)
+            .map(|m| m.is_file())
+            .map_err(|e| format!("{}: {e}", path.display())),
+        || fs::File::open(path).map_err(|e| format!("{}: {e}", path.display())),
+        |file| {
+            file.metadata()
+                .map(|m| m.is_file())
+                .map_err(|e| e.to_string())
+        },
+        |mut file| {
+            let mut hash = digest_io::IoWrapper(Sha256::new());
+            let size = io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+            Ok((hex::encode(hash.0.finalize()), size))
+        },
+        || format!("not a regular input file: {}", path.display()),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
