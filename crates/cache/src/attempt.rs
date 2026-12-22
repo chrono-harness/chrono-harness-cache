@@ -14,6 +14,129 @@ use crate::verified_planner::text::exec_same_text;
 verus! {
 pub enum ResumePhase { Maintain, Unfinished, Publish, CheckOriginal }
 
+/// A command in either input list matters only for a selected cache.
+/// The host supplies the registered kind for each visited input ID.
+#[verifier::prophetic]
+pub open spec fn command_observed<F: Fn(&String) -> bool>(ids: &[String], command: F, found: bool) -> bool {
+    if found {
+        exists|i: int| 0 <= i < ids.len() && #[trigger] command.ensures((&ids@[i],), true)
+    } else {
+        forall|i: int| 0 <= i < ids.len() ==> #[trigger] command.ensures((&ids@[i],), false)
+    }
+}
+
+fn has_command<F: Fn(&String) -> bool>(ids: &[String], command: &F) -> (found: bool)
+    requires forall|id: &String| command.requires((id,)),
+    ensures command_observed(ids, *command, found),
+{
+    let mut i = 0usize;
+    while i < ids.len()
+        invariant i <= ids.len(),
+            forall|j: int| 0 <= j < i ==> #[trigger] command.ensures((&ids@[j],), false),
+            forall|id: &String| command.requires((id,)),
+        decreases ids.len() - i,
+    {
+        if command(&ids[i]) { return true; }
+        i += 1;
+    }
+    false
+}
+
+pub fn cache_requires_probe<F: Fn(&String) -> bool>(selected: bool, compatibility: &[String],
+    source: &[String], command: F) -> (required: bool)
+    requires forall|id: &String| command.requires((id,)),
+    ensures if !selected { !required } else {
+        (required && command_observed(compatibility, command, true)) ||
+        (command_observed(compatibility, command, false) && command_observed(source, command, required))
+    },
+{
+    selected && (has_command(compatibility, &command) || has_command(source, &command))
+}
+
+pub fn attempt_directory<T, E, N, U>(output: Option<&str>, named: N, unique: U)
+    -> (path: Result<T, E>)
+    where N: FnOnce(&str) -> T, U: FnOnce() -> Result<T, E>,
+    requires forall|name: &str| named.requires((name,)), unique.requires(()),
+    ensures match output {
+        Some(name) => path matches Ok(p) && named.ensures((name,), p),
+        None => unique.ensures((), path),
+    },
+{
+    match output { Some(name) => Ok(named(name)), None => unique() }
+}
+
+/// Carry the same request identity from reservation to intent and receipt.
+/// A probe error is a result to record, not a failed attempt to start.
+#[verifier::prophetic]
+pub open spec fn fresh_result<S, T, D, C, B, W, P, F>(
+    relative: &str, fresh: Result<bool, String>, digest: D, started: C, begin: B, write: W,
+    prepare: P, finished: F, out: Result<(S, String, bool, Result<T, String>, u64), String>,
+) -> bool
+    where D: FnOnce() -> Result<String, String>, C: FnOnce() -> Result<u64, String>,
+        B: FnOnce(&String) -> Result<S, String>, W: FnOnce(S, &String, u64) -> (S, Result<(), String>),
+        P: FnOnce(S) -> (S, bool, Result<T, String>), F: FnOnce() -> Result<u64, String>,
+{
+    match fresh {
+        Err(e) => out matches Err(error) && error == e,
+        Ok(false) => out matches Err(error) && error@ ==
+            "E_CACHE_ATTEMPT: original unavailable or released; no redispatch; original "@ + relative@,
+        Ok(true) => exists|identity: Result<String, String>| #[trigger] digest.ensures((), identity) &&
+            match identity {
+                Err(e) => out matches Err(error) && error == e,
+                Ok(hash) => exists|clock: Result<u64, String>| #[trigger] started.ensures((), clock) &&
+                    match clock {
+                        Err(e) => out matches Err(error) && error == e,
+                        Ok(time) => exists|ticket: Result<S, String>| #[trigger] begin.ensures((&hash,), ticket) &&
+                            match ticket {
+                                Err(e) => out matches Err(error) && error == e,
+                                Ok(owner) => exists|recorded: S, written: Result<(), String>|
+                                    #[trigger] write.ensures((owner, &hash, time), (recorded, written)) &&
+                                    match written {
+                                        Err(e) => out matches Err(error) && error == e,
+                                        Ok(()) => exists|observed: S, unknown: bool, result: Result<T, String>|
+                                            #[trigger] prepare.ensures((recorded,), (observed, unknown, result)) &&
+                                            match out {
+                                                Err(e) => finished.ensures((), Err(e)),
+                                                Ok((state, request, terminal, value, updated)) =>
+                                                    state == observed && request == hash && terminal == !unknown
+                                                    && value == result && finished.ensures((), Ok(updated)),
+                                            },
+                                    },
+                            },
+                    },
+            },
+    }
+}
+
+pub fn start_cache_attempt<S, T, D, C, B, W, P, F>(relative: &str, fresh: Result<bool, String>,
+    digest: D, started: C, begin: B, write: W, prepare: P, finished: F)
+    -> (out: Result<(S, String, bool, Result<T, String>, u64), String>)
+    where D: FnOnce() -> Result<String, String>, C: FnOnce() -> Result<u64, String>,
+        B: FnOnce(&String) -> Result<S, String>, W: FnOnce(S, &String, u64) -> (S, Result<(), String>),
+        P: FnOnce(S) -> (S, bool, Result<T, String>), F: FnOnce() -> Result<u64, String>,
+    requires digest.requires(()), started.requires(()), finished.requires(()),
+        forall|hash: &String| begin.requires((hash,)),
+        forall|s: S, hash: &String, time: u64| write.requires((s, hash, time)),
+        forall|s: S| prepare.requires((s,)),
+    ensures fresh_result(relative, fresh, digest, started, begin, write, prepare, finished, out),
+{
+    if !fresh? {
+        return Err("E_CACHE_ATTEMPT: original unavailable or released; no redispatch; original ".to_owned().concat(relative));
+    }
+    let hash = digest()?;
+    let time = started()?;
+    let owner = begin(&hash)?;
+    let ghost initial = owner;
+    let (state, written) = write(owner, &hash, time);
+    assert(write.ensures((initial, &hash, time), (state, written)));
+    written?;
+    let ghost recorded = state;
+    let (state, unknown, result) = prepare(state);
+    assert(prepare.ensures((recorded,), (state, unknown, result)));
+    let updated = finished()?;
+    Ok((state, hash, !unknown, result, updated))
+}
+
 pub fn resume_phase(phase: &str, maintained: bool) -> (next: ResumePhase)
     ensures next == if phase@ == "sealing"@ {
         if maintained { ResumePhase::Unfinished } else { ResumePhase::Maintain }
@@ -1056,7 +1179,7 @@ mod runtime {
 
     /// An explicit plan-output names the exact attempt. Calls without an output
     /// allocate independent attempts, including callers of the public Rust API.
-    // verus-boundary e631960dfafa053eaa385c274fa277f431ead6cdc12e48ba03e2b2fa0e5bf2a2 Supply owner and JSON observations to existing_attempt, request_declaration, read_attempt_result and replay_cache_attempt. Bind fresh probes to finalize_cache_attempt.
+    // verus-boundary 241f62834c0807f465258d1d59d050e85435ad9590943e9b29b735c00849dadc Enumerate registered caches for cache_requires_probe. Supply paths, JSON, clocks, owner and input observations to attempt_directory, existing_attempt, request_declaration, read_attempt_result, replay, start_cache_attempt and finalize_cache_attempt.
     pub(crate) fn prepare(
         root: &Path,
         c: &crate::Config,
@@ -1065,17 +1188,14 @@ mod runtime {
     ) -> Result<Value, String> {
         crate::validate(c)?;
         crate::name(consumer)?;
-        let has_probe = c
-            .caches
-            .values()
-            .filter(|cache| crate::for_consumer(&cache.consumers, consumer))
-            .flat_map(|cache| {
-                cache
-                    .compatibility_inputs
-                    .iter()
-                    .chain(&cache.source_inputs)
-            })
-            .any(|id| matches!(c.inputs[id], crate::Input::Command { .. }));
+        let has_probe = c.caches.values().any(|cache| {
+            decision::cache_requires_probe(
+                crate::for_consumer(&cache.consumers, consumer),
+                &cache.compatibility_inputs,
+                &cache.source_inputs,
+                |id| matches!(c.inputs[id], crate::Input::Command { .. }),
+            )
+        });
         if !has_probe {
             return crate::prepare_inputs(root, c, consumer, None, None);
         }
@@ -1083,10 +1203,11 @@ mod runtime {
         let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
         let store = no_symlink_parents(&root, STORE)?;
         fs::create_dir_all(&store).map_err(|e| e.to_string())?;
-        let directory = match output {
-            Some(output) => store.join(format!("plan-{}", sha256(output.as_bytes()))),
-            None => unique_path(&store)?,
-        };
+        let directory = decision::attempt_directory(
+            output,
+            |name| store.join(format!("plan-{}", sha256(name.as_bytes()))),
+            || unique_path(&store),
+        )?;
         let relative = directory
             .strip_prefix(&root)
             .map_err(|e| e.to_string())?
@@ -1149,45 +1270,61 @@ mod runtime {
             );
         }
         // Retired/unrooted addresses cannot be used to repeat the same attempt.
-        if !decision::fresh_attempt(state.enrolled(&relative), || directory.exists())? {
-            return Err(format!(
-                "E_CACHE_ATTEMPT: original unavailable or released; no redispatch; original {relative}"
-            ));
-        }
-        tracing::debug!(
-            event_id = "cache.attempt.admitted",
-            elapsed_seconds = began.elapsed().as_secs_f64(),
-            "new probe attempt admission returned"
-        );
-        let intent = json!({"schema":"chrono-cache-attempt/v1","request":request,
-        "request_sha256":digest(&request)?,"updated":timestamp()?,
-        "task_identity":null,"result":null,"completion":"unknown",
-        "wait":"original process engine joins its owned work; missing result cannot be reacquired by redispatch",
-        "consumer_role":role});
-        let publication = state.plan_rooted(PRODUCER, &relative, json!({"request_sha256":digest(&request)?,"intent":"intent.json","completion":"not-established"}), &role)?;
-
-        tracing::debug!(
-            event_id = "cache.attempt.materialized",
-            elapsed_seconds = began.elapsed().as_secs_f64(),
-            "new probe attempt materialization returned"
-        );
-        let attempt = Attempt {
-            directory,
-            relative: relative.clone(),
-            publication,
-            unknown: Cell::new(false),
-        };
-        attempt.record(&attempt.directory.join("intent.json"), &intent)?;
-        let result = crate::prepare_inputs(&root, c, consumer, None, Some(&attempt));
-        tracing::debug!(
-            event_id = "cache.attempt.inputs_returned",
-            elapsed_seconds = began.elapsed().as_secs_f64(),
-            succeeded = result.is_ok(),
-            "cache input preparation returned"
-        );
-        let terminal = !attempt.unknown.get();
-        let receipt = json!({"schema":"chrono-cache-attempt-result/v1","request_sha256":digest(&request)?,
-        "updated":timestamp()?,"terminal":terminal,"plan":result.as_ref().ok(),"error":result.as_ref().err()});
+        let (attempt, request_sha256, terminal, result, updated) = decision::start_cache_attempt(
+            &relative,
+            decision::fresh_attempt(state.enrolled(&relative), || directory.exists()),
+            || {
+                tracing::debug!(
+                    event_id = "cache.attempt.admitted",
+                    elapsed_seconds = began.elapsed().as_secs_f64(),
+                    "new probe attempt admission returned"
+                );
+                digest(&request)
+            },
+            timestamp,
+            |hash| {
+                let publication = state.plan_rooted(
+                    PRODUCER,
+                    &relative,
+                    json!({"request_sha256":hash,"intent":"intent.json","completion":"not-established"}),
+                    &role,
+                )?;
+                tracing::debug!(
+                    event_id = "cache.attempt.materialized",
+                    elapsed_seconds = began.elapsed().as_secs_f64(),
+                    "new probe attempt materialization returned"
+                );
+                Ok(Attempt {
+                    directory,
+                    relative: relative.clone(),
+                    publication,
+                    unknown: Cell::new(false),
+                })
+            },
+            |attempt, hash, time| {
+                let intent = json!({"schema":"chrono-cache-attempt/v1","request":request,
+                    "request_sha256":hash,"updated":time,
+                    "task_identity":null,"result":null,"completion":"unknown",
+                    "wait":"original process engine joins its owned work; missing result cannot be reacquired by redispatch",
+                    "consumer_role":role});
+                let written = attempt.record(&attempt.directory.join("intent.json"), &intent);
+                (attempt, written)
+            },
+            |attempt| {
+                let result = crate::prepare_inputs(&root, c, consumer, None, Some(&attempt));
+                tracing::debug!(
+                    event_id = "cache.attempt.inputs_returned",
+                    elapsed_seconds = began.elapsed().as_secs_f64(),
+                    succeeded = result.is_ok(),
+                    "cache input preparation returned"
+                );
+                let unknown = attempt.unknown.get();
+                (attempt, unknown, result)
+            },
+            timestamp,
+        )?;
+        let receipt = json!({"schema":"chrono-cache-attempt-result/v1","request_sha256":request_sha256,
+            "updated":updated,"terminal":terminal,"plan":result.as_ref().ok(),"error":result.as_ref().err()});
         decision::finalize_cache_attempt(
             attempt,
             terminal,
@@ -1205,7 +1342,7 @@ mod runtime {
                     });
                 (attempt, recorded)
             },
-            |attempt| (attempt, digest(&request)),
+            |attempt| (attempt, Ok(request_sha256)),
             |attempt, request_sha256| {
                 (
                     (),

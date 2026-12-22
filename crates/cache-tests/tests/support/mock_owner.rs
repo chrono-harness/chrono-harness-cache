@@ -154,7 +154,16 @@ fn answer(i: &Inventory, q: Value) -> Reply {
             fs::create_dir(i.root.join(path).join(text(&q, "name")?)).map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
-        "reserve-directory-file" => Ok(json!(i.root.join(path).join(text(&q, "name")?))),
+        "reserve-directory-file" => {
+            let name = text(&q, "name")?;
+            let target = i.root.join(path).join(name);
+            // Model a competing writer winning after the directory was admitted.
+            let occupied = i.root.join("occupied-members").join(name);
+            if occupied.is_file() {
+                fs::hard_link(occupied, &target).map_err(|e| e.to_string())?;
+            }
+            Ok(json!(target))
+        }
         "execute-retained" => execute(&i.root, &q),
         "validate-launch" => {
             let receipt = i.root.join(text(&q["original"], "path")?);
