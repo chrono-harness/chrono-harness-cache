@@ -1,6 +1,7 @@
 //! Restore a flat ZIP of independently produced records into a private staging directory.
 #![allow(unexpected_cfgs)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
 use vstd::string::StringExecFns;
 
 verus! {
@@ -215,7 +216,7 @@ mod native {
         max_records: usize,
     }
 
-    // verus-boundary 7b81c26b4668e2731a41417f829900510a71d263078151ad3350c69d98cca0fa Supply rawzip metadata, native decoding and file writes to walk_zip, entry admission, byte checks and finish_zip.
+    // verus-boundary 817dbff4cc3bac85be70a937366abced4662d0842d56db2437ca2a013b67c3c3 Supply rawzip metadata, native decoding and file writes to walk_zip, entry admission, byte checks and finish_zip.
     pub(super) fn unpack(args: &[String]) -> Result<String> {
         let (path, parent) = record_args(args, Request::Zip)?;
         let limits: Limits = serde_json::from_reader(io::stdin().lock())?;
@@ -310,7 +311,7 @@ mod native {
         })?;
         let receipt =
             serde_json::json!({"path":dir.path(),"names":names,"bytes":total}).to_string() + "\n";
-        dir.keep();
+        let _ = dir.keep();
         Ok(receipt)
     }
 }

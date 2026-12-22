@@ -1681,6 +1681,32 @@ fn invalid_native_argument_in_an_unadopted_host_retains_its_original_bytes() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn archive_arguments_are_checked_before_stdin_and_publication() {
+    for (command, flag) in [("pack-files", "--host-root"), ("unpack-files", "--archive")] {
+        for args in [
+            &[][..],
+            &["--wrong", "source", "--output", "target"],
+            &[flag, "source", "--wrong", "target"],
+            &[flag, "source", "--output", "target", "extra"],
+        ] {
+            let result = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+                .arg(command)
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(2), "{result:?}");
+            assert!(result.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&result.stderr)
+                    .contains(&format!("expected {command} {flag}")),
+                "{result:?}"
+            );
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn grouped_archive_is_readable_and_failed_updates_preserve_it() {
     use std::io::Write;
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1726,6 +1752,9 @@ fn grouped_archive_is_readable_and_failed_updates_preserve_it() {
     assert_eq!(receipt["sha256"], hex::encode(Sha256::digest(&first)));
     assert!(receipt["group_sizes"]["first"].as_u64().unwrap() > 0);
     assert!(receipt["group_sizes"]["second"].as_u64().unwrap() > 0);
+    assert_eq!(&first[4..8], &[0; 4]); // deterministic gzip mtime
+    assert_eq!(&first[10..74], &[b'a'; 64]);
+    assert_eq!(first[74], 0);
     let staged = root.join("reader-output");
     let unpack = |value: &Value| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
@@ -1760,6 +1789,20 @@ fn grouped_archive_is_readable_and_failed_updates_preserve_it() {
         assert_eq!(unpack(&bad).status.code(), Some(2));
         assert!(!staged.exists());
     }
+    // A valid digest for a damaged trailer must not publish a partially staged tree.
+    let before = fs::read_dir(root).unwrap().count();
+    let mut damaged = first.clone();
+    let crc = damaged.len() - 8;
+    damaged[crc] ^= 1;
+    fs::write(&dest, &damaged).unwrap();
+    let mut matching = identity.clone();
+    matching["sha256"] = json!(hex::encode(Sha256::digest(&damaged)));
+    let bad_footer = unpack(&matching);
+    assert_eq!(bad_footer.status.code(), Some(2), "{bad_footer:?}");
+    assert!(bad_footer.stdout.is_empty());
+    assert!(!staged.exists());
+    assert_eq!(fs::read_dir(root).unwrap().count(), before);
+    fs::write(&dest, &first).unwrap();
     let accepted = unpack(&identity);
     assert!(accepted.status.success(), "{accepted:?}");
     let restored: Value = serde_json::from_slice(&accepted.stdout).unwrap();
@@ -1808,6 +1851,62 @@ fn grouped_archive_is_readable_and_failed_updates_preserve_it() {
     assert_eq!(pack(&request).stdout, result.stdout);
     assert_eq!(fs::read(&dest).unwrap(), first);
 
+    let entries = fs::read_dir(root).unwrap().count();
+    let mut bad_header = request.clone();
+    bad_header["fingerprint"] = json!("F".repeat(64));
+    bad_header["manifest_path"] = json!("../wrong");
+    let rejected = pack(&bad_header);
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("lowercase SHA-256 fingerprint"));
+    assert_eq!(fs::read(&dest).unwrap(), first);
+    for (groups, expected) in [
+        (json!([]), "empty cache archive"),
+        (
+            json!([{"id":"","paths":["missing"]}]),
+            "empty or duplicate group id",
+        ),
+        (
+            json!([{"id":"a","paths":["missing"]},{"id":"a","paths":["beta"]}]),
+            "empty or duplicate group id",
+        ),
+        (
+            json!([{"id":"a","paths":["nested/./alpha","index.json"]}]),
+            "non-canonical archive path",
+        ),
+        (
+            json!([{"id":"a","paths":["nested//alpha"]}]),
+            "non-canonical archive path",
+        ),
+        (
+            json!([{"id":"a","paths":["nested/"]}]),
+            "non-canonical archive path",
+        ),
+        (
+            json!([{"id":"a","paths":["beta","beta","missing"]}]),
+            "duplicate archive entry: beta",
+        ),
+        (
+            json!([{"id":"a","paths":["beta/child","beta"]}]),
+            "regular archive entry is also a directory: beta/child",
+        ),
+        (
+            json!([{"id":"a","paths":["beta","nested"]},{"id":"b","paths":["missing"]}]),
+            "expected regular cache file: nested",
+        ),
+    ] {
+        let mut bad = request.clone();
+        bad["groups"] = groups;
+        let failed = pack(&bad);
+        assert_eq!(failed.status.code(), Some(2), "{failed:?}");
+        assert!(failed.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains(expected),
+            "{failed:?}"
+        );
+        assert_eq!(fs::read(&dest).unwrap(), first);
+        assert_eq!(fs::read_dir(root).unwrap().count(), entries);
+    }
     let mut conflicting = request.clone();
     conflicting["manifest_path"] = json!("nested");
     assert!(!pack(&conflicting).status.success());
