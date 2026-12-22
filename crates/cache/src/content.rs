@@ -35,7 +35,7 @@ fn content_manifest<'a, V, K>(cache: &'a str, producer: &'a V, key: K,
     Manifest { schema: METHOD, cache, producer, key, artifact_id, artifact, files }
 }
 
-fn content_name(text: Option<&str>, link: bool) -> (out: Result<&str, String>)
+pub fn content_name(text: Option<&str>, link: bool) -> (out: Result<&str, String>)
     ensures match text {
         Some(s) => out == Ok::<&str, String>(s),
         None => out matches Err(e) && e@ == if link { "non-UTF8 cache symlink"@ }

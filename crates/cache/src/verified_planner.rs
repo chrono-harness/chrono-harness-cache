@@ -120,7 +120,7 @@ pub use crate::{
     check_consumer_contract, check_registration, conflicting_paths,
     content::{
         ContentEntry, InventoryError, InventoryRow, compare_rebuilt_plan, content_entry,
-        include_content_child, inventory_row, publish_seal_outputs, walk_inventory,
+        content_name, include_content_child, inventory_row, publish_seal_outputs, walk_inventory,
     },
     document::{decode_document, duplicate_diagnostic},
     includes_producer, operation_values, registered_name, retain_original_bytes, select_plan_input,
@@ -131,7 +131,7 @@ pub use {
     document::{decode_document, duplicate_diagnostic},
     native_content::{
         ContentEntry, InventoryError, InventoryRow, compare_rebuilt_plan, content_entry,
-        include_content_child, inventory_row, publish_seal_outputs, walk_inventory,
+        content_name, include_content_child, inventory_row, publish_seal_outputs, walk_inventory,
     },
     plan_source::{
         ConsumerContractError, OperationError, OperationValues, RegistrationError,

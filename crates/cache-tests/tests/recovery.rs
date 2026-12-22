@@ -1470,18 +1470,40 @@ fn non_utf8_entries_and_link_targets_stop_before_marker_replacement() {
         fs::write(&marker, b"previous marker").unwrap();
         let name = std::ffi::OsStr::from_bytes(b"invalid\xff");
         let expected = if link {
-            symlink(name, artifact.join("link")).unwrap();
             "non-UTF8 cache symlink"
         } else {
-            fs::write(artifact.join(name), b"data").unwrap();
             "non-UTF8 cache content path"
         };
-        let output = seal(host.path(), &json!({"work":{"outcome":"success"}}));
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains(expected),
-            "{output:?}"
+        assert_eq!(
+            policy::content_name(name.to_str(), link).unwrap_err(),
+            expected
         );
+        let created = if link {
+            symlink(name, artifact.join("link"))
+        } else {
+            fs::write(artifact.join(name), b"data")
+        };
+        match created {
+            Ok(()) => {
+                let output = seal(host.path(), &json!({"work":{"outcome":"success"}}));
+                assert_eq!(output.status.code(), Some(2), "{output:?}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains(expected),
+                    "{output:?}"
+                );
+            }
+            // macOS may reject the invalid bytes at creation (EILSEQ).
+            #[cfg(target_os = "macos")]
+            Err(error) if error.raw_os_error() == Some(92) => {
+                let mut names: Vec<_> = fs::read_dir(&artifact)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect();
+                names.sort();
+                assert_eq!(names, [".chrono-cache-content-v1.json", "partial"]);
+            }
+            Err(error) => panic!("could not create content fixture: {error}"),
+        }
         assert_eq!(fs::read(marker).unwrap(), b"previous marker");
         assert!(
             !host
