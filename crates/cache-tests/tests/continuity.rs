@@ -77,6 +77,236 @@ mod behavior {
     use super::super::*;
 
     #[test]
+    fn replay_reads_only_the_exact_request_and_preserves_the_first_error() {
+        use super::policy::{existing_attempt, read_attempt_result};
+        let blocked = || -> Result<Option<u8>, &str> { panic!("unexpected status") };
+        assert_eq!(
+            existing_attempt(Ok(Some(7)), || panic!("enrollment"), blocked),
+            Ok(Some(7))
+        );
+        assert_eq!(
+            existing_attempt(Err("owner"), || panic!("enrollment"), blocked),
+            Err("owner")
+        );
+        assert_eq!(
+            existing_attempt(Ok(None), || Err("enrollment"), blocked),
+            Err("enrollment")
+        );
+        assert_eq!(existing_attempt(Ok(None), || Ok(false), blocked), Ok(None));
+        assert_eq!(
+            existing_attempt(Ok(None), || Ok(true), || Err::<Option<u8>, _>("status")),
+            Err("status")
+        );
+        let no_read = || -> Result<u8, String> { panic!("unexpected result read") };
+        let wrong = "E_CACHE_ATTEMPT: original request differs; preserve run";
+        assert_eq!(
+            read_attempt_result("run", "run2", None, || panic!("digest"), no_read).unwrap_err(),
+            wrong
+        );
+        assert_eq!(
+            read_attempt_result("run", "run", None, || Err("digest".into()), no_read).unwrap_err(),
+            "digest"
+        );
+        for key in [None, Some("hash\0")] {
+            assert_eq!(
+                read_attempt_result("run", "run", key, || Ok("hash".into()), no_read).unwrap_err(),
+                wrong
+            );
+        }
+        assert_eq!(
+            read_attempt_result(
+                "run",
+                "run",
+                Some("hash"),
+                || Ok("hash".into()),
+                || Err::<u8, _>("result".into())
+            )
+            .unwrap_err(),
+            "result"
+        );
+    }
+
+    #[test]
+    fn replay_stops_at_each_failed_operation_and_releases_only_consumed_errors() {
+        use super::policy::replay_cache_attempt;
+        let plan = 7;
+        let run = |bound, terminal, phase: &str, refreshed: &str, failed: bool, stop: &str| {
+            let mut events = Vec::new();
+            let step = |events: &mut Vec<&'static str>, name: &'static str| {
+                events.push(name);
+                if stop == name {
+                    Err(name.to_string())
+                } else {
+                    Ok(())
+                }
+            };
+            let (_, result) = replay_cache_attempt(
+                &mut events,
+                "dir",
+                bound,
+                terminal,
+                phase,
+                (!failed).then_some(&plan),
+                failed,
+                failed.then_some("probe error"),
+                |s| {
+                    let r = step(s, "maintain");
+                    (s, r)
+                },
+                |s| {
+                    let r = step(s, "status").map(|()| refreshed.to_owned());
+                    (s, r)
+                },
+                |s| {
+                    let r = step(s, "publish").map(|()| stop != "unavailable");
+                    (s, r)
+                },
+                |s| {
+                    let r = step(s, "verify").map(|()| stop != "different");
+                    (s, r)
+                },
+                |s| {
+                    let r = step(s, "consume");
+                    (s, r)
+                },
+                |s| {
+                    let r = step(s, "release");
+                    (s, r)
+                },
+            );
+            (events, result.copied())
+        };
+        let order = [
+            "maintain", "status", "publish", "verify", "consume", "release",
+        ];
+        for (i, stop) in order.iter().enumerate() {
+            let (seen, result) = run(true, true, "sealing", "publishing", true, stop);
+            assert_eq!(seen, &order[..=i]);
+            assert_eq!(result.unwrap_err(), *stop);
+        }
+        for (bound, terminal) in [(false, true), (true, false)] {
+            let (seen, result) = run(bound, terminal, "sealing", "publishing", true, "");
+            assert!(seen.is_empty());
+            assert_eq!(
+                result.unwrap_err(),
+                "E_CACHE_ATTEMPT: original result unknown or unbound; no redispatch; original dir"
+            );
+        }
+        let (seen, result) = run(true, true, "sealing", "sealing", false, "");
+        assert_eq!(seen, &order[..2]);
+        assert_eq!(
+            result.unwrap_err(),
+            "E_CACHE_ATTEMPT: original sealing unfinished; no redispatch; original dir"
+        );
+        let (seen, result) = run(true, true, "publishing", "", true, "unavailable");
+        assert_eq!(seen, ["publish"]);
+        assert_eq!(
+            result.unwrap_err(),
+            "E_CACHE_ATTEMPT: unfinished publication unavailable"
+        );
+        let (seen, result) = run(true, true, "released", "", true, "different");
+        assert_eq!(seen, ["verify"]);
+        assert_eq!(
+            result.unwrap_err(),
+            "E_CACHE_ATTEMPT: original publication unverified; preserve dir"
+        );
+        assert_eq!(
+            run(true, true, "sealing", "publishing", true, ""),
+            (order.to_vec(), Err("probe error".into()))
+        );
+        assert_eq!(
+            run(true, true, "sealing", "released", false, ""),
+            (vec!["maintain", "status", "verify", "consume"], Ok(7))
+        );
+        assert_eq!(
+            run(true, true, "publishing", "", false, ""),
+            (order[2..5].to_vec(), Ok(7))
+        );
+        assert_eq!(
+            run(true, true, "released", "", false, ""),
+            (order[3..5].to_vec(), Ok(7))
+        );
+    }
+
+    #[test]
+    fn replay_rechecks_retained_request_depth_and_exact_published_bytes_without_redispatch() {
+        let (root, mut config) = fixture();
+        let count = root.path().join("invocations");
+        probe_config(root.path(), &mut config, json!(["count", count]));
+        let output = ".chrono-harness/state/cache/replay/plan.json";
+        let first = invoke(root.path(), output);
+        assert!(first.status.success(), "{first:?}");
+        let attempt = attempt_path(root.path(), output);
+        let relative = attempt.strip_prefix(root.path()).unwrap().to_str().unwrap();
+        let path = attempt.join("result.json");
+        let original = fs::read(&path).unwrap();
+        let saved = fs::read(root.path().join(output)).unwrap();
+        let owner = crate::cache_host::mock_inventory::Inventory::adopted(root.path())
+            .unwrap()
+            .unwrap();
+        let row = owner
+            .update(|records| Ok(records[relative].clone()))
+            .unwrap();
+        let set_outcome = |outcome: &Value, phase: &str| {
+            owner
+                .update(|records| {
+                    let record = records.get_mut(relative).unwrap();
+                    record["outcome"] = outcome.clone();
+                    record["phase"] = json!(phase);
+                    Ok(())
+                })
+                .unwrap()
+        };
+        let reject = |message: &str| {
+            let run = invoke(root.path(), output);
+            assert_eq!(run.status.code(), Some(2), "{run:?}");
+            assert!(run.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&run.stderr).contains(message),
+                "{run:?}"
+            );
+            assert_eq!(fs::read(&count).unwrap(), b"x");
+            assert_eq!(fs::read(root.path().join(output)).unwrap(), saved);
+        };
+        let mut nested = row["outcome"].clone();
+        for _ in 0..8 {
+            nested = json!({"original":nested});
+        }
+        set_outcome(&json!({"original":nested}), "released");
+        fs::remove_file(&path).unwrap();
+        reject("original request differs");
+        set_outcome(
+            &json!({"request_sha256":null,"original":row["outcome"]}),
+            "released",
+        );
+        reject("original request differs");
+        set_outcome(&nested, "released");
+        reject("unknown original result");
+        let mut changed: Value = serde_json::from_slice(&original).unwrap();
+        changed["request_sha256"] = json!("not-this-request");
+        fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        reject("original result unknown or unbound");
+        let mut altered = original.clone();
+        altered.push(b' ');
+        fs::write(&path, &altered).unwrap();
+        reject("original publication unverified");
+        assert_eq!(fs::read(&path).unwrap(), altered);
+        fs::write(&path, &original).unwrap();
+        for phase in ["released", "publishing"] {
+            set_outcome(&nested, phase);
+            let replay = invoke(root.path(), output);
+            assert!(replay.status.success(), "{replay:?}");
+            assert_eq!(replay.stdout, first.stdout);
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert_eq!(fs::read(&count).unwrap(), b"x");
+            let status = owner
+                .producer_status("cache-probe-attempt", Some(relative))
+                .unwrap();
+            assert_eq!(status["records"][0]["phase"], "released");
+        }
+    }
+
+    #[test]
     fn exact_plan_attempt_reentry_does_not_dispatch_another_probe() {
         let (root, mut config) = fixture();
         let count = root.path().join("invocations");

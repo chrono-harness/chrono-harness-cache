@@ -62,8 +62,9 @@ mod recovery_source;
 pub use crate::attempt::{
     CacheAttemptFailure, CacheAttemptStage, accept_original, admit_attempt_inventory,
     cache_attempt_failure_fragments, cache_publication_error_fragments, confirmed_probe,
-    finalize_cache_attempt, publish_cache_plan, record_cache_attempt, release_cache_plan,
-    release_custody, replay_attempt, replay_cache_result, same_attempt,
+    existing_attempt, finalize_cache_attempt, publish_cache_plan, read_attempt_result,
+    record_cache_attempt, release_cache_plan, release_custody, replay_attempt,
+    replay_cache_attempt, replay_cache_result, same_attempt,
 };
 #[cfg(not(verus_keep_ghost))]
 pub use crate::recovery::{
@@ -78,8 +79,9 @@ pub use crate::recovery::{
 pub use attempt::{
     CacheAttemptFailure, CacheAttemptStage, accept_original, admit_attempt_inventory,
     cache_attempt_failure_fragments, cache_publication_error_fragments, confirmed_probe,
-    finalize_cache_attempt, publish_cache_plan, record_cache_attempt, release_cache_plan,
-    release_custody, replay_attempt, replay_cache_result, same_attempt,
+    existing_attempt, finalize_cache_attempt, publish_cache_plan, read_attempt_result,
+    record_cache_attempt, release_cache_plan, release_custody, replay_attempt,
+    replay_cache_attempt, replay_cache_result, same_attempt,
 };
 #[cfg(verus_keep_ghost)]
 pub use attempt::{
