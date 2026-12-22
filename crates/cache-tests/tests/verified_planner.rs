@@ -39,6 +39,10 @@ mod custody;
 #[path = "support/cache_host.rs"]
 mod cache_host;
 
+#[cfg(verus_keep_ghost)]
+#[path = "support/mock_owner.rs"]
+mod mock_owner;
+
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn preparation_stops_at_the_first_failed_host_action() {
