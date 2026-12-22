@@ -1978,6 +1978,8 @@ fn refresh_preflights_raw_json_and_stops_at_the_first_source_error() {
         let report = result(root);
         assert_eq!(report["status"], "failed");
         assert_eq!(report["error"], error);
+        refused_recovery(root, &steps, "previous attempt failed");
+        assert_eq!(result(root), report);
         assert!(
             report["caches"]["project"]
                 .get("source_freshness")
@@ -1998,12 +2000,10 @@ fn refresh_preflights_raw_json_and_stops_at_the_first_source_error() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
-fn refresh_failure_keeps_the_applied_prefix_and_does_not_replay_writes() {
+fn refresh_requires_disjoint_inputs_and_hands_off_after_discard() {
     use std::time::{Duration, SystemTime};
     let (host, mut config, _) = recovery_host();
     let root = host.path();
-    // The second source is a file in the other registered cache. Its failed
-    // restore removes it after preflight and before the first refresh pass.
     config["caches"]["other"]["consumers"] = json!(["check.other", "check.one"]);
     config["caches"]["other"]["source_inputs"] = json!(["source"]);
     fs::write(
@@ -2013,54 +2013,109 @@ fn refresh_failure_keeps_the_applied_prefix_and_does_not_replay_writes() {
     .unwrap();
     config["inputs"]["middle"] =
         json!({"kind":"file","presence":"present","path":"out/other/keep"});
-    config["inputs"]["first"] = json!({"kind":"file","presence":"present","path":"a"});
+    config["inputs"]["first"] = json!({"kind":"file","path":"a","presence":"present"});
     config["caches"]["project"]["source_inputs"] = json!(["source", "middle", "first"]);
+    config["caches"]["project"]["refresh_sources"] = json!(true);
     fs::write(root.join("a"), b"first").unwrap();
+    // A failed restore cannot legitimately remove another cache's input.
+    assert_eq!(
+        plan(root, &config, "check.one").unwrap_err(),
+        "E_CACHE_PATH: registered input middle is inside a selected cache artifact"
+    );
+    assert_eq!(
+        fs::read(root.join("out/other/keep")).unwrap(),
+        b"other consumer"
+    );
+    config["inputs"]["middle"]["path"] = json!("middle");
+    fs::write(root.join("middle"), b"other consumer").unwrap();
     let prepared = adopt_source_refresh(root, &mut config);
     let steps = json!({"cache_0_restore":{"outcome":"failure"},
                        "cache_1_restore":compatible_step(&prepared)});
     let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
-    for name in ["a", "source"] {
+    for name in ["a", "middle", "source"] {
         fs::File::open(root.join(name))
             .unwrap()
             .set_modified(old)
             .unwrap();
     }
-    refused_recovery(root, &steps, "out/other/keep");
+    let output = recover(root, &steps);
+    assert!(output.status.success(), "{output:?}");
     let report = result(root);
-    assert_eq!(report["status"], "failed");
+    assert_eq!(report["status"], "recovered");
     assert_eq!(report["caches"]["other"]["status"], "discarded");
+    assert!(!root.join("out/other").exists());
     let project = &report["caches"]["project"];
-    assert_eq!(project["status"], "not-required");
+    assert_eq!(project["status"], "source-times-refreshed");
     let refresh = &project["source_freshness"];
+    assert_eq!(refresh["status"], "refreshed");
     assert_eq!(refresh["source_files"], 3);
-    assert_eq!(refresh["status"], "failed");
     assert_eq!(
         refresh["sources"],
         json!([
             {"path":"a","status":"updated"},
-            {"path":"out/other/keep","status":"failed","error":report["error"]}
+            {"path":"middle","status":"updated"},
+            {"path":"source","status":"updated"}
         ])
     );
     assert!(refresh["apply_elapsed_micros"].is_u64());
-    assert!(!root.join("out/other").exists());
-    assert!(fs::metadata(root.join("a")).unwrap().modified().unwrap() > old);
-    assert_eq!(
-        fs::metadata(root.join("source"))
-            .unwrap()
-            .modified()
-            .unwrap(),
-        old
+    for name in ["a", "middle", "source"] {
+        assert!(fs::metadata(root.join(name)).unwrap().modified().unwrap() > old);
+    }
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn refresh_failure_keeps_the_applied_prefix_and_stops_before_the_next_file() {
+    use std::cell::RefCell;
+    // Inject the error at the timestamp write, without racing filesystem changes.
+    let writes = RefCell::new(Vec::new());
+    let error = "fixture write failed: λ";
+    let (trace, result) = policy::refresh_files(
+        Vec::<String>::new(),
+        &["a", "middle", "source"],
+        |mut trace, status, count| {
+            trace.push(format!("{status} {count}"));
+            trace
+        },
+        &|trace, _, &name: &&str| {
+            let observed = policy::refresh_timestamp(
+                false,
+                |retry| {
+                    writes.borrow_mut().push((name.to_owned(), retry));
+                    if retry { Err(error.to_owned()) } else { Ok(()) }
+                },
+                |_| Ok(name != "middle"),
+            );
+            policy::record_refresh(trace, name, observed, |mut trace, status, cause| {
+                trace.push(format!(
+                    "{name} {status} {}",
+                    cause.map_or("-", String::as_str)
+                ));
+                trace
+            })
+        },
+        |mut trace, status| {
+            trace.push(status.to_owned());
+            trace
+        },
     );
-    fs::File::open(root.join("a"))
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
-    refused_recovery(root, &steps, "previous attempt failed");
-    assert_eq!(result(root), report);
+    assert_eq!(result, Err(error.to_owned()));
     assert_eq!(
-        fs::metadata(root.join("a")).unwrap().modified().unwrap(),
-        old
+        trace,
+        [
+            "started 3",
+            "a updated -",
+            "middle failed fixture write failed: λ",
+            "failed"
+        ]
+    );
+    assert_eq!(
+        writes.into_inner(),
+        [
+            ("a".to_owned(), false),
+            ("middle".to_owned(), false),
+            ("middle".to_owned(), true)
+        ]
     );
 }
 

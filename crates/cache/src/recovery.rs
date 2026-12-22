@@ -1903,7 +1903,7 @@ fn begin_recovery<S, T, K>(state: S, entry: Result<Option<String>, RecoveryEntry
 
 /// Preserve the actual timestamp decision and the original error in each row.
 /// Even an error must be reported before the ordered walk stops.
-pub(crate) fn record_refresh<S, F>(state: S, name: &str,
+pub fn record_refresh<S, F>(state: S, name: &str,
     observed: Result<planner::FreshnessDecision, String>, append: F)
     -> (out: (S, Result<(), String>))
     where F: FnOnce(S, &'static str, Option<&String>) -> S,
@@ -1944,7 +1944,7 @@ pub(crate) fn record_refresh<S, F>(state: S, name: &str,
 
 /// A failed file leaves precisely the recorded prefix including that failure.
 /// Only a complete walk can publish the refreshed status.
-pub(crate) fn refresh_files<S, X, B, P, E>(state: S, names: &[X], begin: B,
+pub fn refresh_files<S, X, B, P, E>(state: S, names: &[X], begin: B,
     visit: &P, end: E) -> (out: (S, Result<(), String>))
     where B: FnOnce(S, &'static str, usize) -> S,
         P: Fn(S, usize, &X) -> (S, Result<(), String>),
