@@ -112,6 +112,303 @@ pub fn publish_archive<A, V, E, P: FnOnce(A) -> Result<V, E>>(
         Err(e) => Err(e),
     }
 }
+spec fn more_rows(i:int, n:nat) -> bool { i+1 < n }
+
+// The iterator supplies references into the original request. Each step receives
+// the preceding successful state and knows whether a later element exists.
+#[verifier::prophetic]
+spec fn prefix<'a, S, X: 'a, E, F>(initial: S, rows: Seq<X>, states: Seq<S>, step: &F) -> bool
+    where F: Fn(S, &'a X, bool) -> Result<S,E>,
+{
+    0 < states.len() <= rows.len() + 1 && states[0] == initial
+    && forall|i:int| 0 <= i < states.len() - 1 ==>
+        #[trigger] step.ensures((states[i], &rows[i], more_rows(i,rows.len())), Ok::<_, E>(states[i+1]))
+}
+
+/// Carry the open descriptor, request indexes or encoder position in input order.
+/// On error, the failing element immediately follows the successful prefix.
+fn ordered<'a, S, X, E, F>(initial: S, rows: &'a [X], step: F) -> (out: Result<S,E>)
+    where F: Fn(S, &'a X, bool) -> Result<S,E>,
+    requires forall|s:S, x:&X, more:bool| step.requires((s,x,more)),
+    ensures exists|states: Seq<S>| #[trigger] prefix(initial,rows@,states,&step) &&
+        match out {
+            Ok(last) => states.len() == rows.len()+1 && states.last() == last,
+            Err(e) => states.len() <= rows.len() && step.ensures(
+                (states.last(), &rows@[states.len()-1], states.len() < rows.len()), Err::<S,_>(e)),
+        },
+{
+    let mut state = initial;
+    let mut i = 0;
+    let ghost states = seq![initial];
+    while i < rows.len()
+        invariant i <= rows.len(), states.len() == i+1, states.last() == state,
+            prefix(initial,rows@,states,&step),
+            forall|s:S, x:&X, more:bool| step.requires((s,x,more)),
+        decreases rows.len()-i,
+    {
+        let next = step(state, &rows[i], i + 1 < rows.len())?;
+        proof {
+            let old = states;
+            states = states.push(next);
+            assert forall|j:int| 0 <= j < states.len()-1 implies
+                #[trigger] step.ensures((states[j], &rows@[j], more_rows(j,rows@.len())),
+                    Ok::<_,E>(states[j+1])) by {
+                if j < old.len()-1 {
+                    assert(step.ensures((old[j], &rows@[j], more_rows(j,rows@.len())), Ok::<_,E>(old[j+1])));
+                }
+            }
+        }
+        state = next;
+        i += 1;
+    }
+    Ok(state)
+}
+
+spec fn bad_part(raw: Seq<u8>, i: int) -> bool
+    recommends 0 <= i < raw.len(),
+{
+    (i == 0 || raw[i-1] == 47) && (raw[i] == 47 ||
+        (raw[i] == 46 && (i+1 == raw.len() || raw[i+1] == 47)))
+}
+
+/// In addition to the host relative-path rule, forbid empty and single-dot parts.
+fn canonical(raw: &[u8]) -> (ok: bool)
+    ensures ok == (0 < raw.len() && raw@.last() != 47 &&
+        forall|i:int| 0 <= i < raw.len() ==> !bad_part(raw@,i)),
+{
+    if raw.len() == 0 || raw[raw.len()-1] == b'/' { return false; }
+    let mut i = 0usize;
+    while i < raw.len()
+        invariant i <= raw.len(), forall|j:int| 0 <= j < i ==> !bad_part(raw@,j),
+        decreases raw.len()-i,
+    {
+        if (i == 0 || raw[i-1] == b'/') && (raw[i] == b'/' ||
+            (raw[i] == b'.' && (i+1 == raw.len() || raw[i+1] == b'/'))) {
+            assert(bad_part(raw@,i as int));
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn no_file_parent<F: Fn(usize) -> bool>(raw: &[u8], contains: F) -> (ok: bool)
+    requires forall|i:usize| i < raw.len() && raw@[i as int] == 47 ==> contains.requires((i,)),
+    ensures if ok {
+        forall|i:usize| i < raw.len() && raw@[i as int] == 47 ==>
+            #[trigger] contains.ensures((i,),false)
+    } else {
+        exists|i:usize| i < raw.len() && raw@[i as int] == 47 &&
+            #[trigger] contains.ensures((i,),true)
+    },
+{
+    let mut i = 0usize;
+    while i < raw.len()
+        invariant i <= raw.len(), forall|k:usize| k < raw.len() && raw@[k as int] == 47 ==> contains.requires((k,)),
+            forall|j:usize| j < i && raw@[j as int] == 47 ==> #[trigger] contains.ensures((j,),false),
+        decreases raw.len()-i,
+    {
+        if raw[i] == b'/' && contains(i) {
+            assert(contains.ensures((i,),true));
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn archive_args<'a>(args: &'a [String], unpack: bool)
+    -> (out: Result<(&'a str,&'a str), &'static str>)
+    ensures if args.len() == 4 && args@[0]@ == (if unpack { "--archive"@ } else { "--host-root"@ })
+        && args@[2]@ == "--output"@ {
+        out matches Ok((src,dst)) && src@ == args@[1]@ && dst@ == args@[3]@
+    } else { out == Err::<(&str,&str),_>(if unpack {
+        "expected unpack-files --archive ARCHIVE --output DIRECTORY"
+    } else { "expected pack-files --host-root DIR --output ARCHIVE" }) },
+{
+    let first = if unpack { "--archive" } else { "--host-root" };
+    if args.len() != 4 || !exec_same_text(args[0].as_str(), first)
+        || !exec_same_text(args[2].as_str(), "--output") {
+        return Err(if unpack { "expected unpack-files --archive ARCHIVE --output DIRECTORY" }
+            else { "expected pack-files --host-root DIR --output ARCHIVE" });
+    }
+    Ok((args[1].as_str(), args[3].as_str()))
+}
+
+fn check_fingerprint(raw: &[u8]) -> (out: Result<(), &'static str>)
+    ensures out == if raw.len() == 64 && (forall|i:int| 0 <= i < 64 ==> hex_digit(#[trigger] raw@[i])) { Ok::<_,&str>(()) }
+        else { Err::<(),_>("expected a lowercase SHA-256 fingerprint") },
+{
+    if fingerprint(raw) { Ok(()) } else { Err("expected a lowercase SHA-256 fingerprint") }
+}
+
+fn group_count(n: usize) -> (out: Result<(), &'static str>)
+    ensures out == if n == 0 { Err::<(),_>("empty cache archive") } else { Ok::<_,&str>(()) },
+{
+    if n == 0 { Err("empty cache archive") } else { Ok(()) }
+}
+
+fn group_id<F: FnOnce() -> bool>(empty: bool, insert: F) -> (out: Result<(), &'static str>)
+    requires insert.requires(()),
+    ensures (empty && out == Err::<(),_>("empty or duplicate group id"))
+        || (!empty && ((insert.ensures((),true) && out == Ok::<_,&str>(())) ||
+            (insert.ensures((),false) && out == Err::<(),_>("empty or duplicate group id")))),
+{
+    if empty || !insert() { Err("empty or duplicate group id") } else { Ok(()) }
+}
+
+fn require<E,F: FnOnce() -> E>(accepted: bool, error: F) -> (out: Result<(),E>)
+    requires error.requires(()),
+    ensures if accepted { out == Ok::<_,E>(()) }
+        else { out matches Err(e) && error.ensures((),e) },
+{
+    if accepted { Ok(()) } else { Err(error()) }
+}
+
+fn component_flags<T>(more: bool, directory: T, leaf: T) -> (flags: T)
+    ensures flags == if more { directory } else { leaf },
+{
+    if more { directory } else { leaf }
+}
+
+type Identity = (u64,u64,i64,i64,i64,i64);
+
+pub(crate) fn same_input(a: Identity, b: Identity) -> (ok: bool)
+    ensures ok == (a == b),
+{
+    a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3 && a.4 == b.4 && a.5 == b.5
+}
+
+fn group_size(position: u64, end: u64) -> (out: Result<u64, &'static str>)
+    ensures out == if position <= end { Ok::<_,&str>((end-position) as u64) }
+        else { Err::<u64,_>("archive position moved backwards") },
+{
+    if end < position { Err("archive position moved backwards") } else { Ok(end-position) }
+}
+
+fn archive_length(regular: bool, actual: u64, expected: u64) -> (out: Result<(), &'static str>)
+    ensures out == if regular && actual == expected { Ok::<_,&str>(()) }
+        else { Err::<(),_>("cache archive length differs") },
+{
+    if !regular || actual != expected { Err("cache archive length differs") } else { Ok(()) }
+}
+
+fn authenticate<E,T,D>(copied: u64, expected: u64, tail: T, digest: D, invalid: E)
+    -> (out: Result<(), E>)
+    where T: FnOnce() -> Result<usize,E>, D: FnOnce() -> Result<bool,E>,
+    requires tail.requires(()), digest.requires(()),
+    ensures if copied != expected { out == Err::<(),_>(invalid) }
+        else { exists|more:Result<usize,E>| #[trigger] tail.ensures((),more) &&
+            match more {
+                Err(e) => out == Err::<(),_>(e),
+                Ok(n) => if n != 0 { out == Err::<(),_>(invalid) }
+                    else { exists|valid: Result<bool,E>| #[trigger] digest.ensures((),valid)
+                        && out == match valid {
+                            Err(e) => Err::<(),_>(e),
+                            Ok(false) => Err::<(),_>(invalid),
+                            Ok(true) => Ok::<_,E>(()),
+                        } },
+            } },
+{
+    if copied != expected { return Err(invalid); }
+    let more = tail();
+    assert(tail.ensures((),more));
+    if more? != 0 { return Err(invalid); }
+    let valid = digest();
+    assert(digest.ensures((),valid));
+    if valid? { Ok(()) } else { Err(invalid) }
+}
+
+fn stage_member<E,M: FnOnce() -> E,F: FnOnce() -> E>(count: u64, named: bool, regular: bool, size: u64, limit: u64,
+    manifest_error:M, type_error:F)
+    -> (out: Result<(), E>)
+    requires manifest_error.requires(()), type_error.requires(()),
+    ensures if count == 0 && !(named && regular && 0 < size <= limit) {
+        out matches Err(e) && manifest_error.ensures((),e)
+    } else if !regular { out matches Err(e) && type_error.ensures((),e) } else { out == Ok::<_,E>(()) },
+{
+    match member(count,named,regular,size,limit) {
+        Member::InvalidManifest => Err(manifest_error()),
+        Member::InvalidType => Err(type_error()),
+        Member::Accept => Ok(()),
+    }
+}
+
+fn exact_copy(copied: u64, size: u64) -> (out: Result<(), &'static str>)
+    ensures out == if copied == size { Ok::<_,&str>(()) }
+        else { Err::<(),_>("incomplete cache archive member") },
+{
+    if copied != size { Err("incomplete cache archive member") } else { Ok(()) }
+}
+
+#[verifier::prophetic]
+spec fn staged<S,X,E,N,C>(before:S, after:S, index:u64, next:&N, copy:&C, result:Result<(),E>) -> bool
+    where N: Fn(S) -> (S, Option<X>), C: Fn(X,u64) -> Result<(),E>,
+{
+    exists|entry:X| #[trigger] next.ensures((before,),(after,Some(entry))) &&
+        copy.ensures((entry,index),result)
+}
+
+#[verifier::prophetic]
+spec fn tar_prefix<S,X,E,N,C>(initial:S, states:Seq<S>, next:&N, copy:&C) -> bool
+    where N: Fn(S) -> (S,Option<X>), C: Fn(X,u64) -> Result<(),E>,
+{
+    0 < states.len() && states[0] == initial &&
+        forall|i:int| 0 <= i < states.len()-1 ==>
+            #[trigger] staged(states[i],states[i+1],i as u64,next,copy,Ok::<_,E>(()))
+}
+
+/// Count only completed writes. An iterator error travels with its entry to
+/// the reader. The caller drains the gzip footer only after nonempty tar EOF.
+fn walk_tar<S,X,E,N,C>(initial:S, next:N, copy:C, empty:E, overflow:E) -> (out: Result<u64,E>)
+    where N: Fn(S) -> (S,Option<X>), C: Fn(X,u64) -> Result<(),E>,
+    requires forall|s:S| next.requires((s,)), forall|x:X,n:u64| copy.requires((x,n)),
+    ensures exists|states:Seq<S>| #[trigger] tar_prefix(initial,states,&next,&copy) &&
+        states.len() <= u64::MAX+1 && (
+            ((exists|end:S| #[trigger] next.ensures((states.last(),),(end,None::<X>))) &&
+                out == (if states.len() == 1 { Err::<u64,_>(empty) }
+                    else { Ok::<_,E>((states.len()-1) as u64) }))
+            || (out matches Err(e) && (
+                (exists|end:S| #[trigger] staged(states.last(),end,(states.len()-1) as u64,
+                    &next,&copy,Err::<(),_>(e)))
+                || (states.len()-1 == u64::MAX && e == overflow && exists|end:S|
+                    #[trigger] staged(states.last(),end,u64::MAX,&next,&copy,Ok::<_,E>(())))))),
+{
+    let mut cursor = initial;
+    let ghost states = seq![initial];
+    let mut count = 0u64;
+    loop
+        invariant states.len() == count+1, states.last() == cursor,
+            tar_prefix(initial,states,&next,&copy),
+            forall|s:S| next.requires((s,)), forall|x:X,n:u64| copy.requires((x,n)),
+        decreases u64::MAX-count,
+    {
+        let (end,item) = next(cursor);
+        assert(next.ensures((cursor,),(end,item)));
+        let entry = match item {
+            None => return if count == 0 { Err(empty) } else { Ok(count) },
+            Some(x) => x,
+        };
+        let result = copy(entry,count);
+        assert(copy.ensures((entry,count),result));
+        assert(staged(cursor,end,count,&next,&copy,result));
+        result?;
+        if count == u64::MAX { return Err(overflow); }
+        proof {
+            let old = states;
+            states = states.push(end);
+            assert forall|i:int| 0 <= i < states.len()-1 implies
+                #[trigger] staged(states[i],states[i+1],i as u64,&next,&copy,Ok::<_,E>(())) by {
+                if i < old.len()-1 {
+                    assert(staged(old[i],old[i+1],i as u64,&next,&copy,Ok::<_,E>(())));
+                }
+            }
+        }
+        cursor = end;
+        count += 1;
+    }
+}
+
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -150,64 +447,62 @@ mod native {
 
     type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-    // verus-boundary 1f9c40aea67fd1081e1aed29f374066dc23b7a7dfac6d3f94a85f75c3c4bde59 Check native slash-separated path components after accepts_relative validation.
+    // verus-boundary e0f6aef93ed656a251c390cfec630051e3a4189fdad4f1921f1cdeb19a58779d Project the host-relative spelling and bytes into canonical and render the rejected name.
     pub(crate) fn admit_name(path: &str) -> Result<()> {
         relative_path(path)?;
-        if path.split('/').any(|part| part.is_empty() || part == ".") {
-            return Err(format!("non-canonical archive path: {path:?}").into());
-        }
+        super::require(super::canonical(path.as_bytes()), || {
+            format!("non-canonical archive path: {path:?}")
+        })?;
         Ok(())
     }
 
-    // verus-boundary 6b64bc0eac7c73531dbeb870a1e7811e395d7628dd7c992bb41626595d4c838b Feed the request into fingerprint, then check the native path and group indexes for duplicate or colliding names.
+    // verus-boundary 1814cc836185e825c09d8eeb8fab0ba4d3f6a815d573379491641498ce9f5936 Supply request fields, ordered set insertions and slash-prefix lookups to the verified walks.
     fn validate(request: &Request) -> Result<()> {
-        if !super::fingerprint(request.fingerprint.as_bytes()) {
-            return Err("expected a lowercase SHA-256 fingerprint".into());
-        }
+        super::check_fingerprint(request.fingerprint.as_bytes())?;
         admit_name(&request.manifest_path)?;
-        let mut paths = BTreeSet::from([request.manifest_path.as_str()]);
-        let mut ids = BTreeSet::new();
-        if request.groups.is_empty() {
-            return Err("empty cache archive".into());
-        }
-        for group in &request.groups {
-            if group.id.is_empty() || !ids.insert(&group.id) {
-                return Err("empty or duplicate group id".into());
-            }
-            for name in &group.paths {
-                admit_name(name)?;
-                if !paths.insert(name) {
-                    return Err(format!("duplicate archive entry: {name}").into());
-                }
-            }
-        }
-        for path in &paths {
-            for (slash, _) in path.match_indices('/') {
-                if paths.contains(&path[..slash]) {
-                    return Err(format!("regular archive entry is also a directory: {path}").into());
-                }
-            }
-        }
+        super::group_count(request.groups.len())?;
+        let initial = (
+            BTreeSet::from([request.manifest_path.as_str()]),
+            BTreeSet::new(),
+        );
+        let (paths, _) = super::ordered(
+            initial,
+            &request.groups,
+            |(paths, mut ids), group, _| -> Result<_> {
+                super::group_id(group.id.is_empty(), || ids.insert(group.id.as_str()))?;
+                let paths =
+                    super::ordered(paths, &group.paths, |mut index, name, _| -> Result<_> {
+                        admit_name(name)?;
+                        super::require(index.insert(name.as_str()), || {
+                            format!("duplicate archive entry: {name}")
+                        })?;
+                        Ok(index)
+                    })?;
+                Ok((paths, ids))
+            },
+        )?;
+        // Test collisions only after the full set is known, in the original lexical order.
+        let sorted: Vec<_> = paths.iter().copied().collect();
+        super::ordered((), &sorted, |(), path, _| {
+            super::require(
+                super::no_file_parent(path.as_bytes(), |slash| paths.contains(&path[..slash])),
+                || format!("regular archive entry is also a directory: {path}"),
+            )
+        })?;
         Ok(())
     }
 
-    // verus-boundary 74aef3c1f2d686f43d68f37c5e6c6a202163b1a9aa3cfa73a7359b43366d310b Walk the native descriptor tree via openat with no-follow flags.
+    // verus-boundary 17eaac1234e4e74738e01984be4286e00c42779ba4f3f5522bea001ad29b0edc Supply split components and no-follow directory and leaf flags to ordered and component_flags.
     pub(crate) fn open_member(root: &File, name: &str) -> Result<File> {
-        let mut dir = root.try_clone()?;
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let mut parts = name.split('/').peekable();
-        while let Some(part) = parts.next() {
-            let mode = if parts.peek().is_some() {
-                flags | OFlags::DIRECTORY
-            } else {
-                flags
-            };
-            dir = File::from(openat(&dir, part, mode, Mode::empty())?);
-        }
-        Ok(dir)
+        let parts: Vec<_> = name.split('/').collect();
+        super::ordered(root.try_clone()?, &parts, |dir, part, more| {
+            let mode = super::component_flags(more, flags | OFlags::DIRECTORY, flags);
+            Ok(File::from(openat(&dir, *part, mode, Mode::empty())?))
+        })
     }
 
-    // verus-boundary d8d0b15d0b8d595696670e2564d47544a8b9d37b376552210cb8dafa8d5ccabc Read native device, inode, timestamps and lengths for complete_member.
+    // verus-boundary d8d0b15d0b8d595696670e2564d47544a8b9d37b376552210cb8dafa8d5ccabc Project device, inode and nanosecond timestamps for same_input in tar and record snapshots.
     pub(crate) fn identity(file: &Metadata) -> (u64, u64, i64, i64, i64, i64) {
         (
             file.dev(),
@@ -231,13 +526,13 @@ mod native {
         header
     }
 
-    // verus-boundary f53b17bc6e777ec3391892393b914f0cfd66c6f4578b22c4f0f3bee08d876df6 Stream a regular file and supply its before and after metadata to complete_member.
+    // verus-boundary 8e14b5b665630424af73c6c5e26f6b4a3a94b8565490765874ae2ef36ccde7a5 Provide file metadata, bounded tar copy and remaining bytes to require, same_input and complete_member.
     fn append<W: Write>(tar: &mut Builder<W>, root: &File, name: &str) -> Result<()> {
         let input = open_member(root, name)?;
         let before = input.metadata()?;
-        if !before.is_file() {
-            return Err(format!("expected regular cache file: {name}").into());
-        }
+        super::require(before.is_file(), || {
+            format!("expected regular cache file: {name}")
+        })?;
         let mut stream = input.take(before.len());
         tar.append_data(
             &mut header(before.len(), before.mode() & 0o777),
@@ -245,18 +540,19 @@ mod native {
             &mut stream,
         )?;
         let after = stream.get_ref().metadata()?;
-        if !complete_member(
-            before.len(),
-            stream.limit(),
-            after.len(),
-            identity(&before) == identity(&after),
-        ) {
-            return Err(format!("file changed while packing: {name}").into());
-        }
+        super::require(
+            complete_member(
+                before.len(),
+                stream.limit(),
+                after.len(),
+                super::same_input(identity(&before), identity(&after)),
+            ),
+            || format!("file changed while packing: {name}"),
+        )?;
         Ok(())
     }
 
-    // verus-boundary a185d2d3009b8de12af6214cc9af7c18768896a74f252d7b55f491a704095b9a Stream manifest and selected group files through the tar and gzip encoders.
+    // verus-boundary 63e7c7d25bb76176149a110933414fe3f41403289d27198207c0a3e2e24f6c86 Supply tar appends and flushed positions to ordered and group_size and finish the native streams.
     fn write_groups(
         request: &Request,
         root: &File,
@@ -274,26 +570,26 @@ mod native {
             manifest,
         )?;
         tar.get_mut().flush()?;
-        let mut position = tar.get_mut().get_mut().stream_position()?;
-        let mut sizes = BTreeMap::new();
-        for group in &request.groups {
-            for name in &group.paths {
-                append(&mut tar, root, name)?;
-            }
-            tar.get_mut().flush()?;
-            let end = tar.get_mut().get_mut().stream_position()?;
-            sizes.insert(
-                group.id.clone(),
-                end.checked_sub(position)
-                    .ok_or("archive position moved backwards")?,
-            );
-            position = end;
-        }
+        let start = tar.get_mut().get_mut().stream_position()?;
+        let (_, _, sizes) = super::ordered(
+            (&mut tar, start, BTreeMap::new()),
+            &request.groups,
+            |(tar, position, mut sizes), group, _| -> Result<_> {
+                let tar = super::ordered(tar, &group.paths, |tar, name, _| -> Result<_> {
+                    append(tar, root, name)?;
+                    Ok(tar)
+                })?;
+                tar.get_mut().flush()?;
+                let end = tar.get_mut().get_mut().stream_position()?;
+                sizes.insert(group.id.clone(), super::group_size(position, end)?);
+                Ok((tar, end, sizes))
+            },
+        )?;
         tar.into_inner()?.finish()?.flush()?;
         Ok(sizes)
     }
 
-    // verus-boundary 983b06e91a6eab5b2d8e776d4844a938101132450c0ffa4a4689eee970b2a06a Provide the temporary file and destination rename to publish_archive.
+    // verus-boundary e0087ba94465d244f898c14f492130c9837d5aac20dea9ea6e835e929255627e Gate the native digest and receipt on a completed writer and persist only after successful identification.
     fn pack(root: &Path, output: &Path, request: Request) -> Result<String> {
         validate(&request)?;
         let dir = File::from(open(
@@ -306,7 +602,8 @@ mod native {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let mut temp = NamedTempFile::new_in(parent)?;
-        let ready = write_groups(&request, &dir, temp.as_file_mut()).and_then(|groups| {
+        let written = write_groups(&request, &dir, temp.as_file_mut());
+        let ready = publish_archive(written, |groups| {
             let (sha256, bytes) = file_identity(temp.path())?;
             let receipt = serde_json::json!({"sha256":sha256, "bytes":bytes, "group_sizes":groups});
             Ok((temp, format!("{receipt}\n")))
@@ -326,61 +623,55 @@ mod native {
         manifest_max_bytes: u64,
     }
 
-    // verus-boundary 6e3160ba958c1e9d5419c7c48cb8c9aeddf01f6fd9e7de3cb784fcc89f29636e Read tar headers into member, perform exclusive writes and consume the gzip footer.
+    // verus-boundary 9b486a53b5134faf17e04fb14e6ee412b00d02fe2787e68fd555c02d6c1d00f3 Supply native tar entries, exclusive copies and footer draining to walk_tar, stage_member and exact_copy.
     fn stage_files(archive: &mut File, directory: &Path, request: &UnpackRequest) -> Result<u64> {
         archive.rewind()?;
         let mut decoder = flate2::read::GzDecoder::new(archive);
         let mut tar = tar::Archive::new(&mut decoder);
-        let mut count: u64 = 0;
-        for entry in tar.entries()? {
-            let mut entry = entry?;
-            let name = std::str::from_utf8(&entry.path_bytes())?.to_owned();
-            admit_name(&name)?;
-            let regular = entry.header().entry_type() == tar::EntryType::Regular;
-            let size = entry.size();
-            match super::member(
-                count,
-                name == request.manifest_path,
-                regular,
-                size,
-                request.manifest_max_bytes,
-            ) {
-                super::Member::InvalidManifest => {
-                    return Err("missing or invalid cache archive manifest".into());
-                }
-                super::Member::InvalidType => {
-                    return Err(format!("unexpected archive member type: {name}").into());
-                }
-                super::Member::Accept => {}
-            }
-            let output = directory.join(name);
-            fs::create_dir_all(output.parent().ok_or("missing archive member directory")?)?;
-            let mut file = File::create_new(output)?;
-            if io::copy(&mut entry, &mut file)? != size {
-                return Err("incomplete cache archive member".into());
-            }
-            file.set_permissions(fs::Permissions::from_mode(entry.header().mode()? & 0o777))?;
-            count = count
-                .checked_add(1)
-                .ok_or("archive member count overflow")?;
-        }
-        if count == 0 {
-            return Err("empty cache archive".into());
-        }
+        let staged = super::walk_tar(
+            tar.entries()?,
+            |mut entries| {
+                let entry = entries.next();
+                (entries, entry)
+            },
+            |entry, count| -> Result<()> {
+                let mut entry = entry?;
+                let name = std::str::from_utf8(&entry.path_bytes())?.to_owned();
+                admit_name(&name)?;
+                let size = entry.size();
+                super::stage_member(
+                    count,
+                    name == request.manifest_path,
+                    entry.header().entry_type() == tar::EntryType::Regular,
+                    size,
+                    request.manifest_max_bytes,
+                    || "missing or invalid cache archive manifest".to_owned(),
+                    || format!("unexpected archive member type: {name}"),
+                )?;
+                let output = directory.join(name);
+                fs::create_dir_all(output.parent().ok_or("missing archive member directory")?)?;
+                let mut file = File::create_new(output)?;
+                super::exact_copy(io::copy(&mut entry, &mut file)?, size)?;
+                file.set_permissions(fs::Permissions::from_mode(entry.header().mode()? & 0o777))?;
+                Ok(())
+            },
+            "empty cache archive".into(),
+            "archive member count overflow".into(),
+        );
         // The tar terminator can precede the gzip footer.
-        io::copy(&mut decoder, &mut io::sink())?;
-        Ok(count)
+        publish_archive(staged, |count| {
+            io::copy(&mut decoder, &mut io::sink())?;
+            Ok(count)
+        })
     }
 
-    // verus-boundary 7a54b6b19e9a06104627df6e4ea89d59c5c35ee467d7e0e4369ee5371150f780 Verify the captured archive bytes and supply staged files to publish_archive.
+    // verus-boundary e49b2a789c6e494e4be8d9e88e2c9221ccc1e8ed062e6b960b584bc7a793afa5 Observe file length, bounded capture, tail and digest for authenticate and publish the completed stage exclusively.
     fn unpack(input: &Path, output: &Path, request: UnpackRequest) -> Result<String> {
         admit_name(&request.manifest_path)?;
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let mut file = File::from(open(input, flags, Mode::empty())?);
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() != request.bytes {
-            return Err("cache archive length differs".into());
-        }
+        super::archive_length(meta.is_file(), meta.len(), request.bytes)?;
         let parent = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -388,12 +679,13 @@ mod native {
         // Capture and authenticate the same bytes the tar reader will consume.
         let mut captured = NamedTempFile::new_in(parent)?;
         let copied = io::copy(&mut (&mut file).take(request.bytes), captured.as_file_mut())?;
-        if copied != request.bytes
-            || file.read(&mut [0; 1])? != 0
-            || file_identity(captured.path())?.0 != request.sha256
-        {
-            return Err("cache archive digest or length differs".into());
-        }
+        super::authenticate(
+            copied,
+            request.bytes,
+            || -> Result<_> { Ok(file.read(&mut [0; 1])?) },
+            || Ok(file_identity(captured.path())?.0 == request.sha256),
+            "cache archive digest or length differs".into(),
+        )?;
         let stage = tempfile::tempdir_in(parent)?;
         let ready =
             stage_files(captured.as_file_mut(), stage.path(), &request).map(|count| (stage, count));
@@ -670,14 +962,9 @@ mod native {
         )
     }
 
-    // verus-boundary 0515404b427645d07e7c472c0a0bf241548e597d28046c4e6534c1e9b085c651 Decode native argument paths and stdin into the unpack request.
+    // verus-boundary 9e5332543114f0ee05cef848d6548f931439f5ef057cefac6a440d2e1c109819 Decode stdin and convert paths after archive_args admits the unpack command.
     pub(super) fn unpack_command(args: &[String]) -> Result<String> {
-        let [archive, source, dest, output] = args else {
-            return Err("expected unpack-files --archive ARCHIVE --output DIRECTORY".into());
-        };
-        if archive != "--archive" || dest != "--output" {
-            return Err("expected unpack-files --archive ARCHIVE --output DIRECTORY".into());
-        }
+        let (source, output) = super::archive_args(args, true)?;
         unpack(
             Path::new(source),
             Path::new(output),
@@ -685,16 +972,11 @@ mod native {
         )
     }
 
-    // verus-boundary d8c593b3a61c0edd18cbc26aba332c8ae4277128a27ce2f421ef2e432670fcf5 Decode native argument paths and stdin into the pack request.
+    // verus-boundary 6de93f4892954e09fa5b4267aabbf4d71e667b3634bf2e38888d8c68c18a40f7 Decode stdin and convert paths after archive_args admits the pack command.
     pub(super) fn dispatch(args: &[String]) -> Result<String> {
-        let [host, root, destination, output] = args else {
-            return Err("expected pack-files --host-root DIR --output ARCHIVE".into());
-        };
-        if host != "--host-root" || destination != "--output" {
-            return Err("expected pack-files --host-root DIR --output ARCHIVE".into());
-        }
+        let (source, output) = super::archive_args(args, false)?;
         pack(
-            Path::new(root),
+            Path::new(source),
             Path::new(output),
             serde_json::from_reader(io::stdin().lock())?,
         )

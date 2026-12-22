@@ -426,7 +426,7 @@ mod native {
         max_bytes: u64,
     }
 
-    // verus-boundary 07bcbd5dfde652dd0b81ceb9e0e1c19eb0f5f25f93852a475fb38ff38b7c97e9 Supply descriptor metadata, bounded reads, writes, hashing and permissions to snapshot_length, walk_bytes and finish_snapshot.
+    // verus-boundary c6e75bc01f608dd982dd92bc85b08475dea7892c95f72f6d40f4cf1325b429d4 Supply descriptor metadata, bounded reads, writes, hashing and permissions to snapshot_length, walk_bytes and finish_snapshot.
     fn snapshot(
         root: &File,
         record: &Record,
@@ -459,7 +459,7 @@ mod native {
         super::finish_snapshot(
             size,
             after.len(),
-            identity(&before) == identity(&after),
+            crate::archive::same_input(identity(&before), identity(&after)),
             record.sha256.as_deref(),
             || hex::encode(digest.finalize()),
         )?;
@@ -534,7 +534,7 @@ mod native {
         Ok(())
     }
 
-    // verus-boundary 9ccc1704d9bd0ce0b9d3119be4a74ff0deeb5c161a8f7dbf875c59788352f24e Decode stdin, open the private directory and project snapshot and merge_record results through consume and stage_receipt.
+    // verus-boundary 6c503338223f22221ff2d654a958bc32f0cd4412f2bda5dbe452f4abb3f1a62e Decode stdin, open the private directory and project snapshot and merge_record results through consume and stage_receipt.
     pub(super) fn stage(args: &[String]) -> Result<String> {
         let (root, parent) = super::record_args(args, super::Request::Stage)?;
         let spec: Stage = serde_json::from_reader(io::stdin().lock())?;
@@ -577,7 +577,7 @@ mod native {
                 let receipt = json!({"path":dir.path(),"records":kept,"bytes":index.total})
                     .to_string()
                     + "\n";
-                dir.keep();
+                let _ = dir.keep();
                 Ok(receipt)
             })
         })
@@ -600,7 +600,7 @@ mod native {
         rejected: Vec<serde_json::Value>,
     }
 
-    // verus-boundary 3d2efea4fcd106e0fd35c2a982cd25168c99f1ab04fff6b1ad9b431be6e115d7 Project ordered JSON batches and native snapshots into consume and apply_batch. Supply names, sizes and diagnostics for the receipt.
+    // verus-boundary bc36c821dcae2179b5688da021cc50146588c54c3759092ddf2a3e5b86d93383 Project ordered JSON batches and native snapshots into consume and apply_batch. Supply names, sizes and diagnostics for the receipt.
     pub(super) fn combine(args: &[String]) -> Result<String> {
         let (root, parent) = super::record_args(args, super::Request::Combine)?;
         let spec: Batches = serde_json::from_reader(io::stdin().lock())?;
@@ -692,7 +692,7 @@ mod native {
             })
             .collect::<Vec<_>>();
         let receipt=json!({"path":dir.path(),"records":live,"bytes":index.total,"conflicts":index.names.len()-live,"first_seen":first_seen,"rejected":rejected}).to_string()+"\n";
-        dir.keep();
+        let _ = dir.keep();
         Ok(receipt)
     }
 }
