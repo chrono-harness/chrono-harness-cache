@@ -1871,3 +1871,238 @@ fn only_an_advertised_prefix_allows_a_different_source_key() {
         );
     }
 }
+
+#[cfg(not(verus_keep_ghost))]
+fn compatible_step(prepared: &Value) -> Value {
+    let prefix = prepared["caches"]["project"]["restore_keys"][0]
+        .as_str()
+        .unwrap();
+    json!({"outcome":"success","outputs":{"cache-matched-key":format!("{prefix}older")}})
+}
+
+#[test]
+#[cfg(all(unix, not(verus_keep_ghost)))]
+fn refresh_counts_only_physical_nodes_and_reports_distinct_paths_in_order() {
+    use std::time::{Duration, SystemTime};
+    let (host, mut config, _) = recovery_host();
+    let root = host.path();
+    config["inputs"]["settings"] = json!({"kind":"json-value","path":"settings","pointer":"/key"});
+    config["inputs"]["again"] = config["inputs"]["source"].clone();
+    config["inputs"]["skip"] = json!({"kind":"literal","value":"no file"});
+    config["caches"]["project"]["source_inputs"] = json!(["source", "again", "skip", "settings"]);
+    config["caches"]["project"]["refresh_sources"] = json!(true);
+    config["artifacts"]["absent"] = json!({"owner":"project","path":"out/missing"});
+    config["caches"]["project"]["artifacts"] = json!(["target", "absent"]);
+    fs::write(root.join("settings"), br#"{"key":7}"#).unwrap();
+    let plan = save_rebuilt_plan(root, &config);
+    let tree = root.join("out/project");
+    fs::create_dir(tree.join("nested")).unwrap();
+    fs::write(tree.join("nested/object"), b"object").unwrap();
+    std::os::unix::fs::symlink("../other", tree.join("link")).unwrap();
+    let now = SystemTime::now();
+    let stamp = |seconds| now + Duration::from_secs(seconds);
+    for (path, time) in [
+        ("out/project/nested/object", stamp(3600)),
+        ("out/other/keep", stamp(10800)),
+        ("source", stamp(7200)),
+        ("settings", SystemTime::UNIX_EPOCH + Duration::from_secs(1)),
+    ] {
+        fs::File::open(root.join(path))
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+    let modified = |path: &str| fs::metadata(root.join(path)).unwrap().modified().unwrap();
+    let source = modified("source");
+    let steps = json!({"cache_0_restore":compatible_step(&plan)});
+    let output = recover(root, &steps);
+    assert!(output.status.success(), "{output:?}");
+    let report = result(root);
+    let cache = &report["caches"]["project"];
+    let refresh = &cache["source_freshness"];
+    assert_eq!(cache["status"], "source-times-refreshed");
+    assert_eq!(refresh["status"], "refreshed");
+    assert_eq!(refresh["artifact_nodes"], 5);
+    assert_eq!(refresh["source_files"], 2);
+    assert_eq!(
+        refresh["sources"],
+        json!([
+            {"path":"settings","status":"updated"},
+            {"path":"source","status":"already-newer"}
+        ])
+    );
+    assert!(modified("settings") > modified("out/project/nested/object"));
+    assert_eq!(modified("source"), source);
+    assert!(!root.join("out/missing").exists());
+    assert_eq!(fs::read(root.join("settings")).unwrap(), br#"{"key":7}"#);
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn refresh_preflights_raw_json_and_stops_at_the_first_source_error() {
+    use std::time::{Duration, SystemTime};
+    for fault in ["json", "directory", "empty"] {
+        let (host, mut config, _) = recovery_host();
+        let root = host.path();
+        let settings = root.join("settings");
+        fs::write(&settings, br#"{"key":7,"other":1}"#).unwrap();
+        config["inputs"]["settings"] =
+            json!({"kind":"json-value","path":"settings","pointer":"/key"});
+        config["inputs"]["only"] = json!({"kind":"literal","value":"not a file"});
+        config["caches"]["project"]["source_inputs"] = if fault == "empty" {
+            json!(["only"])
+        } else {
+            json!(["source", "settings"])
+        };
+        let prepared = adopt_source_refresh(root, &mut config);
+        let source = root.join("source");
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        fs::File::open(&source).unwrap().set_modified(old).unwrap();
+        let error = match fault {
+            "json" => {
+                // Neither the selected value nor file length changes.
+                fs::write(&settings, br#"{"key":7,"other":2}"#).unwrap();
+                fs::write(&source, b"changed too").unwrap();
+                "E_CACHE_FRESHNESS: current input differs from original plan: settings"
+            }
+            "directory" => {
+                fs::remove_file(&settings).unwrap();
+                fs::create_dir(&settings).unwrap();
+                "E_CACHE_FRESHNESS: input is not a regular file: settings"
+            }
+            _ => "E_CACHE_FRESHNESS: source refresh needs declared file inputs",
+        };
+        let before = fs::metadata(&source).unwrap().modified().unwrap();
+        let steps = json!({"cache_0_restore":compatible_step(&prepared)});
+        refused_recovery(root, &steps, error);
+        let report = result(root);
+        assert_eq!(report["status"], "failed");
+        assert_eq!(report["error"], error);
+        assert!(
+            report["caches"]["project"]
+                .get("source_freshness")
+                .is_none()
+        );
+        assert_eq!(fs::metadata(&source).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            fs::read(root.join("out/project/partial")).unwrap(),
+            b"partial archive"
+        );
+        assert!(
+            !root
+                .join(".chrono-harness/state/restore/recovery-intent.json")
+                .exists()
+        );
+    }
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn refresh_failure_keeps_the_applied_prefix_and_does_not_replay_writes() {
+    use std::time::{Duration, SystemTime};
+    let (host, mut config, _) = recovery_host();
+    let root = host.path();
+    // The second source is a file in the other registered cache. Its failed
+    // restore removes it after preflight and before the first refresh pass.
+    config["caches"]["other"]["consumers"] = json!(["check.other", "check.one"]);
+    config["caches"]["other"]["source_inputs"] = json!(["source"]);
+    fs::write(
+        root.join(".chrono-harness/operations.json"),
+        br#"{"build":["build.project","build.other"],"other":"build.other"}"#,
+    )
+    .unwrap();
+    config["inputs"]["middle"] =
+        json!({"kind":"file","presence":"present","path":"out/other/keep"});
+    config["inputs"]["first"] = json!({"kind":"file","presence":"present","path":"a"});
+    config["caches"]["project"]["source_inputs"] = json!(["source", "middle", "first"]);
+    fs::write(root.join("a"), b"first").unwrap();
+    let prepared = adopt_source_refresh(root, &mut config);
+    let steps = json!({"cache_0_restore":{"outcome":"failure"},
+                       "cache_1_restore":compatible_step(&prepared)});
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    for name in ["a", "source"] {
+        fs::File::open(root.join(name))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+    refused_recovery(root, &steps, "out/other/keep");
+    let report = result(root);
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["caches"]["other"]["status"], "discarded");
+    let project = &report["caches"]["project"];
+    assert_eq!(project["status"], "not-required");
+    let refresh = &project["source_freshness"];
+    assert_eq!(refresh["source_files"], 3);
+    assert_eq!(refresh["status"], "failed");
+    assert_eq!(
+        refresh["sources"],
+        json!([
+            {"path":"a","status":"updated"},
+            {"path":"out/other/keep","status":"failed","error":report["error"]}
+        ])
+    );
+    assert!(refresh["apply_elapsed_micros"].is_u64());
+    assert!(!root.join("out/other").exists());
+    assert!(fs::metadata(root.join("a")).unwrap().modified().unwrap() > old);
+    assert_eq!(
+        fs::metadata(root.join("source"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        old
+    );
+    fs::File::open(root.join("a"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    refused_recovery(root, &steps, "previous attempt failed");
+    assert_eq!(result(root), report);
+    assert_eq!(
+        fs::metadata(root.join("a")).unwrap().modified().unwrap(),
+        old
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn compatible_refresh_requires_a_matching_producer_manifest_when_enabled() {
+    use std::time::{Duration, SystemTime};
+    for intact in [true, false] {
+        let (host, mut config, _) = verified_host();
+        let root = host.path();
+        let previous = adopt_source_refresh(root, &mut config);
+        let sealed = seal(root, &json!({"work":{"outcome":"success"}}));
+        assert!(sealed.status.success(), "{sealed:?}");
+        let source = root.join("source");
+        fs::write(&source, b"source-two").unwrap();
+        let current = save_rebuilt_plan(root, &config);
+        let old_key = &previous["caches"]["project"]["key"];
+        assert_ne!(*old_key, current["caches"]["project"]["key"]);
+        let steps = json!({"cache_0_restore":{"outcome":"success","outputs":{"cache-matched-key":old_key}}});
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        fs::File::open(&source).unwrap().set_modified(old).unwrap();
+        let artifact = root.join("out/project/partial");
+        if !intact {
+            fs::write(&artifact, b"different bytes").unwrap();
+        }
+        let output = recover(root, &steps);
+        assert!(output.status.success(), "{output:?}");
+        let report = result(root);
+        let cache = &report["caches"]["project"];
+        assert_eq!(cache["reason"], "compatible");
+        let actual = fs::metadata(&source).unwrap().modified().unwrap();
+        if intact {
+            assert_eq!(cache["verification"]["status"], "matched");
+            assert_eq!(cache["status"], "source-times-refreshed");
+            assert!(actual > fs::metadata(artifact).unwrap().modified().unwrap());
+        } else {
+            assert_ne!(cache["verification"]["status"], "matched");
+            assert_eq!(cache["status"], "discarded");
+            assert!(cache.get("source_freshness").is_none());
+            assert!(!artifact.exists());
+            assert_eq!(actual, old);
+        }
+        assert_eq!(fs::read(source).unwrap(), b"source-two");
+    }
+}
