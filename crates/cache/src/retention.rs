@@ -33,6 +33,34 @@ pub fn command_limits(program: &[u8], timeout: u64, limit: usize) -> (ok: bool)
     program.len() > 0 && command_field(program, false) && timeout > 0 && limit > 0 && limit <= 67_108_864
 }
 
+/// Only open the target returned for this member length. A failed write
+/// cannot be turned into a successful receipt by a subsequent sync.
+pub fn write_reserved<T, H, E, R, O, W, Y>(bytes: &[u8], reserve: R, open: O, write: W, sync: Y)
+    -> (out: Result<(), E>)
+    where R: FnOnce(usize) -> Result<T, E>, O: FnOnce(T) -> Result<H, E>,
+          W: FnOnce(H, &[u8]) -> Result<H, E>, Y: FnOnce(H) -> Result<(), E>,
+    requires reserve.requires((bytes.len(),)), forall|t: T| open.requires((t,)),
+        forall|h: H| write.requires((h, bytes)), forall|h: H| sync.requires((h,)),
+    ensures exists|reservation: Result<T, E>| #[trigger] reserve.ensures((bytes.len(),), reservation)
+        && match reservation {
+            Err(error) => out == Err::<(), E>(error),
+            Ok(target) => exists|opened: Result<H, E>| #[trigger] open.ensures((target,), opened)
+                && match opened {
+                    Err(error) => out == Err::<(), E>(error),
+                    Ok(file) => exists|written: Result<H, E>| #[trigger] write.ensures((file, bytes), written)
+                        && match written {
+                            Err(error) => out == Err::<(), E>(error),
+                            Ok(handle) => sync.ensures((handle,), out),
+                        },
+                },
+        },
+{
+    let target = reserve(bytes.len())?;
+    let file = open(target)?;
+    let written = write(file, bytes)?;
+    sync(written)
+}
+
 pub enum ProgramPath { Absolute, Relative, Search }
 
 pub fn program_path(absolute: bool, slash: bool) -> (kind: ProgramPath)
@@ -353,20 +381,30 @@ impl Publication {
     pub fn create_directory(&self, path: &Path) -> Result<(), String> {
         self.session.query(json!({"operation":"create-directory-member","path":self.relative,"name":path.strip_prefix(&self.dir).map_err(|e|e.to_string())?}))
     }
-    // verus-boundary 6edb5bde1f5beb3529f5c633db0aea043ffad7e7938fabd7460521322fd42114 Reserve the member with the owner, exclusively create the file, write it and sync its bytes.
+    // verus-boundary 8d289742775f05621337c864bba699d1bdd6849ee0a55f5e3264cffbec418ce5 Bind write_reserved to the owner target, exclusive file creation, write_all and sync_all.
     pub fn write_file(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
-        let target: PathBuf = self.session.query(
-            json!({"operation":"reserve-directory-file","path":self.relative,
-            "name":path.strip_prefix(&self.dir).map_err(|e|e.to_string())?,"length":bytes.len()}),
-        )?;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(target)
-            .map_err(|e| e.to_string())?;
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| e.to_string())
+        let name = path.strip_prefix(&self.dir).map_err(|e| e.to_string())?;
+        write_reserved(
+            bytes,
+            |length| {
+                self.session.query::<PathBuf>(json!({
+                    "operation":"reserve-directory-file","path":self.relative,"name":name,"length":length
+                }))
+            },
+            |target| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)
+                    .map_err(|e| e.to_string())
+            },
+            |mut file, raw| {
+                file.write_all(raw)
+                    .map(|()| file)
+                    .map_err(|e| e.to_string())
+            },
+            |file| file.sync_all().map_err(|e| e.to_string()),
+        )
     }
     // verus-boundary dd72187770fafa1c15ac6311e8faf8cf0dd6570a232a23467606906081510c3c Deliver the directory outcome over the native owner protocol.
     pub fn complete_sealed(self, outcome: Value) -> Result<(), String> {

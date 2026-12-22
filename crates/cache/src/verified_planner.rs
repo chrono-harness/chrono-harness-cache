@@ -40,7 +40,7 @@ pub mod retention_service;
 pub mod retention_service {
     pub use crate::retention::{
         ProgramPath, command_field, command_limits, complete_response, limits_adopted,
-        program_path, retain_session,
+        program_path, retain_session, write_reserved,
     };
 }
 
@@ -64,7 +64,7 @@ pub use crate::attempt::{
     cache_attempt_failure_fragments, cache_publication_error_fragments, confirmed_probe,
     existing_attempt, finalize_cache_attempt, publish_cache_plan, read_attempt_result,
     record_cache_attempt, release_cache_plan, release_custody, replay_attempt,
-    replay_cache_attempt, replay_cache_result, same_attempt,
+    replay_cache_attempt, replay_cache_result, same_attempt, start_cache_attempt,
 };
 #[cfg(not(verus_keep_ghost))]
 pub use crate::recovery::{
@@ -81,7 +81,7 @@ pub use attempt::{
     cache_attempt_failure_fragments, cache_publication_error_fragments, confirmed_probe,
     existing_attempt, finalize_cache_attempt, publish_cache_plan, read_attempt_result,
     record_cache_attempt, release_cache_plan, release_custody, replay_attempt,
-    replay_cache_attempt, replay_cache_result, same_attempt,
+    replay_cache_attempt, replay_cache_result, same_attempt, start_cache_attempt,
 };
 #[cfg(verus_keep_ghost)]
 pub use attempt::{
@@ -96,9 +96,9 @@ pub use recovery_source::*;
 #[path = "probe.rs"]
 mod probe_source;
 #[cfg(not(verus_keep_ghost))]
-pub use crate::probe::{ProbeError, admit_probe};
+pub use crate::probe::{ProbeError, admit_probe, dispatch_probe};
 #[cfg(verus_keep_ghost)]
-pub use probe_source::{ProbeError, admit_probe};
+pub use probe_source::{ProbeError, admit_probe, dispatch_probe};
 
 #[path = "verified_text.rs"]
 pub mod text;

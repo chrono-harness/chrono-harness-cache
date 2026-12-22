@@ -77,6 +77,208 @@ mod behavior {
     use super::super::*;
 
     #[test]
+    fn new_attempt_preserves_the_first_error_and_records_failed_probes() {
+        use super::policy::start_cache_attempt;
+        use std::cell::RefCell;
+        let stages = ["digest", "start", "begin", "write", "inputs", "finish"];
+        for stop in [
+            "admission",
+            "retired",
+            "digest",
+            "start",
+            "begin",
+            "write",
+            "inputs",
+            "finish",
+            "unknown",
+            "ok",
+        ] {
+            let seen = RefCell::new(Vec::new());
+            let step = |name: &'static str| {
+                seen.borrow_mut().push(name);
+                if name == stop {
+                    Err(name.to_owned())
+                } else {
+                    Ok(())
+                }
+            };
+            let admission = match stop {
+                "admission" => Err(stop.to_owned()),
+                "retired" => Ok(false),
+                _ => Ok(true),
+            };
+            let result = start_cache_attempt(
+                "attempt",
+                admission,
+                || step("digest").map(|()| "identity".to_owned()),
+                || step("start").map(|()| 41),
+                |hash| {
+                    assert_eq!(hash, "identity");
+                    step("begin").map(|()| 7)
+                },
+                |state, hash, time| {
+                    assert_eq!((state, hash.as_str(), time), (7, "identity", 41));
+                    (8, step("write"))
+                },
+                |state| {
+                    assert_eq!(state, 8);
+                    (9, stop == "unknown", step("inputs").map(|()| 17))
+                },
+                || step("finish").map(|()| 42),
+            );
+            match stop {
+                "admission" | "retired" => {
+                    assert!(seen.borrow().is_empty());
+                    let error = if stop == "retired" {
+                        "E_CACHE_ATTEMPT: original unavailable or released; no redispatch; original attempt"
+                    } else {
+                        stop
+                    };
+                    assert_eq!(result.unwrap_err(), error);
+                }
+                "inputs" | "unknown" | "ok" => {
+                    assert_eq!(*seen.borrow(), stages);
+                    let value = if stop == "inputs" {
+                        Err(stop.to_owned())
+                    } else {
+                        Ok(17)
+                    };
+                    assert_eq!(
+                        result.unwrap(),
+                        (9, "identity".into(), stop != "unknown", value, 42)
+                    );
+                }
+                _ => {
+                    let index = stages.iter().position(|name| *name == stop).unwrap();
+                    assert_eq!(*seen.borrow(), &stages[..=index]);
+                    assert_eq!(result.unwrap_err(), stop);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reserved_member_propagates_each_error_before_the_next_operation() {
+        use super::policy::retention_service::write_reserved;
+        use std::cell::RefCell;
+        let stages = ["reserve", "open", "write", "sync"];
+        for end in 0..=stages.len() {
+            let seen = RefCell::new(Vec::new());
+            let step = |index| {
+                seen.borrow_mut().push(stages[index]);
+                if index == end {
+                    Err(stages[index])
+                } else {
+                    Ok(())
+                }
+            };
+            let result = write_reserved(
+                b"\0x",
+                |length| {
+                    assert_eq!(length, 2);
+                    step(0).map(|()| "reserved")
+                },
+                |target| {
+                    assert_eq!(target, "reserved");
+                    step(1).map(|()| 23)
+                },
+                |file, raw| {
+                    assert_eq!(file, 23);
+                    assert_eq!(raw, b"\0x");
+                    step(2).map(|()| 24)
+                },
+                |file| {
+                    assert_eq!(file, 24);
+                    step(3)
+                },
+            );
+            assert_eq!(*seen.borrow(), &stages[..(end + 1).min(stages.len())]);
+            assert_eq!(result, stages.get(end).map_or(Ok(()), |name| Err(*name)));
+        }
+    }
+
+    #[test]
+    fn an_engine_error_after_a_recorded_invocation_counts_as_dispatched() {
+        let mut recorded = None;
+        let (invoked, result) = super::policy::dispatch_probe(
+            Ok(37),
+            |command| {
+                recorded = Some(*command);
+                Ok(())
+            },
+            |command| Err::<(), _>(command),
+        );
+        assert_eq!(recorded, Some(37));
+        assert!(invoked);
+        assert_eq!(result, Err(37));
+    }
+
+    #[test]
+    fn occupied_intent_invocation_and_result_stop_on_the_correct_side_of_dispatch() {
+        for member in [
+            "intent.json.writing",
+            "compiler/invocation.json.writing",
+            "result.json.writing",
+        ] {
+            let (root, mut config) = fixture();
+            let count = root.path().join("invocations");
+            probe_config(root.path(), &mut config, json!(["count", count]));
+            let output = ".chrono-harness/state/cache/conflict/plan.json";
+            let attempt = attempt_path(root.path(), output);
+            let conflict = root.path().join("occupied-members").join(member);
+            fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+            fs::write(&conflict, b"preserve").unwrap();
+            let run = invoke(root.path(), output);
+            assert_eq!(run.status.code(), Some(2), "{run:?}");
+            assert!(run.stdout.is_empty() && !root.path().join(output).exists());
+            assert_eq!(fs::read(attempt.join(member)).unwrap(), b"preserve");
+            let error = String::from_utf8_lossy(&run.stderr);
+            let owner = crate::cache_host::mock_inventory::Inventory::adopted(root.path())
+                .unwrap()
+                .unwrap();
+            let relative = attempt.strip_prefix(root.path()).unwrap().to_str().unwrap();
+            let status = owner
+                .producer_status("cache-probe-attempt", Some(relative))
+                .unwrap();
+            let row = &status["records"][0];
+            if member.starts_with("compiler/") {
+                let original = value(&attempt.join("compiler/error.json"));
+                assert_eq!(original["engine_invoked"], false);
+                assert_eq!(original["completion"], "not-dispatched");
+                assert!(error.contains("compiler/error.json"), "{error}");
+                assert!(!attempt.join("compiler/launch.json").exists());
+                assert_eq!(value(&attempt.join("result.json"))["terminal"], true);
+                assert_eq!(row["phase"], "released");
+                assert!(!count.exists());
+            } else {
+                assert_eq!(row["phase"], "publishing");
+                assert_eq!(row["outcome"]["completion"], "not-established");
+                assert!(row["role"].as_str().unwrap().starts_with("cache-plan:"));
+                assert!(!attempt.join("result.json").exists());
+                if member.starts_with("intent") {
+                    assert!(!attempt.join("intent.json").exists());
+                    assert!(!attempt.join("compiler").exists());
+                    assert!(!count.exists());
+                } else {
+                    assert!(error.contains("result publication"), "{error}");
+                    assert_eq!(fs::read(&count).unwrap(), b"x");
+                    assert_eq!(
+                        value(&attempt.join("compiler/process.json"))["exit_code"],
+                        0
+                    );
+                }
+                let retry = invoke(root.path(), output);
+                assert_eq!(retry.status.code(), Some(2));
+                assert!(String::from_utf8_lossy(&retry.stderr).contains("unknown original result"));
+                assert_eq!(count.exists(), member.starts_with("result"));
+                if count.exists() {
+                    assert_eq!(fs::read(&count).unwrap(), b"x");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn replay_reads_only_the_exact_request_and_preserves_the_first_error() {
         use super::policy::{existing_attempt, read_attempt_result};
         let blocked = || -> Result<Option<u8>, &str> { panic!("unexpected status") };
@@ -307,6 +509,57 @@ mod behavior {
     }
 
     #[test]
+    fn only_selected_commands_get_an_attempt_and_an_occupied_address_is_preserved() {
+        let (root, mut config) = fixture();
+        let count = root.path().join("invocations");
+        let file = config["inputs"]["compiler"].clone();
+        probe_config(root.path(), &mut config, json!(["count", count]));
+        let command = config["inputs"]["compiler"].clone();
+        config["inputs"]["compiler"] = file;
+        config["inputs"]["other"] = command.clone();
+        let output = ".chrono-harness/state/cache/named/plan.json";
+        let registration = root.path().join(".chrono-harness/cache.json");
+        fs::write(&registration, serde_json::to_vec(&config).unwrap()).unwrap();
+        let unselected = invoke(root.path(), ".chrono-harness/state/cache/plain/plan.json");
+        assert!(unselected.status.success(), "{unselected:?}");
+        assert!(!count.exists());
+        assert!(
+            !root
+                .path()
+                .join(".chrono-harness/state/cache-probes")
+                .exists()
+        );
+
+        config["inputs"]["source"] = command;
+        fs::write(&registration, serde_json::to_vec(&config).unwrap()).unwrap();
+        let occupied = attempt_path(root.path(), output);
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("keep"), b"original").unwrap();
+        let blocked = invoke(root.path(), output);
+        assert_eq!(blocked.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&blocked.stderr).contains("original unavailable or released")
+        );
+        assert!(blocked.stdout.is_empty() && !root.path().join(output).exists());
+        assert_eq!(fs::read(occupied.join("keep")).unwrap(), b"original");
+        assert!(!occupied.join("intent.json").exists() && !count.exists());
+
+        let first = plan(root.path(), &config, "check.one").unwrap();
+        let second = plan(root.path(), &config, "check.one").unwrap();
+        let original = |v: &Value| {
+            v["inputs"]["source"]["original"]["path"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_ne!(original(&first), original(&second));
+        for value in [&first, &second] {
+            assert!(root.path().join(original(value)).is_file());
+        }
+        assert_eq!(fs::read(&count).unwrap(), b"xx");
+    }
+
+    #[test]
     fn exact_plan_attempt_reentry_does_not_dispatch_another_probe() {
         let (root, mut config) = fixture();
         let count = root.path().join("invocations");
@@ -389,6 +642,21 @@ mod behavior {
             .producer_status("cache-probe-attempt", Some(relative))
             .unwrap();
         assert_eq!(status["records"][0]["phase"], "released", "{status}");
+        let intent = value(&attempt.join("intent.json"));
+        assert_eq!(intent["request"]["attempt"], relative);
+        assert_eq!(intent["request"]["plan_output"], output);
+        assert_eq!(intent["request"]["consumer"], "check.one");
+        assert_eq!(intent["completion"], "unknown");
+        assert!(intent["updated"].is_u64() && result["updated"].is_u64());
+        let request = intent["request_sha256"].as_str().unwrap();
+        assert_eq!(request.len(), 64);
+        assert_eq!(result["request_sha256"], request);
+        assert_eq!(
+            status["records"][0]["outcome"],
+            json!({
+                "request_sha256": request, "completion":"confirmed", "result":"result.json"
+            })
+        );
         let mut originals = 0;
         for input in plan["inputs"].as_object().unwrap().values() {
             if input["declaration"]["kind"] != "command" {
@@ -412,6 +680,14 @@ mod behavior {
             assert_eq!(process["exit_code"], 0);
             assert!(process["failure"].is_null());
             assert_eq!(process["owned_work_joined"], true);
+            assert_eq!(input["original"]["attempt_id"], status["records"][0]["id"]);
+            let invocation = value(&root.path().join(original).with_file_name("invocation.json"));
+            assert_eq!(invocation["executable_sha256"], process["sha256"]);
+            assert_eq!(invocation["command"]["program"], process["executable"]);
+            assert_eq!(
+                invocation["command"]["args"].as_array().unwrap(),
+                &process["argv"].as_array().unwrap()[1..]
+            );
             let launch = value(&root.path().join(original).with_file_name("launch.json"));
             for field in ["child_pid", "launcher_pid", "executable", "sha256"] {
                 assert_eq!(launch[field], process[field], "{field}");

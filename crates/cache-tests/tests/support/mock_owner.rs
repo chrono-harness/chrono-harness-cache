@@ -1,7 +1,36 @@
 //! The cache test drives a deterministic custodian and an explicitly selected Rust probe.
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+/// Only the selected member gets a competing writer. A failed injection
+/// must not silently turn the conflict case into an ordinary reservation.
+pub fn reserve_member<T, E, F: FnOnce(&T) -> Result<(), E>>(target: T, occupied: bool, create: F)
+    -> (reply: Result<T, E>)
+    requires occupied ==> create.requires((&target,)),
+    ensures if !occupied { reply == Ok::<T, E>(target) } else {
+        exists|placed: Result<(), E>| #[trigger] create.ensures((&target,), placed)
+            && match placed {
+                Err(e) => reply == Err::<T, E>(e),
+                Ok(()) => reply == Ok::<T, E>(target),
+            }
+    },
+{
+    if occupied { create(&target)?; }
+    Ok(target)
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 mod mock_inventory;
+#[cfg(not(verus_keep_ghost))]
 use mock_inventory::{Inventory, hash, member_bytes};
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
 use std::{
     fs,
     io::{self, BufRead, Write},
@@ -9,17 +38,21 @@ use std::{
     process::Command,
 };
 
+#[cfg(not(verus_keep_ghost))]
 type Reply = Result<Value, String>;
+#[cfg(not(verus_keep_ghost))]
 fn text<'a>(q: &'a Value, key: &str) -> Result<&'a str, String> {
     q[key]
         .as_str()
         .ok_or_else(|| format!("missing fixture field {key}"))
 }
+#[cfg(not(verus_keep_ghost))]
 fn length(q: &Value, key: &str) -> Result<u64, String> {
     q[key]
         .as_u64()
         .ok_or_else(|| format!("missing fixture integer {key}"))
 }
+#[cfg(not(verus_keep_ghost))]
 fn fact(i: &Inventory, q: &Value) -> Reply {
     let path = q["path"].as_str().unwrap_or("");
     let producer = q["producer"].as_str().unwrap_or("");
@@ -85,6 +118,7 @@ fn fact(i: &Inventory, q: &Value) -> Reply {
         other => Err(format!("unknown fixture fact {other}")),
     }
 }
+#[cfg(not(verus_keep_ghost))]
 fn execute(root: &Path, q: &Value) -> Reply {
     use std::os::unix::process::ExitStatusExt;
     let command = &q["command"];
@@ -141,6 +175,7 @@ fn execute(root: &Path, q: &Value) -> Reply {
               "stdout":String::from_utf8_lossy(&stdout),"stderr":String::from_utf8_lossy(&stderr),"stdout_sha256":hash(&stdout),"stderr_sha256":hash(&stderr),"stdout_bytes":stdout,"stderr_bytes":stderr,"child_pid":child_pid,"launcher_pid":launcher_pid}),
     )
 }
+#[cfg(not(verus_keep_ghost))]
 fn answer(i: &Inventory, q: Value) -> Reply {
     let path = q["path"].as_str().unwrap_or("");
     match text(&q, "operation")? {
@@ -154,7 +189,16 @@ fn answer(i: &Inventory, q: Value) -> Reply {
             fs::create_dir(i.root.join(path).join(text(&q, "name")?)).map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
-        "reserve-directory-file" => Ok(json!(i.root.join(path).join(text(&q, "name")?))),
+        "reserve-directory-file" => {
+            let name = text(&q, "name")?;
+            let target = i.root.join(path).join(name);
+            // Model a competing writer winning after the directory was admitted.
+            let occupied = i.root.join("occupied-members").join(name);
+            let target = reserve_member(target, occupied.is_file(), |member| {
+                fs::hard_link(occupied, member).map_err(|e| e.to_string())
+            })?;
+            Ok(json!(target))
+        }
         "execute-retained" => execute(&i.root, &q),
         "validate-launch" => {
             let receipt = i.root.join(text(&q["original"], "path")?);
@@ -208,6 +252,7 @@ fn answer(i: &Inventory, q: Value) -> Reply {
         other => Err(format!("unhandled fixture request {other}")),
     }
 }
+#[cfg(not(verus_keep_ghost))]
 fn diagnostics(root: &Path) {
     let policy: Value =
         serde_json::from_slice(&fs::read(root.join(".chrono-harness/logging.json")).unwrap())
@@ -226,6 +271,7 @@ fn diagnostics(root: &Path) {
         }
     }
 }
+#[cfg(not(verus_keep_ghost))]
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     if args.get(1).is_some_and(|a| a == "cli-events-v1") {

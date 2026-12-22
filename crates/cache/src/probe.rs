@@ -9,6 +9,34 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// The engine cannot acquire a command until its invocation is on record.
+/// An engine error still counts as dispatched for recovery.
+pub fn dispatch_probe<C, T, E, R, X>(command: Result<C, E>, record: R, execute: X)
+    -> (out: (bool, Result<T, E>))
+    where R: FnOnce(&C) -> Result<(), E>, X: FnOnce(C) -> Result<T, E>,
+    requires forall|c: &C| record.requires((c,)), forall|c: C| execute.requires((c,)),
+    ensures match command {
+        Err(e) => out == (false, Err::<T, E>(e)),
+        Ok(c) => exists|written: Result<(), E>| #[trigger] record.ensures((&c,), written)
+            && match written {
+                Err(e) => out == (false, Err::<T, E>(e)),
+                Ok(()) => out.0 && execute.ensures((c,), out.1),
+            },
+    },
+{
+    let command = match command {
+        Err(error) => return (false, Err(error)),
+        Ok(command) => command,
+    };
+    let written = record(&command);
+    assert(record.ensures((&command,), written));
+    if let Err(error) = written { return (false, Err(error)); }
+    let ghost prepared = command;
+    let result = execute(command);
+    assert(execute.ensures((prepared,), result));
+    (true, result)
+}
+
 pub enum ProbeError<E> {
     Launch(E),
     Unknown,
@@ -60,7 +88,7 @@ pub enum ResultKind {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1bebffd3665f2eed5dcd2f27edeb80a1e5c07fffc40646d46506a093a3392a19 Supply native process, launch and original-file receipts to admit_probe and probe_path_end.
+// verus-boundary 13246daea60abd4050ca10fa3018c71fd5b334cb7bc070aebb473af18fbbfb3c Supply environment, command, receipt and process IO to dispatch_probe, admit_probe and probe_path_end.
 pub fn observe(
     root: &Path,
     command: &CommandSpec,
@@ -81,8 +109,7 @@ pub fn observe(
         "launch":"launch.json","stdout":"stdout","stderr":"stderr",
         "wait":"original process engine native join; absent terminal result stays unknown"});
     attempt.record(&directory.join("intent.json"), &intent)?;
-    let mut invoked = false;
-    let evaluated = (|| {
+    let prepared = (|| {
         let mut command = command.clone();
         for name in inherit {
             match std::env::var(name) {
@@ -99,16 +126,23 @@ pub fn observe(
             .to_str()
             .ok_or("non-UTF8 executable path")?
             .to_owned();
-        attempt.record(
-            &directory.join("invocation.json"),
-            &json!({"command":command,"executable_sha256":executable_sha256}),
-        )?;
-        invoked = true;
-        attempt.unknown.set(true);
-        attempt
-            .publication
-            .execute(input_id, &command, &executable_sha256)
+        Ok((command, executable_sha256))
     })();
+    let (invoked, evaluated) = dispatch_probe(
+        prepared,
+        |(command, executable_sha256)| {
+            attempt.record(
+                &directory.join("invocation.json"),
+                &json!({"command":command,"executable_sha256":executable_sha256}),
+            )
+        },
+        |(command, executable_sha256)| {
+            attempt.unknown.set(true);
+            attempt
+                .publication
+                .execute(input_id, &command, &executable_sha256)
+        },
+    );
     let process = match evaluated {
         Ok(process) => process,
         Err(error) => {
