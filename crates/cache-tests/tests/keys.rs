@@ -1934,10 +1934,203 @@ fn grouped_archive_is_readable_and_failed_updates_preserve_it() {
 }
 
 #[cfg(not(verus_keep_ghost))]
-#[test]
-fn installing_groups_keeps_conflicts_and_completes_compatible_siblings() {
+fn install_cli(stage: &Path, live: &Path, request: &Value) -> std::process::Output {
     use std::io::Write;
     use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+        .arg("install-groups")
+        .arg("--stage")
+        .arg(stage)
+        .arg("--host-root")
+        .arg(live)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(request).unwrap())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn installation_rolls_back_earlier_links_and_only_its_own_directories() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let temp = tempfile::tempdir().unwrap();
+    let stage = temp.path().join("stage");
+    let live = temp.path().join("live");
+    let owned = live.join("kept");
+    let blocked = live.join("locked");
+    fs::create_dir_all(&owned).unwrap();
+    fs::create_dir(&blocked).unwrap();
+    fs::create_dir_all(stage.join("kept/new/deep")).unwrap();
+    fs::create_dir(stage.join("locked")).unwrap();
+    fs::write(owned.join("local"), b"keep").unwrap();
+    let paths = ["kept/new/deep/a", "kept/new/b", "top", "locked/last"];
+    for path in paths {
+        fs::write(stage.join(path), path).unwrap();
+    }
+    let request = json!({"groups":[
+        {"id":"first", "paths":&paths[..3]},
+        {"id":"second", "paths":[paths[3]]}
+    ]});
+
+    // Distinguish rollback from a preflight rejection: creating and then
+    // removing kept/new must update the existing parent's old timestamp.
+    let old = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let parent = fs::File::open(&owned).unwrap();
+    parent
+        .set_times(fs::FileTimes::new().set_modified(old))
+        .unwrap();
+    let before = parent.metadata().unwrap();
+    assert_eq!(before.modified().unwrap(), old);
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = install_cli(&stage, &live, &request);
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(failed.status.code(), Some(2), "{failed:?}");
+    assert!(failed.stdout.is_empty());
+    let error = String::from_utf8_lossy(&failed.stderr);
+    assert!(error.contains("Permission denied"), "{error}");
+    assert!(!error.contains("cache installation rollback"), "{error}");
+    let after = fs::metadata(&owned).unwrap();
+    assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    assert_ne!(after.modified().unwrap(), old);
+    assert_eq!(fs::read(owned.join("local")).unwrap(), b"keep");
+    assert!(!owned.join("new").exists());
+    assert_eq!(fs::read_dir(&live).unwrap().count(), 2);
+    for path in paths {
+        assert!(!live.join(path).exists());
+        assert_eq!(fs::read(stage.join(path)).unwrap(), path.as_bytes());
+        assert_eq!(fs::metadata(stage.join(path)).unwrap().nlink(), 1);
+    }
+
+    let retry = install_cli(&stage, &live, &request);
+    assert!(retry.status.success(), "{retry:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&retry.stdout).unwrap(),
+        json!({"restored":["first","second"], "installed":4})
+    );
+    for path in paths {
+        let src = fs::metadata(stage.join(path)).unwrap();
+        let dst = fs::metadata(live.join(path)).unwrap();
+        assert_eq!((src.dev(), src.ino()), (dst.dev(), dst.ino()));
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn install_checks_all_members_before_linking_and_never_follows_live_links() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let stage = temp.path().join("stage");
+    let live = temp.path().join("live");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(stage.join("parent")).unwrap();
+    fs::create_dir_all(live.join("folder")).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(live.join("same-size"), b"old").unwrap();
+    for name in [
+        "top",
+        "same-size",
+        "sibling",
+        "folder",
+        "leaf",
+        "parent/new",
+    ] {
+        fs::write(stage.join(name), b"new").unwrap();
+    }
+    symlink(&outside, live.join("parent")).unwrap();
+    symlink(live.join("same-size"), live.join("leaf")).unwrap();
+    symlink(&live, temp.path().join("live-link")).unwrap();
+    symlink(&stage, temp.path().join("stage-link")).unwrap();
+
+    let first = json!({"id":"usable","paths":["top"]});
+    let ordinary = json!({"groups":[first]});
+    for (source, target) in [
+        (temp.path().join("stage-link"), live.clone()),
+        (stage.clone(), temp.path().join("live-link")),
+    ] {
+        let out = install_cli(&source, &target, &ordinary);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty() && !live.join("top").exists());
+    }
+    for (bad, error) in [
+        (
+            json!({"id":"", "paths":["sibling"]}),
+            "empty group or duplicate group id",
+        ),
+        (
+            json!({"id":"b","paths":[]}),
+            "empty group or duplicate group id",
+        ),
+        (
+            json!({"id":"usable","paths":["missing"]}),
+            "empty group or duplicate group id",
+        ),
+        (
+            json!({"id":"b","paths":["top","missing"]}),
+            "duplicate staged file: top",
+        ),
+        (
+            json!({"id":"b","paths":["same-size","leaf","missing"]}),
+            "linked cache entry: leaf",
+        ),
+    ] {
+        let out = install_cli(&stage, &live, &json!({"groups":[first,bad]}));
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(error),
+            "{out:?}"
+        );
+        assert!(!live.join("top").exists());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    }
+    let parent = install_cli(
+        &stage,
+        &live,
+        &json!({"groups":[
+            first, {"id":"through-link","paths":["parent/new"]}
+        ]}),
+    );
+    assert_eq!(parent.status.code(), Some(2), "{parent:?}");
+    assert!(parent.stdout.is_empty() && !parent.stderr.is_empty());
+    assert!(live.join("parent").is_symlink());
+    assert!(!live.join("top").exists());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+
+    let installed = install_cli(
+        &stage,
+        &live,
+        &json!({"groups":[
+            {"id":"collision","paths":["sibling","same-size"]},
+            {"id":"wrong-kind","paths":["folder"]},
+            first,
+        ]}),
+    );
+    assert!(installed.status.success(), "{installed:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&installed.stdout).unwrap(),
+        json!({"restored":["usable"],"installed":1})
+    );
+    assert_eq!(fs::read(live.join("same-size")).unwrap(), b"old");
+    assert_eq!(fs::read(live.join("top")).unwrap(), b"new");
+    assert!(!live.join("sibling").exists());
+    assert!(live.join("folder").is_dir());
+    assert!(live.join("leaf").is_symlink());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn installing_groups_keeps_conflicts_and_completes_compatible_siblings() {
     let temp = tempfile::tempdir().unwrap();
     let stage = temp.path().join("staged");
     let live = temp.path().join("live");
@@ -1953,26 +2146,7 @@ fn installing_groups_keeps_conflicts_and_completes_compatible_siblings() {
         {"id":"B","paths":["b","nested/b.hash"]},
         {"id":"C","paths":["c"]}
     ]});
-    let run = |request: &Value| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
-            .arg("install-groups")
-            .arg("--stage")
-            .arg(&stage)
-            .arg("--host-root")
-            .arg(&live)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(&serde_json::to_vec(request).unwrap())
-            .unwrap();
-        child.wait_with_output().unwrap()
-    };
+    let run = |request: &Value| install_cli(&stage, &live, request);
     for invalid in [
         json!({"id":"missing","paths":["absent"]}),
         json!({"id":"duplicate","paths":["b"]}),

@@ -342,7 +342,7 @@ fn stage_receipt<T,E,B,K>(total: u64, empty: B, keep: K) -> (out: Result<T,E>)
     if total == 0 { Ok(empty()) } else { keep() }
 }
 
-fn equal_length<E,F>(actual: u64, expected: u64, compare: F) -> (out: Result<bool,E>)
+pub(super) fn equal_length<E,F>(actual: u64, expected: u64, compare: F) -> (out: Result<bool,E>)
     where F: FnOnce() -> Result<bool,E>,
     requires compare.requires(()),
     ensures if actual != expected { out == Ok::<_,E>(false) } else { compare.ensures((),out) },
