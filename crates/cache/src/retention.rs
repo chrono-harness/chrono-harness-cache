@@ -108,6 +108,56 @@ pub fn program_path(absolute: bool, slash: bool) -> (kind: ProgramPath)
     else if slash { ProgramPath::Relative } else { ProgramPath::Search }
 }
 
+/// A matching PATH entry keeps the bare name for the OS. Only a miss
+/// consults the launcher's parent, which may itself be unavailable.
+fn installed_name<T,F:FnOnce()->Option<T>>(name:T, found:bool, sibling:F) -> (out:T)
+    requires sibling.requires(()),
+    ensures if found { out == name } else {
+        exists|other:Option<T>| #[trigger] sibling.ensures((),other)
+            && out == match other { Some(path) => path, None => name }
+    },
+{
+    if found { return name; }
+    let other = sibling();
+    assert(sibling.ensures((),other));
+    match other { Some(path) => path, None => name }
+}
+
+#[verifier::prophetic]
+spec fn still_regular<T,F:FnOnce(&T)->bool>(chosen:Option<T>, regular:F, result:Option<T>) -> bool {
+    match chosen {
+        None => result.is_none(),
+        Some(p) => regular.ensures((&p,),result.is_some())
+            && (result.is_some() ==> result == Some(p)),
+    }
+}
+
+/// All three choices must still be regular files at the final observation.
+/// A vanished search hit is an error, never permission to try the next hit.
+fn resolve_program<T,A,R,S,F>(kind:ProgramPath, absolute:A, relative:R, search:S, regular:F)
+    -> (result:Option<T>)
+    where A:FnOnce()->T, R:FnOnce()->T, S:FnOnce()->Option<T>, F:FnOnce(&T)->bool,
+    requires absolute.requires(()), relative.requires(()), search.requires(()),
+        forall|p:&T| regular.requires((p,)),
+    ensures exists|chosen:Option<T>| (match kind {
+        ProgramPath::Absolute => chosen matches Some(p) && absolute.ensures((),p),
+        ProgramPath::Relative => chosen matches Some(p) && relative.ensures((),p),
+        ProgramPath::Search => search.ensures((),chosen),
+    }) && #[trigger] still_regular(chosen,regular,result),
+{
+    let chosen = match kind {
+        ProgramPath::Absolute => Some(absolute()),
+        ProgramPath::Relative => Some(relative()),
+        ProgramPath::Search => search(),
+    };
+    let result = match chosen {
+        Some(p) => if regular(&p) { Some(p) } else { None },
+        None => None,
+    };
+    assert(still_regular(chosen,regular,result));
+    result
+}
+
 pub fn retain_session<T,E,F: FnOnce() -> Result<T,E>>(live: Option<T>, launch: F)
     -> (result: Result<T,E>)
     requires live.is_none() ==> launch.requires(()),
@@ -236,6 +286,8 @@ pub(crate) fn observe_policy<E>(
 }
 
 #[cfg(not(verus_keep_ghost))]
+use crate::verified_planner::cli::first_on_path;
+#[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
@@ -243,8 +295,9 @@ use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::{BufRead, BufReader, Write},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     rc::{Rc, Weak},
@@ -274,23 +327,30 @@ impl Drop for Connection {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 7560717d2d97682c5c4bd75172e8255e96fe457627407986a84568ee12799631 Resolve the executable from process PATH and the native launcher directory.
+// verus-boundary ed4b7515802777787ef5a11787da6f2d21664f25d4a0c7e4ea9d40f9db92ac7f Resolve the executable from process PATH and the native launcher directory.
 pub fn installed(name: &str) -> OsString {
-    if std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
-    {
-        return name.into();
-    }
-    std::env::args_os()
-        .next()
-        .and_then(|p| {
-            Path::new(&p)
-                .parent()
-                .filter(|d| !d.as_os_str().is_empty())
-                .and_then(|d| std::path::absolute(d).ok())
+    let found = std::env::var_os("PATH").is_some_and(|paths| {
+        let bytes = paths.as_bytes();
+        first_on_path(bytes, |start, end| {
+            Path::new(OsStr::from_bytes(&bytes[start..end]))
+                .join(name)
+                .is_file()
+                .then_some(())
         })
-        .map(|d| d.join(name).into_os_string())
-        .unwrap_or_else(|| name.into())
+        .is_some()
+    });
+    installed_name(name.into(), found, || {
+        let program = std::env::args_os().next()?;
+        let parent = Path::new(&program)
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())?;
+        Some(
+            std::path::absolute(parent)
+                .ok()?
+                .join(name)
+                .into_os_string(),
+        )
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -581,20 +641,28 @@ impl CommandSpec {
         }
         Ok(())
     }
-    // verus-boundary 78b4f3dfa109b191d76ad1d25995b09afc111b0c82c05cfd3ef64608606bc3f3 Look up regular files on the native search path selected by program_path.
+    // verus-boundary 6d5be2f81174c0fdbf3cf0bc326d75633ce47c0f6a71c936fb9331955f3bc678 Look up regular files on the native search path selected by program_path.
     pub fn program(&self, root: &Path) -> Result<PathBuf, String> {
         let p = Path::new(&self.program);
-        let search = self.env.get("PATH").map(String::as_str).unwrap_or("");
-        let found = match program_path(p.is_absolute(), self.program.contains('/')) {
-            ProgramPath::Absolute => Some(p.to_owned()),
-            ProgramPath::Relative => Some(root.join(p)),
-            ProgramPath::Search => std::env::split_paths(search)
-                .map(|dir| root.join(dir).join(p))
-                .find(|path| path.is_file()),
-        };
-        found
-            .filter(|path| path.is_file())
-            .ok_or_else(|| format!("executable not found: {}", self.program))
+        resolve_program(
+            program_path(p.is_absolute(), self.program.contains('/')),
+            || p.to_owned(),
+            || root.join(p),
+            || {
+                let search = self
+                    .env
+                    .get("PATH")
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .as_bytes();
+                first_on_path(search, |start, end| {
+                    let path = root.join(OsStr::from_bytes(&search[start..end])).join(p);
+                    path.is_file().then_some(path)
+                })
+            },
+            |path| path.is_file(),
+        )
+        .ok_or_else(|| format!("executable not found: {}", self.program))
     }
 }
 #[derive(Debug, Deserialize, Serialize)]

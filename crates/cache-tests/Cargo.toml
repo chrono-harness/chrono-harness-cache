@@ -27,6 +27,12 @@ path = "../cache/src/main.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "chrono-cache-test-prepare"
+path = "../cache/examples/prepare-cargo.rs"
+test = false
+bench = false
+
 [[test]]
 name = "keys"
 path = "tests/keys.rs"

@@ -56,6 +56,57 @@ pub fn preparation_request(command: &str) -> (prepare: bool)
     command == "prepare-cargo-v1"
 }
 
+/// Unix PATH fields include empty components, even after the last colon.
+pub(crate) open spec fn component(path: Seq<u8>, start:int, end:int) -> bool {
+    0 <= start <= end <= path.len()
+    && (start == 0 || path[start-1] == 58)
+    && (end == path.len() || path[end] == 58)
+    && forall|k:int| start <= k < end ==> path[k] != 58
+}
+
+/// Inspect each field once in order. Do not observe the tail after a hit.
+pub(crate) fn first_on_path<T, F:Fn(usize,usize)->Option<T>>(path:&[u8], inspect:F)
+    -> (out:Option<T>)
+    requires forall|i:usize,j:usize| i <= j <= path.len() ==> inspect.requires((i,j)),
+    ensures match out {
+        None => forall|i:usize,j:usize| component(path@,i as int,j as int)
+            ==> inspect.ensures((i,j),None),
+        Some(_) => exists|i:usize,j:usize| #[trigger] inspect.ensures((i,j),out)
+            && component(path@,i as int,j as int)
+            && forall|a:usize,b:usize| b < i && component(path@,a as int,b as int)
+                ==> inspect.ensures((a,b),None),
+    },
+{
+    let mut start = 0usize;
+    let mut end = 0usize;
+    loop
+        invariant start <= end <= path.len(),
+            forall|i:usize,j:usize| i <= j <= path.len() ==> inspect.requires((i,j)),
+            start == 0 || path@[start-1] == 58,
+            forall|k:int| start <= k < end ==> path@[k] != 58,
+            forall|a:usize,b:usize| b < start && component(path@,a as int,b as int)
+                ==> inspect.ensures((a,b),None),
+        decreases path.len() - end,
+    {
+        if end == path.len() || path[end] == b':' {
+            assert(component(path@,start as int,end as int));
+            let found = inspect(start,end);
+            if found.is_some() { return found; }
+            assert forall|a:usize,b:usize| b <= end && component(path@,a as int,b as int)
+                implies inspect.ensures((a,b),None) by {
+                if b >= start {
+                    if a < start { assert(path@[start-1] != 58); }
+                    if a > start { assert(path@[a-1] != 58); }
+                    assert(b == end);
+                }
+            }
+            if end == path.len() { return None; }
+            start = end + 1;
+        }
+        end += 1;
+    }
+}
+
 pub fn launch_error(missing: bool) -> (code: u8)
     ensures code == if missing { 127int } else { 126int },
 {

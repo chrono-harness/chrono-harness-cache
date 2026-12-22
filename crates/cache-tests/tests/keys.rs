@@ -842,6 +842,32 @@ fn logged_cli(
 
 #[cfg(all(unix, not(verus_keep_ghost)))]
 #[test]
+fn diagnostics_resolves_path_before_launcher_and_falls_back_only_on_miss() {
+    use std::os::unix::process::CommandExt;
+    for case in ["path", "sibling", "absent"] {
+        let (out, frames) = logged_cli("mirror", "-h", |cmd, root| {
+            cmd.arg("-h");
+            let other = root.join("other");
+            fs::create_dir(&other).unwrap();
+            fs::create_dir(other.join("chrono-diagnostics")).unwrap();
+            if case == "path" {
+                cmd.arg0(other.join("launcher"));
+            } else {
+                cmd.arg0(root.join("launcher"));
+                if case == "absent" {
+                    cmd.env_remove("PATH");
+                } else {
+                    cmd.env("PATH", other);
+                }
+            }
+        });
+        assert!(out.status.success(), "{case}: {out:?}");
+        assert_eq!(frames, [json!({"exit_code":0})]);
+    }
+}
+
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
 fn cli_rejects_nonready_peers_and_observes_exit_after_eof() {
     for mode in ["refuse", "extra", "malformed"] {
         let (out, frames) = logged_cli(mode, "-h", |cmd, _| {
@@ -1521,6 +1547,51 @@ fn named_probe_uses_only_its_declared_path_and_records_the_bound_executable() {
     )
     .1
     .unwrap();
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn probe_binds_the_first_regular_program_and_records_its_actual_path() {
+    let (host, mut config) = fixture();
+    let root = fs::canonicalize(host.path()).unwrap();
+    let root = root.as_path();
+    let mock = env!("CARGO_BIN_EXE_chrono-cache-test-probe");
+    fs::create_dir_all(root.join("dir/tool")).unwrap();
+    for path in ["first/tool", "last/tool", "tool"] {
+        let target = root.join(path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::hard_link(mock, target).unwrap();
+    }
+    let digest = hex::encode(Sha256::digest(fs::read(mock).unwrap()));
+    for (program, path, expected) in [
+        ("tool", "dir:first:last", "first/tool"),
+        ("tool", "dir::last", "tool"),
+        ("tool", "dir:", "tool"),
+        ("last/tool", "first", "last/tool"),
+    ] {
+        config["inputs"]["compiler"] = json!({"kind":"command","command":{
+            "program":program,"args":["echo","bound"],"env":{"PATH":path},
+            "timeout_seconds":2,"output_limit_bytes":4096},"inherit":[],"result":"stdout"});
+        let result = plan(root, &config, "check.one").unwrap();
+        let compiler = &result["inputs"]["compiler"];
+        let original = root.join(compiler["original"]["path"].as_str().unwrap());
+        let read = |file| serde_json::from_slice::<Value>(&fs::read(file).unwrap()).unwrap();
+        let invocation = read(original.with_file_name("invocation.json"));
+        let process = read(original);
+        for selected in [
+            &invocation["command"]["program"],
+            &process["executable"],
+            &compiler["observation"]["executable"],
+        ] {
+            assert_eq!(selected, &json!(root.join(expected)));
+        }
+        assert_eq!(invocation["executable_sha256"], digest);
+        assert_eq!(process["sha256"], digest);
+        assert_eq!(compiler["observation"]["executable_sha256"], digest);
+    }
+    config["inputs"]["compiler"]["command"]["program"] = json!("dir/tool");
+    let error = plan(root, &config, "check.one").unwrap_err();
+    assert!(error.contains("executable not found: dir/tool"), "{error}");
 }
 
 #[test]
@@ -2944,6 +3015,105 @@ fn failed_preflight_never_changes_first_seen_or_charges_the_next_batch() {
     assert_eq!(fs::read(stage.join("y")).unwrap(), b"123");
     assert_eq!(fs::read(stage.join("z")).unwrap(), b"4");
     assert_eq!(fs::read_dir(stage).unwrap().count(), 2);
+}
+
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn prepare_example_keeps_script_bytes_and_stops_at_the_first_failed_command() {
+    use std::ffi::OsStr;
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+
+    let mock = env!("CARGO_BIN_EXE_chrono-cache-test-probe");
+    let script = OsStr::from_bytes(b"entry-\xff");
+    for (case, count, code, message) in [
+        ("no-script", 0, 2, ""),
+        ("no-mkdir", 1, 127, ": line 3: mkdir: command not found\n"),
+        ("denied", 1, 126, ": line 3: mkdir: Permission denied\n"),
+        ("no-cache", 1, 1, ": line 4: $1: unbound variable\n"),
+        ("no-ln", 2, 127, ": line 5: ln: command not found\n"),
+        ("no-runner", 2, 1, ": line 6: $2: unbound variable\n"),
+        ("no-env", 3, 1, ": line 8: GITHUB_ENV: unbound variable\n"),
+        ("no-jq", 3, 127, ": line 8: jq: command not found\n"),
+        ("conflict", 3, 17, "duplicate link\n"),
+        ("first", 3, 0, ""),
+    ] {
+        let temp = Host::new();
+        let root = temp.path();
+        let links = root.join(".chrono-harness/bin");
+        let env = root.join("env");
+        let commands = root.join("commands");
+        let denied = root.join("denied");
+        let first = root.join("first");
+        let last = root.join("last");
+        for dir in [&commands, &denied, &first, &last] {
+            fs::create_dir(dir).unwrap();
+        }
+        for tool in ["mkdir", "ln", "jq"] {
+            if case == "denied" && tool == "mkdir" {
+                fs::write(commands.join(tool), b"not executable").unwrap();
+            } else if case != format!("no-{tool}") {
+                symlink(mock, commands.join(tool)).unwrap();
+            }
+        }
+        fs::create_dir(commands.join("rustup")).unwrap();
+        fs::write(denied.join("rustup"), b"not executable").unwrap();
+        for dir in [&first, &last] {
+            symlink(mock, dir.join("rustup")).unwrap();
+        }
+        if case == "conflict" {
+            fs::create_dir_all(&links).unwrap();
+            fs::write(links.join("rustup"), b"preserved").unwrap();
+        }
+        let cache = first.join("rustup");
+        let runner = last.join("rustup");
+        let args = [script, cache.as_os_str(), runner.as_os_str()];
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-prepare"));
+        cmd.current_dir(root)
+            .env_clear()
+            .env("CACHE_PREPARATION_FIXTURE", "1")
+            .env(
+                "PATH",
+                std::env::join_paths([&commands, &denied, &first, &last]).unwrap(),
+            )
+            .args(&args[..count]);
+        if case != "no-env" {
+            cmd.env("GITHUB_ENV", &env);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{case}: {out:?}");
+        assert!(out.stdout.is_empty());
+        let expected = if message.starts_with(':') {
+            [script.as_bytes(), message.as_bytes()].concat()
+        } else {
+            message.as_bytes().to_vec()
+        };
+        assert_eq!(out.stderr, expected, "{case}");
+        assert_eq!(
+            links.is_dir(),
+            !matches!(case, "no-script" | "no-mkdir" | "denied")
+        );
+        if case == "no-runner" || count == 3 {
+            assert_eq!(fs::read_link(links.join("chrono-cache")).unwrap(), cache);
+        } else {
+            assert!(!links.join("chrono-cache").is_symlink());
+        }
+        if count == 3 {
+            assert_eq!(fs::read_link(links.join("chrono-harness")).unwrap(), runner);
+        } else {
+            assert!(!links.join("chrono-harness").is_symlink());
+        }
+        match case {
+            "no-jq" => assert_eq!(fs::read(&env).unwrap(), b""),
+            "first" | "conflict" => assert_eq!(fs::read(&env).unwrap(), b"CARGO_INCREMENTAL=1\n"),
+            _ => assert!(!env.exists()),
+        }
+        let rustup = links.join("rustup");
+        match case {
+            "first" => assert_eq!(fs::read_link(rustup).unwrap(), first.join("rustup")),
+            "conflict" => assert_eq!(fs::read(rustup).unwrap(), b"preserved"),
+            _ => assert!(!rustup.is_symlink()),
+        }
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]
