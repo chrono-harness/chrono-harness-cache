@@ -1901,19 +1901,100 @@ fn begin_recovery<S, T, K>(state: S, entry: Result<Option<String>, RecoveryEntry
     }
 }
 
+/// Preserve the actual timestamp decision and the original error in each row.
+/// Even an error must be reported before the ordered walk stops.
+pub fn record_refresh<S, F>(state: S, name: &str,
+    observed: Result<planner::FreshnessDecision, String>, append: F)
+    -> (out: (S, Result<(), String>))
+    where F: FnOnce(S, &'static str, Option<&String>) -> S,
+    requires forall|status: &'static str, error: Option<&String>|
+        append.requires((state, status, error)),
+    ensures match out.1 {
+        Ok(()) => match observed {
+            Ok(planner::FreshnessDecision::AlreadyNewer) =>
+                append.ensures((state, "already-newer", None::<&String>), out.0),
+            Ok(planner::FreshnessDecision::Updated) =>
+                append.ensures((state, "updated", None::<&String>), out.0),
+            _ => false,
+        },
+        Err(e) => append.ensures((state, "failed", Some(&e)), out.0)
+            && match observed {
+                Err(original) => e == original,
+                Ok(planner::FreshnessDecision::Failed) => e@ ==
+                    "E_CACHE_FRESHNESS: input timestamp did not advance past restored outputs: "@ + name@,
+                Ok(planner::FreshnessDecision::Retry) => e@ ==
+                    "E_CACHE_FRESHNESS: invalid freshness transition: "@ + name@,
+                _ => false,
+            },
+    },
+{
+    let error = match observed {
+        Ok(planner::FreshnessDecision::AlreadyNewer) =>
+            return (append(state, "already-newer", None), Ok(())),
+        Ok(planner::FreshnessDecision::Updated) =>
+            return (append(state, "updated", None), Ok(())),
+        Ok(planner::FreshnessDecision::Failed) =>
+            "E_CACHE_FRESHNESS: input timestamp did not advance past restored outputs: ".to_string().concat(name),
+        Ok(planner::FreshnessDecision::Retry) =>
+            "E_CACHE_FRESHNESS: invalid freshness transition: ".to_string().concat(name),
+        Err(error) => error,
+    };
+    (append(state, "failed", Some(&error)), Err(error))
+}
+
+/// A failed file leaves precisely the recorded prefix including that failure.
+/// Only a complete walk can publish the refreshed status.
+pub fn refresh_files<S, X, B, P, E>(state: S, names: &[X], begin: B,
+    visit: &P, end: E) -> (out: (S, Result<(), String>))
+    where B: FnOnce(S, &'static str, usize) -> S,
+        P: Fn(S, usize, &X) -> (S, Result<(), String>),
+        E: FnOnce(S, &'static str) -> S,
+    requires begin.requires((state, "started", names.len())),
+        forall|s: S, i: usize, x: &X| visit.requires((s, i, x)),
+        forall|s: S, status: &'static str| end.requires((s, status)),
+    ensures exists|start: S, states: Seq<S>|
+        #[trigger] begin.ensures((state, "started", names.len()), start)
+        && #[trigger] recovery_plan_prefix(names@, states, start, visit)
+        && match out.1 {
+            Ok(()) => states.len() == names.len() + 1
+                && end.ensures((states.last(), "refreshed"), out.0),
+            Err(e) => states.len() <= names.len() && exists|failed: S|
+                #[trigger] visit.ensures((states.last(), (states.len() - 1) as usize,
+                    &names@[states.len() - 1]), (failed, Err::<(), _>(e)))
+                && end.ensures((failed, "failed"), out.0),
+        },
+{
+    let start = begin(state, "started", names.len());
+    let (report, result) = plan_recovery_caches(start, names, visit);
+    match result {
+        Ok(()) => (end(report, "refreshed"), Ok(())),
+        Err(e) => (end(report, "failed"), Err(e)),
+    }
+}
+
 /// Do not mark pending rows as discarded or refresh any source after a
 /// publication or removal failure. The report then contains the exact prefix.
-fn after_removals<S, T, C, R>(state: S, removed: Result<(), RecoveryRemovalError>,
-    refreshes: Vec<T>, complete: C, refresh: R) -> (out: (S, Result<(), String>))
-    where C: FnOnce(S) -> S, R: FnOnce(S, Vec<T>) -> (S, Result<(), String>),
-    requires complete.requires((state,)), forall|s: S| refresh.requires((s, refreshes)),
+fn after_removals<S, K, T, C, F, A>(state: S, removed: Result<(), RecoveryRemovalError>,
+    refreshes: Vec<(K, T)>, complete: C, apply: &F, mark: &A) -> (out: (S, Result<(), String>))
+    where C: FnOnce(S) -> S, F: Fn(S, &K, T) -> (S, Result<(), String>),
+        A: Fn(S, &K, &'static str) -> S,
+    requires complete.requires((state,)),
+        forall|s: S, key: &K, value: T| apply.requires((s, key, value)),
+        forall|s: S, key: &K, status: &'static str| mark.requires((s, key, status)),
     ensures match removed {
         Err((prefix, path, separator, error)) => out.0 == state && match out.1 {
             Err(e) => e@ == prefix@ + path@ + separator@ + error@,
             _ => false,
         },
-        Ok(()) => exists|ready: S| #[trigger] complete.ensures((state,), ready)
-            && refresh.ensures((ready, refreshes), out),
+        Ok(()) => exists|ready: S, states: Seq<S>|
+            #[trigger] complete.ensures((state,), ready)
+            && #[trigger] recovery_refresh_prefix(refreshes@, states, ready, apply, mark)
+            && match out.1 {
+                Ok(()) => states.len() == refreshes.len() + 1 && out.0 == states.last(),
+                Err(error) => states.len() <= refreshes.len()
+                    && recovery_refresh_step(states.last(), refreshes@[states.len() - 1],
+                        apply, mark, (out.0, Err::<(), String>(error))),
+            },
     },
 {
     match removed {
@@ -1922,7 +2003,7 @@ fn after_removals<S, T, C, R>(state: S, removed: Result<(), RecoveryRemovalError
         Ok(()) => {
             let ready = complete(state);
             assert(complete.ensures((state,), ready));
-            refresh(ready, refreshes)
+            run_recovery_refreshes(ready, refreshes, apply, mark)
         },
     }
 }
@@ -1950,7 +2031,7 @@ fn restore_prefixes(cache: &Value) -> Vec<Option<&str>> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 66f78805ffcb6d1d3f10477515384031cc1872aa89a24b2f3b60ceef3fc440b1 Supply JSON fields, owner requests and native filesystem operations for entry selection, retained replay, recovery planning, removals, refreshes and write-once publication.
+// verus-boundary 0a67677bd40d36869da5c030b6f65494b6df3646b8c9347178bc8e065737c65e Supply JSON fields, owner requests and native filesystem operations for entry selection, retained replay, recovery planning, removals, refreshes and write-once publication.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let options = parse_recovery_options(args)?;
     let root = fs::canonicalize(options.required(&RecoveryOption::HostRoot)?)
@@ -2256,23 +2337,17 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
                 }
                 report
             },
-            |report, rows| {
-                run_recovery_refreshes(
-                    report,
-                    rows,
-                    &|mut report: Value, id: &String, refresh| {
-                        let refreshed = super::freshness::apply(
-                            &root,
-                            refresh,
-                            &mut report["caches"][id]["source_freshness"],
-                        );
-                        (report, refreshed)
-                    },
-                    &|mut report: Value, id: &String, status| {
-                        report["caches"][id]["status"] = json!(status);
-                        report
-                    },
-                )
+            &|mut report: Value, id: &String, refresh| {
+                let refreshed = super::freshness::apply(
+                    &root,
+                    refresh,
+                    &mut report["caches"][id]["source_freshness"],
+                );
+                (report, refreshed)
+            },
+            &|mut report: Value, id: &String, status| {
+                report["caches"][id]["status"] = json!(status);
+                report
             },
         );
         report = updated;
