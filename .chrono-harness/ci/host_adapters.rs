@@ -311,7 +311,10 @@ mod native {
                 .find(|row| row["command"] == command)
                 .unwrap_or_else(|| panic!("missing installation request for {command}"));
             assert_eq!(row["repository"], repository, "{command}");
-            assert_eq!(row["selector"], answers["tool_install_channels"], "{command}");
+            assert_eq!(
+                row["selector"], answers["tool_install_channels"],
+                "{command}"
+            );
             let variable = format!("selected_{}", command.replace('-', "_"));
             assert_eq!(
                 document["vars"][&variable].as_str(),
