@@ -41,6 +41,55 @@ pub fn literal_path(bytes: &[u8]) -> (valid: bool)
     true
 }
 
+/// Unix Path::components retains a leading relative dot and every parent component.
+/// Interior dots, repeated separators and a leading root are normalized by the host.
+spec fn forbidden_component(raw: Seq<u8>, i: int) -> bool
+    recommends 0 <= i < raw.len(),
+{
+    raw[i] == 46 && (i == 0 || raw[i-1] == 47) && (
+        (i == 0 && (raw.len() == 1 || raw[1] == 47))
+        || (i + 1 < raw.len() && raw[i+1] == 46 && (i + 2 == raw.len() || raw[i+2] == 47))
+    )
+}
+
+fn resolve_literal<P, A, R>(value: &str, absolute: A, relative: R) -> (out: Result<P, String>)
+    where A: FnOnce(&str) -> Result<P, String>, R: FnOnce(&str) -> Result<P, String>,
+    requires absolute.requires((value,)), relative.requires((value,)),
+    ensures ({
+        let bytes = value.spec_bytes();
+        if bytes.len() == 0 || (exists|i:int| 0 <= i < bytes.len() && !literal_byte(bytes[i])) {
+            out matches Err(e) && e@ == "E_CACHE_PATH: expected a literal path"@
+        } else if exists|i:int| 0 <= i < bytes.len() && forbidden_component(bytes, i) {
+            out matches Err(e) && e@ == "E_CACHE_PATH: nonliteral path component"@
+        } else if bytes[0] == 47 { absolute.ensures((value,), out) }
+        else { relative.ensures((value,), out) }
+    }),
+{
+    let raw = value.as_bytes();
+    if !literal_path(raw) {
+        return Err("E_CACHE_PATH: expected a literal path".to_string());
+    }
+    let mut i = 0usize;
+    while i < raw.len()
+        invariant i <= raw.len(), forall|j:int| 0 <= j < i ==> !forbidden_component(raw@, j),
+            raw@ == value.spec_bytes(), raw.len() > 0,
+            forall|j:int| 0 <= j < raw.len() ==> literal_byte(raw@[j]),
+            absolute.requires((value,)), relative.requires((value,)),
+        decreases raw.len()-i,
+    {
+        if raw[i] == 46 && (i == 0 || raw[i-1] == 47)
+            && ((i == 0 && (raw.len() == 1 || raw[1] == 47))
+                || (raw.len()-i >= 2 && raw[i+1] == 46 && (raw.len()-i == 2 || raw[i+2] == 47)))
+        {
+            assert(forbidden_component(raw@, i as int));
+            assert(exists|j:int| 0 <= j < raw.len() && forbidden_component(raw@, j));
+            return Err("E_CACHE_PATH: nonliteral path component".to_string());
+        }
+        i += 1;
+    }
+    if raw[0] == 47 { absolute(value) } else { relative(value) }
+}
+
 pub fn selected_edge(kinds: &[String], kind: Option<&str>, reached: bool) -> (follow: bool)
     ensures follow == (reached && (kind matches Some(k) && exists|i:int| 0 <= i < kinds.len() && kinds@[i]@ == k@)),
 {
@@ -154,6 +203,28 @@ fn plan_inputs<'a>(options: &Options<'a>) -> (out: Option<(&'a str, &'a str, &'a
     }
 }
 
+/// Missing contracts are rejected before checking unused or empty declarations.
+fn missing_contract<'a>(consumers: &[(&'a String, Option<usize>)]) -> (out: Option<&'a String>)
+    ensures match out {
+        None => forall|i:int| 0 <= i < consumers.len() ==> consumers@[i].1.is_some(),
+        Some(id) => exists|i:int| 0 <= i < consumers.len() && consumers@[i] == (id, None::<usize>)
+            && forall|j:int| 0 <= j < i ==> consumers@[j].1.is_some(),
+    },
+{
+    let mut i = 0usize;
+    while i < consumers.len()
+        invariant i <= consumers.len(), forall|j:int| 0 <= j < i ==> consumers@[j].1.is_some(),
+        decreases consumers.len() - i,
+    {
+        let (id, count) = consumers[i];
+        if let Some(ConsumerContractError::Missing) = check_consumer_contract(true, count) {
+            return Some(id);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Each list has its own namespace. A producer may belong to both.
 fn known_selection<F: Fn(&String) -> bool>(ids: &[String], known: &F) -> (ok: bool)
     requires forall|id:&String| known.requires((id,)),
@@ -163,6 +234,35 @@ fn known_selection<F: Fn(&String) -> bool>(ids: &[String], known: &F) -> (ok: bo
     } else {
         (exists|i:int| 0 <= i < ids.len() && known.ensures((&ids@[i],), false))
         || (exists|i:int,j:int| 0 <= i < j < ids.len() && ids@[i]@ == ids@[j]@)
+    },
+{
+    first_bad_reference(ids, known).is_none()
+}
+
+enum ReferenceFault<'a> {
+    Invalid(&'a String),
+    Duplicate(&'a String),
+}
+
+#[verifier::prophetic]
+spec fn accepted_references(ids: Seq<String>, known: &impl Fn(&String) -> bool, n: int) -> bool {
+    0 <= n <= ids.len()
+    && (forall|i:int| 0 <= i < n ==> known.ensures((&ids[i],), true))
+    && (forall|i:int,j:int| 0 <= i < j < n ==> ids[i]@ != ids[j]@)
+}
+
+/// Stop at the first malformed or repeated reference in declaration order.
+fn first_bad_reference<'a, F: Fn(&String) -> bool>(ids: &'a [String], known: &F)
+    -> (out: Option<ReferenceFault<'a>>)
+    requires forall|id:&String| known.requires((id,)),
+    ensures match out {
+        None => accepted_references(ids@, known, ids.len() as int),
+        Some(error) => exists|i:int| 0 <= i < ids.len() && accepted_references(ids@, known, i)
+            && match error {
+                ReferenceFault::Invalid(id) => id == &ids@[i] && known.ensures((id,), false),
+                ReferenceFault::Duplicate(id) => id == &ids@[i] && known.ensures((id,), true)
+                    && exists|j:int| 0 <= j < i && ids@[j]@ == id@,
+            },
     },
 {
     let mut seen = StringHashSet::new();
@@ -179,13 +279,11 @@ fn known_selection<F: Fn(&String) -> bool>(ids: &[String], known: &F) -> (ok: bo
         let registered = known(id);
         assert(known.ensures((&ids@[i as int],), registered));
         let ghost previous = seen@;
-        if !unique_known_input(registered, seen.insert(id.as_str().to_string())) {
-            if registered {
-                assert(previous.contains(id@));
-                let ghost j = choose|j:int| 0 <= j < i && ids@[j]@ == id@;
-                assert(ids@[j]@ == ids@[i as int]@);
-            }
-            return false;
+        assert(accepted_references(ids@, known, i as int));
+        if !registered { return Some(ReferenceFault::Invalid(id)); }
+        if !seen.insert(id.as_str().to_string()) {
+            assert(previous.contains(id@));
+            return Some(ReferenceFault::Duplicate(id));
         }
         assert forall|j:int| 0 <= j < i implies ids@[j]@ != id@ by {
             if ids@[j]@ == id@ { assert(previous.contains(id@)); }
@@ -204,7 +302,7 @@ fn known_selection<F: Fn(&String) -> bool>(ids: &[String], known: &F) -> (ok: bo
         }
         i += 1;
     }
-    true
+    None
 }
 
 pub fn for_consumer(consumers: &[String], name: &str) -> (selected: bool)
@@ -510,9 +608,168 @@ pub fn admit_operation_ids<'a>(values: &[Option<&'a str>])
     Ok(selected)
 }
 
+fn registration_diagnostic(error: RegistrationError, id: &str) -> (out: String)
+    ensures out@ == match error {
+        RegistrationError::Empty =>
+            "E_CACHE_CONFIG: expected nonempty chrono-cache/v2 registration"@,
+        RegistrationError::FailedRestore =>
+            "E_CACHE_RECOVERY: failed-restore recovery requires primary-checkout protection"@,
+        RegistrationError::UnconfirmedRestore =>
+            "E_CACHE_RECOVERY: unconfirmed-restore recovery requires adopted failed-restore recovery"@,
+        RegistrationError::SaveOnFailure =>
+            "E_CACHE_CONTENT: save_on_failure requires content verification"@,
+        RegistrationError::RefreshSources =>
+            "E_CACHE_FRESHNESS: source refresh requires primary-checkout restore recovery"@,
+        RegistrationError::VerifyContents =>
+            "E_CACHE_CONTENT: content verification requires primary-checkout restore recovery"@,
+        RegistrationError::MissingCacheInputs =>
+            "E_CACHE_CONFIG: cache "@ + id@ + " requires consumers, artifacts and both input classes"@,
+    },
+{
+    match error {
+        RegistrationError::Empty =>
+            "E_CACHE_CONFIG: expected nonempty chrono-cache/v2 registration".to_string(),
+        RegistrationError::FailedRestore =>
+            "E_CACHE_RECOVERY: failed-restore recovery requires primary-checkout protection".to_string(),
+        RegistrationError::UnconfirmedRestore =>
+            "E_CACHE_RECOVERY: unconfirmed-restore recovery requires adopted failed-restore recovery".to_string(),
+        RegistrationError::SaveOnFailure =>
+            "E_CACHE_CONTENT: save_on_failure requires content verification".to_string(),
+        RegistrationError::RefreshSources =>
+            "E_CACHE_FRESHNESS: source refresh requires primary-checkout restore recovery".to_string(),
+        RegistrationError::VerifyContents =>
+            "E_CACHE_CONTENT: content verification requires primary-checkout restore recovery".to_string(),
+        RegistrationError::MissingCacheInputs =>
+            "E_CACHE_CONFIG: cache ".to_string().concat(id).concat(" requires consumers, artifacts and both input classes"),
+    }
+}
+
+fn operation_diagnostic<'a, Q: FnOnce(&'a str) -> String>(error: OperationError<'a>, quote: Q)
+    -> (out: String)
+    requires forall|name:&'a str| quote.requires((name,)),
+    ensures match error {
+        OperationError::NotText => out@ == "E_CACHE_CONSUMER: operation ID must be a string"@,
+        OperationError::Empty => out@ == "E_CACHE_CONSUMER: operation source is empty"@,
+        OperationError::InvalidName(name) => exists|quoted:String| #[trigger] quote.ensures((name,), quoted)
+            && out@ == "E_CACHE_CONSUMER: E_CACHE_CONFIG: invalid registered name "@ + quoted@,
+        OperationError::Duplicate(name) => out@ == "E_CACHE_CONSUMER: duplicate operation "@ + name@,
+    },
+{
+    match error {
+        OperationError::NotText => "E_CACHE_CONSUMER: operation ID must be a string".to_string(),
+        OperationError::Empty => "E_CACHE_CONSUMER: operation source is empty".to_string(),
+        OperationError::InvalidName(name) => {
+            let quoted = quote(name);
+            assert(quote.ensures((name,), quoted));
+            "E_CACHE_CONSUMER: E_CACHE_CONFIG: invalid registered name ".to_string().concat(quoted.as_str())
+        },
+        OperationError::Duplicate(name) => "E_CACHE_CONSUMER: duplicate operation ".to_string().concat(name),
+    }
+}
+
 pub enum OperationValues<'a, T> {
     Scalar(&'a T),
     Array(&'a [T]),
+}
+
+enum OwnerFault<'a> {
+    Unknown(&'a String),
+    Mismatch(&'a String),
+}
+
+#[verifier::prophetic]
+spec fn owner_matches<'b, F: Fn(&String) -> Option<&'b str>>(id: &String, owner: &str,
+    lookup: &F) -> bool
+{
+    exists|actual:&str| #[trigger] lookup.ensures((id,), Some(actual)) && actual@ == owner@
+}
+
+#[verifier::prophetic]
+spec fn owns_prefix<'b, F: Fn(&String) -> Option<&'b str>>(ids: Seq<String>, owner: &str,
+    lookup: &F, n: int) -> bool
+{
+    0 <= n <= ids.len() && forall|j:int| 0 <= j < n ==>
+        #[trigger] owner_matches(&ids[j], owner, lookup)
+}
+
+/// A missing registration and an owner mismatch have distinct diagnostics.
+fn artifact_owners<'a, 'b, F>(ids: &'a [String], owner: &str, lookup: &F)
+    -> (out: Result<(), OwnerFault<'a>>)
+    where F: Fn(&String) -> Option<&'b str>,
+    requires forall|id:&String| lookup.requires((id,)),
+    ensures match out {
+        Ok(()) => owns_prefix(ids@, owner, lookup, ids.len() as int),
+        Err(error) => exists|i:int| 0 <= i < ids.len() && owns_prefix(ids@, owner, lookup, i)
+            && match error {
+                OwnerFault::Unknown(id) => id == &ids@[i] && lookup.ensures((id,), None),
+                OwnerFault::Mismatch(id) => id == &ids@[i] && exists|actual:&str|
+                    #[trigger] lookup.ensures((id,), Some(actual)) && actual@ != owner@,
+            },
+    },
+{
+    let mut i = 0usize;
+    while i < ids.len()
+        invariant i <= ids.len(), forall|id:&String| lookup.requires((id,)),
+            owns_prefix(ids@, owner, lookup, i as int),
+        decreases ids.len() - i,
+    {
+        let id = &ids[i];
+        let found = lookup(id);
+        assert(lookup.ensures((&ids@[i as int],), found));
+        match found {
+            None => return Err(OwnerFault::Unknown(id)),
+            Some(actual) => {
+                if actual != owner { return Err(OwnerFault::Mismatch(id)); }
+            },
+        }
+        assert(owner_matches(&ids@[i as int], owner, lookup));
+        assert(owns_prefix(ids@, owner, lookup, i + 1));
+        i += 1;
+    }
+    Ok(())
+}
+
+struct Subscription<'a> {
+    cache: &'a str,
+    consumers: &'a [String],
+    producer: &'a str,
+}
+
+spec fn subscribed(row: Subscription, consumer: &str) -> bool {
+    exists|i:int| 0 <= i < row.consumers.len() && row.consumers@[i]@ == consumer@
+}
+
+/// Check the complete selected set against the union from all operation sources.
+fn missing_producer<'a, F: Fn(&str) -> bool>(rows: &[Subscription<'a>], consumer: &str, active: F)
+    -> (out: Option<(&'a str, &'a str)>)
+    requires forall|id:&str| active.requires((id,)),
+    ensures match out {
+        None => forall|i:int| 0 <= i < rows.len() && subscribed(rows@[i], consumer)
+            ==> active.ensures((rows@[i].producer,), true),
+        Some((cache, producer)) => exists|i:int| 0 <= i < rows.len()
+            && subscribed(rows@[i], consumer)
+            && cache == rows@[i].cache && producer == rows@[i].producer
+            && active.ensures((producer,), false)
+            && forall|j:int| 0 <= j < i && subscribed(rows@[j], consumer)
+                ==> active.ensures((rows@[j].producer,), true),
+    },
+{
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant i <= rows.len(), forall|id:&str| active.requires((id,)),
+            forall|j:int| 0 <= j < i && subscribed(rows@[j], consumer)
+                ==> active.ensures((rows@[j].producer,), true),
+        decreases rows.len()-i,
+    {
+        let row = &rows[i];
+        let selected = for_consumer(row.consumers, consumer);
+        assert(selected == subscribed(rows@[i as int], consumer));
+        if !includes_producer(selected, active(row.producer)) {
+            return Some((row.cache, row.producer));
+        }
+        i += 1;
+    }
+    None
 }
 
 pub fn includes_producer(selected: bool, registered: bool) -> (admit: bool)
@@ -1009,7 +1266,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 #[cfg(not(verus_keep_ghost))]
@@ -1172,47 +1429,39 @@ fn name(value: &str) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e7564efb462e15d977fd846ee408c34861cd4870bb00b31c0858dd781ecb56ac Enumerate native name references and report the first duplicate BTreeSet insertion.
+// verus-boundary 001c0e8d45c9e9297dd0eda4cc2106372cd70231aa0a8e3685f33b080e86f011 Render the original invalid or repeated reference returned by first_bad_reference and registered_name.
 fn unique(values: &[String]) -> Result<(), String> {
-    let mut seen = BTreeSet::new();
-    for value in values {
-        name(value)?;
-        if !seen.insert(value) {
-            return Err(format!("E_CACHE_CONFIG: duplicate reference {value}"));
+    match first_bad_reference(values, &|value| registered_name(value.as_bytes())) {
+        None => Ok(()),
+        Some(ReferenceFault::Invalid(value)) => {
+            Err(format!("E_CACHE_CONFIG: invalid registered name {value:?}"))
+        }
+        Some(ReferenceFault::Duplicate(value)) => {
+            Err(format!("E_CACHE_CONFIG: duplicate reference {value}"))
         }
     }
-    Ok(())
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ec7e5ef28da619942494447951a3b5cc5564c85b48640ea4383c757841d82caa Resolve literal_path input through platform path components and native symlink checks.
+// verus-boundary d7f128fc8df13b42574307f71bbf989556433c330a642246416216fed95627aa Supply native root stripping and no_symlink_parents to resolve_literal.
 fn path(root: &Path, value: &str) -> Result<PathBuf, String> {
-    if !literal_path(value.as_bytes()) {
-        return Err("E_CACHE_PATH: expected a literal path".into());
-    }
-    let value = Path::new(value);
-    if value
-        .components()
-        .any(|c| !matches!(c, Component::Normal(_) | Component::RootDir))
-    {
-        return Err("E_CACHE_PATH: nonliteral path component".into());
-    }
-    if value.is_absolute() {
-        no_symlink_parents(
-            Path::new("/"),
-            value
+    resolve_literal(
+        value,
+        |absolute| {
+            let relative = Path::new(absolute)
                 .strip_prefix("/")
-                .map_err(|e| e.to_string())?
-                .to_str()
-                .ok_or("E_CACHE_PATH: non-UTF8 path")?,
-        )
-    } else {
-        no_symlink_parents(root, value.to_str().ok_or("E_CACHE_PATH: non-UTF8 path")?)
-    }
+                .map_err(|e| e.to_string())?;
+            no_symlink_parents(
+                Path::new("/"),
+                relative.to_str().ok_or("E_CACHE_PATH: non-UTF8 path")?,
+            )
+        },
+        |relative| no_symlink_parents(root, relative),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary bf5d56f310b18ecf2ac54c938e8f454c1d8f8431dfb0e5b16ec60cd9edbbeb93 Read deserialized config maps into check_registration, check_consumer_contract, valid_operation_source, check_cache_recovery and check_cache_inputs.
+// verus-boundary ab6873b67702f02f2eb1a59fa79c55ef33c8da1f976ba5d2865a662d1f65b5b3 Project ordered registrations, host inputs and owner lookups into missing_contract, check_cache_recovery, plan_recovery_caches, first_bad_reference and artifact_owners.
 pub fn validate(c: &Config) -> Result<(), String> {
     if let Some(error) = check_registration(
         verified_planner::current_registration(&c.schema),
@@ -1224,14 +1473,14 @@ pub fn validate(c: &Config) -> Result<(), String> {
         return Err(registration_diagnostic(error, ""));
     }
     let consumers: BTreeSet<_> = c.caches.values().flat_map(|c| &c.consumers).collect();
-    for consumer in &consumers {
-        if let Some(ConsumerContractError::Missing) =
-            check_consumer_contract(true, c.consumer_operations.get(*consumer).map(Vec::len))
-        {
-            return Err(format!(
-                "E_CACHE_CONSUMER: missing operation contract for {consumer}"
-            ));
-        }
+    let counts: Vec<_> = consumers
+        .iter()
+        .map(|&name| (name, c.consumer_operations.get(name).map(Vec::len)))
+        .collect();
+    if let Some(consumer) = missing_contract(&counts) {
+        return Err(format!(
+            "E_CACHE_CONSUMER: missing operation contract for {consumer}"
+        ));
     }
     for (consumer, sources) in &c.consumer_operations {
         name(consumer)?;
@@ -1242,22 +1491,27 @@ pub fn validate(c: &Config) -> Result<(), String> {
                 "E_CACHE_CONSUMER: unused or empty operation contract for {consumer}"
             ));
         }
-        let mut seen = BTreeSet::new();
-        for source in sources {
-            files::relative_path(&source.registry)?;
-            if !valid_operation_source(
-                source.registry.starts_with(".chrono-harness/"),
-                source.pointer.starts_with('/'),
-                seen.insert((&source.registry, &source.pointer)),
-            ) {
-                return Err(format!(
-                    "E_CACHE_CONSUMER: invalid operation source for {consumer}"
-                ));
-            }
-        }
+        verified_planner::plan_recovery_caches(BTreeSet::new(), sources, &|mut seen, index, _| {
+            let source = &sources[index];
+            let status = files::relative_path(&source.registry).and_then(|()| {
+                if valid_operation_source(
+                    verified_planner::restore_prefix(&source.registry, Some(".chrono-harness/")),
+                    verified_planner::restore_prefix(&source.pointer, Some("/")),
+                    seen.insert((&source.registry, &source.pointer)),
+                ) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "E_CACHE_CONSUMER: invalid operation source for {consumer}"
+                    ))
+                }
+            });
+            (seen, status)
+        })
+        .1?;
     }
     name(&c.namespace)?;
-    if !c.artifact_registry.starts_with(".chrono-harness/") {
+    if !verified_planner::restore_prefix(&c.artifact_registry, Some(".chrono-harness/")) {
         return Err("E_CACHE_CONFIG: artifact registry must belong to host .chrono-harness".into());
     }
     files::relative_path(&c.artifact_registry)?;
@@ -1275,7 +1529,10 @@ pub fn validate(c: &Config) -> Result<(), String> {
         } = input
         {
             files::relative_path(registry)?;
-            if !registry.starts_with(".chrono-harness/") || node.is_empty() || edges.is_empty() {
+            if !verified_planner::restore_prefix(registry, Some(".chrono-harness/"))
+                || node.is_empty()
+                || edges.is_empty()
+            {
                 return Err("E_CACHE_CONFIG: registered file inputs need a host registry, node and edge kinds".into());
             }
             unique(edges)?;
@@ -1285,19 +1542,14 @@ pub fn validate(c: &Config) -> Result<(), String> {
         } = input
         {
             command.validate()?;
-            let mut names = BTreeSet::new();
-            for name in inherit {
-                if name.is_empty()
-                    || name.contains(['=', '\0'])
-                    || !names.insert(name)
-                    || command.env.contains_key(name)
-                {
-                    return Err("E_CACHE_CONFIG: invalid or ambiguous probe environment".into());
-                }
+            if !known_selection(inherit, &|name| {
+                retention::command_field(name.as_bytes(), true) && !command.env.contains_key(name)
+            }) {
+                return Err("E_CACHE_CONFIG: invalid or ambiguous probe environment".into());
             }
         }
         if let Input::Environment { name, .. } = input {
-            if name.is_empty() || name.contains(['=', '\0']) {
+            if !retention::command_field(name.as_bytes(), true) {
                 return Err("E_CACHE_CONFIG: invalid environment name".into());
             }
         }
@@ -1334,84 +1586,55 @@ pub fn validate(c: &Config) -> Result<(), String> {
         unique(&cache.artifacts)?;
         unique(&cache.compatibility_inputs)?;
         unique(&cache.source_inputs)?;
-        let mut inputs = BTreeSet::new();
-        for input in cache
+        let inputs: Vec<_> = cache
             .compatibility_inputs
             .iter()
             .chain(&cache.source_inputs)
-        {
-            if !unique_known_input(c.inputs.contains_key(input), inputs.insert(input)) {
-                return Err(format!(
+            .collect();
+        verified_planner::plan_recovery_caches(BTreeSet::new(), &inputs, &|mut seen, _, &input| {
+            let admitted = unique_known_input(c.inputs.contains_key(input), seen.insert(input));
+            let result = if admitted {
+                Ok(())
+            } else {
+                Err(format!(
                     "E_CACHE_CONFIG: missing or repeated input {input} in {id}"
-                ));
+                ))
+            };
+            (seen, result)
+        })
+        .1?;
+        artifact_owners(&cache.artifacts, &cache.owner, &|artifact| {
+            c.artifacts.get(artifact).map(|a| a.owner.as_str())
+        })
+        .map_err(|error| match error {
+            OwnerFault::Unknown(artifact) => format!("E_CACHE_CONFIG: unknown artifact {artifact}"),
+            OwnerFault::Mismatch(artifact) => {
+                format!("E_CACHE_CONFIG: artifact {artifact} owner differs from cache {id}")
             }
-        }
-        for artifact in &cache.artifacts {
-            let a = c
-                .artifacts
-                .get(artifact)
-                .ok_or_else(|| format!("E_CACHE_CONFIG: unknown artifact {artifact}"))?;
-            if a.owner != cache.owner {
-                return Err(format!(
-                    "E_CACHE_CONFIG: artifact {artifact} owner differs from cache {id}"
-                ));
-            }
-        }
+        })?;
     }
     Ok(())
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e19e9a5a5bd79055d6378a7645f2cc77b8a9ff371be5f2e5d151e751916b95ff Format the verified registration failure with its native cache identifier.
-fn registration_diagnostic(error: RegistrationError, id: &str) -> String {
-    match error {
-        RegistrationError::Empty =>
-            "E_CACHE_CONFIG: expected nonempty chrono-cache/v2 registration",
-        RegistrationError::FailedRestore =>
-            "E_CACHE_RECOVERY: failed-restore recovery requires primary-checkout protection",
-        RegistrationError::UnconfirmedRestore =>
-            "E_CACHE_RECOVERY: unconfirmed-restore recovery requires adopted failed-restore recovery",
-        RegistrationError::SaveOnFailure =>
-            "E_CACHE_CONTENT: save_on_failure requires content verification",
-        RegistrationError::RefreshSources =>
-            "E_CACHE_FRESHNESS: source refresh requires primary-checkout restore recovery",
-        RegistrationError::VerifyContents =>
-            "E_CACHE_CONTENT: content verification requires primary-checkout restore recovery",
-        RegistrationError::MissingCacheInputs => return format!(
-            "E_CACHE_CONFIG: cache {id} requires consumers, artifacts and both input classes"
-        ),
-    }.into()
-}
-
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary 37d3bde0165439ef5d03810855bd3e0691232616722aa2061126131596b8b34b Render the original operation binding diagnostic.
-fn operation_diagnostic(error: OperationError<'_>) -> String {
-    match error {
-        OperationError::NotText => "E_CACHE_CONSUMER: operation ID must be a string".into(),
-        OperationError::Empty => "E_CACHE_CONSUMER: operation source is empty".into(),
-        OperationError::InvalidName(name) => {
-            format!("E_CACHE_CONSUMER: E_CACHE_CONFIG: invalid registered name {name:?}")
-        }
-        OperationError::Duplicate(operation) => {
-            format!("E_CACHE_CONSUMER: duplicate operation {operation}")
-        }
-    }
-}
-
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary f39d00cf20e9ab5a4cdcb3cb00086d1c138b2e31d414befb45a780202bd90f03 Read registered JSON pointers for operation_values and admit_operation_ids and look up producer bindings for includes_producer.
+// verus-boundary 6a062543c22e48b31aed0f8cddca27d815edad3c2eddc70fbd2b599114317454 Read each native JSON registry once and project pointers and operation sets for plan_recovery_caches, admit_operation_ids and missing_producer.
 fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value, String> {
-    let mut operations = BTreeSet::new();
-    let mut sources = Vec::new();
-    let mut registries = BTreeMap::new();
-    for source in &c.consumer_operations[consumer] {
-        if !registries.contains_key(&source.registry) {
-            let raw = fs::read(no_symlink_parents(root, &source.registry)?)
-                .map_err(|e| format!("E_CACHE_CONSUMER: {}: {e}", source.registry))?;
-            let value: Value = decode(&raw)?;
-            registries.insert(source.registry.clone(), (sha256(&raw), value));
-        }
-        let (digest, registry) = &registries[&source.registry];
+    let declared = &c.consumer_operations[consumer];
+    let read_source = |registries: &mut BTreeMap<String, (String, Value)>,
+                       operations: &mut BTreeSet<String>,
+                       sources: &mut Vec<Value>,
+                       source: &OperationSource|
+     -> Result<(), String> {
+        // One observation per registry, even when several pointers refer to it.
+        let (digest, registry) = &*match registries.entry(source.registry.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let raw = fs::read(no_symlink_parents(root, &source.registry)?)
+                    .map_err(|e| format!("E_CACHE_CONSUMER: {}: {e}", source.registry))?;
+                let value: Value = decode(&raw)?;
+                entry.insert((sha256(&raw), value))
+            }
+        };
         let value = registry.pointer(&source.pointer).ok_or_else(|| {
             format!(
                 "E_CACHE_CONSUMER: missing {}#{} for {consumer}",
@@ -1433,24 +1656,39 @@ fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value,
         };
         let observed: Vec<_> = values.iter().map(Value::as_str).collect();
         let selected: BTreeSet<_> = admit_operation_ids(&observed)
-            .map_err(operation_diagnostic)?
+            .map_err(|error| operation_diagnostic(error, |name| format!("{name:?}")))?
             .into_iter()
             .map(str::to_owned)
             .collect();
         operations.extend(selected.iter().cloned());
         sources.push(json!({"registry":source.registry,"pointer":source.pointer,
             "sha256":digest,"operations":selected}));
-    }
-    for (id, cache) in &c.caches {
-        if !includes_producer(
-            for_consumer(&cache.consumers, consumer),
-            operations.contains(&cache.producer),
-        ) {
-            return Err(format!(
-                "E_CACHE_CONSUMER: {consumer} does not register producer {} for cache {id}",
-                cache.producer
-            ));
-        }
+        Ok(())
+    };
+    let ((_, operations, sources), status) = verified_planner::plan_recovery_caches(
+        (BTreeMap::new(), BTreeSet::new(), Vec::new()),
+        declared,
+        &|(mut registries, mut operations, mut sources), _, source| {
+            let result = read_source(&mut registries, &mut operations, &mut sources, source);
+            ((registries, operations, sources), result)
+        },
+    );
+    status?;
+    let subscriptions: Vec<_> = c
+        .caches
+        .iter()
+        .map(|(id, cache)| Subscription {
+            cache: id,
+            consumers: &cache.consumers,
+            producer: &cache.producer,
+        })
+        .collect();
+    if let Some((id, producer)) =
+        missing_producer(&subscriptions, consumer, |id| operations.contains(id))
+    {
+        return Err(format!(
+            "E_CACHE_CONSUMER: {consumer} does not register producer {producer} for cache {id}"
+        ));
     }
     Ok(json!({"status":"declared","operations":operations,"sources":sources}))
 }

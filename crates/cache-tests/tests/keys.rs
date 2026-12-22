@@ -2361,3 +2361,230 @@ fn preparation_preserves_first_failure_and_partial_writes() {
         }
     }
 }
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn registration_retains_the_first_reference_and_exact_owner_error() {
+    let (_host, config) = fixture();
+    let validate =
+        |config: &Value| chrono_cache::validate(&serde_json::from_value(config.clone()).unwrap());
+    for (field, values, expected) in [
+        (
+            "compatibility_inputs",
+            json!(["compiler", "compiler", "bad/name"]),
+            "duplicate reference compiler",
+        ),
+        (
+            "compatibility_inputs",
+            json!(["compiler", "bad/name", "compiler"]),
+            "invalid registered name \"bad/name\"",
+        ),
+        (
+            "source_inputs",
+            json!(["source", "compiler", "absent"]),
+            "missing or repeated input compiler in project",
+        ),
+        (
+            "source_inputs",
+            json!(["absent", "compiler"]),
+            "missing or repeated input absent in project",
+        ),
+        (
+            "artifacts",
+            json!(["target", "other-target", "missing"]),
+            "artifact other-target owner differs from cache project",
+        ),
+        (
+            "artifacts",
+            json!(["target", "missing", "other-target"]),
+            "unknown artifact missing",
+        ),
+        (
+            "artifacts",
+            json!([]),
+            "cache project requires consumers, artifacts and both input classes",
+        ),
+    ] {
+        let mut changed = config.clone();
+        changed["caches"]["project"][field] = values;
+        assert_eq!(
+            validate(&changed).unwrap_err(),
+            format!("E_CACHE_CONFIG: {expected}")
+        );
+    }
+    let mut changed = config.clone();
+    changed["namespace"] = json!("a".repeat(128));
+    validate(&changed).unwrap();
+    for name in ["", &"a".repeat(129), "x/λ\n"] {
+        changed["namespace"] = json!(name);
+        assert_eq!(
+            validate(&changed).unwrap_err(),
+            format!("E_CACHE_CONFIG: invalid registered name {name:?}")
+        );
+    }
+    changed["consumer_operations"]["check.one"] = json!([]);
+    changed["consumer_operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("check.two");
+    assert_eq!(
+        validate(&changed).unwrap_err(),
+        "E_CACHE_CONSUMER: missing operation contract for check.two"
+    );
+    changed["recover_failed_restores"] = json!(true);
+    changed["recover_unconfirmed_restores"] = json!(true);
+    assert_eq!(
+        validate(&changed).unwrap_err(),
+        "E_CACHE_RECOVERY: failed-restore recovery requires primary-checkout protection"
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn invalid_inherited_names_stop_before_any_probe_or_plan_output() {
+    let (host, mut config) = fixture();
+    let root = host.path();
+    cache_host::probe_config(root, &mut config, json!(["exit"]));
+    config["inputs"]["compiler"]["command"]["env"] = json!({"BOUND":"explicit"});
+    let output = ".chrono-harness/state/cache/check/plan.json";
+    for inherited in [
+        json!(["X", "X"]),
+        json!(["BOUND"]),
+        json!(["A=B"]),
+        json!(["A\0B"]),
+        json!([""]),
+    ] {
+        config["inputs"]["compiler"]["inherit"] = inherited;
+        fs::write(
+            root.join(".chrono-harness/cache.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let failed = cache_host::invoke(root, output);
+        assert_eq!(failed.status.code(), Some(2), "{failed:?}");
+        assert!(failed.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&failed.stderr)
+                .contains("invalid or ambiguous probe environment"),
+            "{failed:?}"
+        );
+        assert!(!root.join(output).exists());
+        assert!(!root.join(".chrono-harness/state/cache-probes").exists());
+    }
+    config["inputs"]["compiler"] = json!({"kind":"environment","name":"x=y","presence":"absent"});
+    assert_eq!(
+        plan(root, &config, "check.one").unwrap_err(),
+        "E_CACHE_CONFIG: invalid environment name"
+    );
+}
+
+#[test]
+#[cfg(all(unix, not(verus_keep_ghost)))]
+fn literal_inputs_choose_the_host_or_filesystem_root_and_reject_components_before_io() {
+    let (host, mut config) = fixture();
+    let root = host.path();
+    let physical = fs::canonicalize(root).unwrap();
+    fs::create_dir(root.join("dir")).unwrap();
+    fs::write(root.join("dir/..x"), b"source-one").unwrap();
+    let reference =
+        plan(root, &config, "check.one").unwrap()["inputs"]["source"]["observation"].clone();
+    for input in [
+        root.join("dir/..x").canonicalize().unwrap(),
+        physical.join("./source"),
+        "dir//./..x".into(),
+    ] {
+        config["inputs"]["source"]["path"] = json!(input);
+        let candidate = plan(root, &config, "check.one").unwrap();
+        assert_eq!(candidate["inputs"]["source"]["observation"], reference);
+    }
+    for (value, reason) in [
+        ("./source", "nonliteral path component"),
+        ("dir/../source", "nonliteral path component"),
+        ("/../missing", "nonliteral path component"),
+        ("../*", "expected a literal path"),
+        ("dir/??", "expected a literal path"),
+        ("bad\0path", "expected a literal path"),
+        ("", "expected a literal path"),
+    ] {
+        config["inputs"]["source"]["path"] = json!(value);
+        assert_eq!(
+            plan(root, &config, "check.one").unwrap_err(),
+            format!("E_CACHE_PATH: {reason}"),
+            "{value:?}"
+        );
+    }
+    std::os::unix::fs::symlink("dir", root.join("alias")).unwrap();
+    config["inputs"]["source"]["path"] = json!(physical.join("alias/..x"));
+    assert_eq!(
+        plan(root, &config, "check.one").unwrap_err(),
+        format!(
+            "symlink path is not allowed: {}",
+            physical.join("alias").display()
+        )
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn operation_union_preserves_source_receipts_and_rejects_the_first_retired_producer() {
+    let (host, mut config) = fixture();
+    let root = host.path();
+    let registry = ".chrono-harness/operations.json";
+    let second = ".chrono-harness/extra.json";
+    let original = br#"{"build":["build.project","shared"],"also":"shared"}"#;
+    let extra = br#"{"jobs":["shared","build.other"]}"#;
+    fs::write(root.join(registry), original).unwrap();
+    fs::write(root.join(second), extra).unwrap();
+    fs::write(root.join("unavailable-other-input"), b"other").unwrap();
+    config["caches"]["other"]["consumers"] = json!(["check.other", "check.one"]);
+    config["consumer_operations"]["check.one"] = json!([
+        {"registry":registry,"pointer":"/build"},
+        {"registry":registry,"pointer":"/also"},
+        {"registry":second,"pointer":"/jobs"}
+    ]);
+    let prepared = plan(root, &config, "check.one").unwrap();
+    assert_eq!(prepared["caches"].as_object().unwrap().len(), 2);
+    let first_digest = hex::encode(Sha256::digest(original));
+    assert_eq!(
+        prepared["consumer_operations"],
+        json!({
+            "status":"declared",
+            "operations":["build.other","build.project","shared"],
+            "sources":[
+                {"registry":registry,"pointer":"/build","sha256":first_digest,"operations":["build.project","shared"]},
+                {"registry":registry,"pointer":"/also","sha256":first_digest,"operations":["shared"]},
+                {"registry":second,"pointer":"/jobs","sha256":hex::encode(Sha256::digest(extra)),"operations":["build.other","shared"]}
+            ]
+        })
+    );
+    let config_path = root.join(".chrono-harness/cache.json");
+    fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+    fs::remove_file(root.join("compiler")).unwrap();
+    let output = ".chrono-harness/state/cache/check/plan.json";
+    let reject = |expected: &str| {
+        let result = cache_host::invoke(root, output);
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(result.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(expected),
+            "{result:?}"
+        );
+        assert!(!root.join(output).exists());
+    };
+    fs::write(
+        root.join(registry),
+        br#"{"build":["shared"],"also":"shared"}"#,
+    )
+    .unwrap();
+    reject("check.one does not register producer build.project for cache project");
+    fs::write(root.join(second), br#"{"jobs":["shared"]}"#).unwrap();
+    reject("check.one does not register producer build.other for cache other");
+    fs::write(root.join(registry), br#"{"build":"shared"}"#).unwrap();
+    fs::remove_file(root.join(second)).unwrap();
+    reject("missing .chrono-harness/operations.json#/also for check.one");
+    fs::write(root.join(registry), br#"{"build":["x\n/y",1]}"#).unwrap();
+    assert_eq!(
+        plan(root, &config, "check.one").unwrap_err(),
+        "E_CACHE_CONSUMER: E_CACHE_CONFIG: invalid registered name \"x\\n/y\""
+    );
+}
