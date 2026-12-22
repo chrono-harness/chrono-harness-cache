@@ -14,6 +14,53 @@ use crate::verified_planner::text::exec_same_text;
 verus! {
 pub enum ResumePhase { Maintain, Unfinished, Publish, CheckOriginal }
 
+/// Return the direct plan only after every registered cache has declined
+/// the command path. A command stops the scan at its first selected cache.
+pub fn direct_plan<C, T, F, D>(caches: &[C], probe: F, direct: D) -> (out: Option<T>)
+    where F: Fn(&C) -> bool, D: FnOnce() -> T,
+    requires forall|c: &C| probe.requires((c,)), direct.requires(()),
+    ensures match out {
+        Some(plan) => direct.ensures((), plan) &&
+            forall|j: int| 0 <= j < caches.len() ==> #[trigger] probe.ensures((&caches@[j],), false),
+        None => exists|i: int| 0 <= i < caches.len() && #[trigger] probe.ensures((&caches@[i],), true)
+            && forall|j: int| 0 <= j < i ==> #[trigger] probe.ensures((&caches@[j],), false),
+    },
+{
+    let mut i = 0usize;
+    while i < caches.len()
+        invariant i <= caches.len(), forall|c: &C| probe.requires((c,)),
+            forall|j: int| 0 <= j < i ==> #[trigger] probe.ensures((&caches@[j],), false),
+        decreases caches.len() - i,
+    {
+        if probe(&caches[i]) { return None; }
+        i += 1;
+    }
+    Some(direct())
+}
+
+pub enum AttemptRoute<T> {
+    Replay(T),
+    Fresh(Result<bool, String>),
+}
+
+/// Recheck enrollment only when there was no retained record. Preserve
+/// lookup errors instead of falling through to a new attempt.
+pub fn attempt_route<T, F: FnOnce() -> Result<bool, String>>(
+    existing: Result<Option<T>, String>, fresh: F,
+) -> (out: Result<AttemptRoute<T>, String>)
+    requires existing == Ok(None) ==> fresh.requires(()),
+    ensures match existing {
+        Err(error) => out == Err::<AttemptRoute<T>, String>(error),
+        Ok(Some(record)) => out == Ok::<AttemptRoute<T>, String>(AttemptRoute::Replay(record)),
+        Ok(None) => out matches Ok(AttemptRoute::Fresh(admitted)) && fresh.ensures((), admitted),
+    },
+{
+    match existing? {
+        Some(record) => Ok(AttemptRoute::Replay(record)),
+        None => Ok(AttemptRoute::Fresh(fresh())),
+    }
+}
+
 /// A command in either input list matters only for a selected cache.
 /// The host supplies the registered kind for each visited input ID.
 #[verifier::prophetic]
@@ -1179,7 +1226,7 @@ mod runtime {
 
     /// An explicit plan-output names the exact attempt. Calls without an output
     /// allocate independent attempts, including callers of the public Rust API.
-    // verus-boundary 241f62834c0807f465258d1d59d050e85435ad9590943e9b29b735c00849dadc Enumerate registered caches for cache_requires_probe. Supply paths, JSON, clocks, owner and input observations to attempt_directory, existing_attempt, request_declaration, read_attempt_result, replay, start_cache_attempt and finalize_cache_attempt.
+    // verus-boundary d2749e95fb38aeff9f01b89ef27ad3e3916a984f6e8930be0528c7ff1ce5a196 Enumerate caches for direct_plan and cache_requires_probe. Supply owner records and host IO to existing_attempt, attempt_route, read_attempt_result, replay, start_cache_attempt and finalize_cache_attempt.
     pub(crate) fn prepare(
         root: &Path,
         c: &crate::Config,
@@ -1188,16 +1235,19 @@ mod runtime {
     ) -> Result<Value, String> {
         crate::validate(c)?;
         crate::name(consumer)?;
-        let has_probe = c.caches.values().any(|cache| {
-            decision::cache_requires_probe(
-                crate::for_consumer(&cache.consumers, consumer),
-                &cache.compatibility_inputs,
-                &cache.source_inputs,
-                |id| matches!(c.inputs[id], crate::Input::Command { .. }),
-            )
-        });
-        if !has_probe {
-            return crate::prepare_inputs(root, c, consumer, None, None);
+        if let Some(plan) = decision::direct_plan(
+            &c.caches.values().collect::<Vec<_>>(),
+            |cache| {
+                decision::cache_requires_probe(
+                    crate::for_consumer(&cache.consumers, consumer),
+                    &cache.compatibility_inputs,
+                    &cache.source_inputs,
+                    |id| matches!(c.inputs[id], crate::Input::Command { .. }),
+                )
+            },
+            || crate::prepare_inputs(root, c, consumer, None, None),
+        ) {
+            return plan;
         }
         let began = std::time::Instant::now();
         let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
@@ -1237,42 +1287,47 @@ mod runtime {
                         )
                     }))
             },
-        )?;
-        if let Some((id, original, phase, retained)) = existing {
-            let declared = decision::request_declaration(
-                &retained,
-                8,
-                &|node: &Value| node.get("request_sha256").is_some(),
-                &|node: &Value| node.get("original"),
-            );
-            let (request_sha256, raw) = decision::read_attempt_result(
-                &relative,
-                &original,
-                declared["request_sha256"].as_str(),
-                || digest(&request),
-                || {
-                    fs::read(directory.join("result.json")).map_err(|e| {
-                        format!("E_CACHE_ATTEMPT: unknown original result ({e}); no redispatch; original {relative}")
-                    })
-                },
-            )?;
-            let result: Value = decode(&raw)?;
-            return replay(
-                &state,
-                &root,
-                &relative,
-                &role,
-                &id,
-                &phase,
-                &request_sha256,
-                &result,
-                &raw,
-            );
-        }
+        );
+        let fresh = match decision::attempt_route(existing, || {
+            decision::fresh_attempt(state.enrolled(&relative), || directory.exists())
+        })? {
+            decision::AttemptRoute::Fresh(fresh) => fresh,
+            decision::AttemptRoute::Replay((id, original, phase, retained)) => {
+                let declared = decision::request_declaration(
+                    &retained,
+                    8,
+                    &|node: &Value| node.get("request_sha256").is_some(),
+                    &|node: &Value| node.get("original"),
+                );
+                let (request_sha256, raw) = decision::read_attempt_result(
+                    &relative,
+                    &original,
+                    declared["request_sha256"].as_str(),
+                    || digest(&request),
+                    || {
+                        fs::read(directory.join("result.json")).map_err(|e| {
+                            format!("E_CACHE_ATTEMPT: unknown original result ({e}); no redispatch; original {relative}")
+                        })
+                    },
+                )?;
+                let result: Value = decode(&raw)?;
+                return replay(
+                    &state,
+                    &root,
+                    &relative,
+                    &role,
+                    &id,
+                    &phase,
+                    &request_sha256,
+                    &result,
+                    &raw,
+                );
+            }
+        };
         // Retired/unrooted addresses cannot be used to repeat the same attempt.
         let (attempt, request_sha256, terminal, result, updated) = decision::start_cache_attempt(
             &relative,
-            decision::fresh_attempt(state.enrolled(&relative), || directory.exists()),
+            fresh,
             || {
                 tracing::debug!(
                     event_id = "cache.attempt.admitted",

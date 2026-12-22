@@ -37,6 +37,59 @@ pub fn dispatch_probe<C, T, E, R, X>(command: Result<C, E>, record: R, execute: 
     (true, result)
 }
 
+/// Keep a dispatch failure even when its own error receipt cannot be published.
+pub fn dispatch_result<T, E, W>(invoked: bool, result: Result<T, E>, write: W)
+    -> (out: Result<T, (E, Option<E>)>)
+    where W: FnOnce(&E, &'static str, bool) -> Result<(), E>,
+    requires forall|e: &E, phase: &'static str, launch: bool| write.requires((e, phase, launch)),
+    ensures match result {
+        Ok(value) => out == Ok::<T, (E, Option<E>)>(value),
+        Err(e) => exists|recorded: Result<(), E>, phase: &'static str|
+            #[trigger] write.ensures((&e, phase, invoked), recorded)
+            && phase@ == if invoked { "unknown"@ } else { "not-dispatched"@ }
+            && out == Err::<T, (E, Option<E>)>((e, match recorded {
+                Ok(()) => None, Err(publication) => Some(publication),
+            })),
+    },
+{
+    let error = match result { Ok(value) => return Ok(value), Err(e) => e };
+    let completion = if invoked { "unknown" } else { "not-dispatched" };
+    let recorded = write(&error, completion, invoked);
+    assert(write.ensures((&error, completion, invoked), recorded));
+    Err((error, match recorded { Ok(()) => None, Err(publication) => Some(publication) }))
+}
+
+/// Publish before hashing. Bind the launch check to the digest handed to
+/// the plan. A rejected launch cannot establish terminality or supply a key.
+pub fn check_receipt<D, E, H, L, T>(publication: Result<(), E>, identity: H, launch: L,
+    exit_code: i32, signal: Option<i32>, joined: bool, failed: bool, selected: T)
+    -> (out: Result<(D, bool, Result<T, ProbeError<E>>), E>)
+    where H: FnOnce() -> Result<D, E>, L: FnOnce(&D) -> Result<(), E>,
+    requires identity.requires(()), forall|d: &D| launch.requires((d,)),
+    ensures match publication {
+        Err(e) => out == Err::<(D, bool, Result<T, ProbeError<E>>), E>(e),
+        Ok(()) => match out {
+            Err(e) => identity.ensures((), Err(e)),
+            Ok((digest, unknown, admitted)) => identity.ensures((), Ok(digest))
+                && exists|checked: Result<(), E>| #[trigger] launch.ensures((&digest,), checked)
+                && unknown == (checked.is_err() || (exit_code < 0 && signal.is_none()) || !joined)
+                && admitted == match checked {
+                    Err(e) => Err(ProbeError::Launch(e)),
+                    Ok(()) => if unknown { Err(ProbeError::Unknown) }
+                        else if exit_code != 0 || failed { Err(ProbeError::Failed) }
+                        else { Ok(selected) },
+                },
+        },
+    },
+{
+    publication?;
+    let digest = identity()?;
+    let checked = launch(&digest);
+    assert(launch.ensures((&digest,), checked));
+    let (terminal, admitted) = admit_probe(checked, exit_code, signal, joined, failed, selected);
+    Ok((digest, !terminal, admitted))
+}
+
 pub enum ProbeError<E> {
     Launch(E),
     Unknown,
@@ -71,7 +124,7 @@ pub fn admit_probe<E, T>(
 #[cfg(not(verus_keep_ghost))]
 use crate::retention::CommandSpec;
 #[cfg(not(verus_keep_ghost))]
-use crate::{file_identity, sha256};
+use crate::{collect_inputs, file_identity, inherited_value, sha256};
 #[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, Serialize};
 #[cfg(not(verus_keep_ghost))]
@@ -88,7 +141,7 @@ pub enum ResultKind {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 13246daea60abd4050ca10fa3018c71fd5b334cb7bc070aebb473af18fbbfb3c Supply environment, command, receipt and process IO to dispatch_probe, admit_probe and probe_path_end.
+// verus-boundary aae8b2207f35a12bd3bf4c38f0558fc4a777bca7d2ca1bdb0ec06951a3285f7b Supply environment, process and owner IO to collect_inputs, dispatch_probe, dispatch_result and check_receipt. Encode observed values and resolve paths checked by probe_path_end.
 pub fn observe(
     root: &Path,
     command: &CommandSpec,
@@ -111,15 +164,24 @@ pub fn observe(
     attempt.record(&directory.join("intent.json"), &intent)?;
     let prepared = (|| {
         let mut command = command.clone();
-        for name in inherit {
-            match std::env::var(name) {
-                Ok(value) => {
-                    command.env.insert(name.clone(), value);
-                }
-                Err(std::env::VarError::NotPresent) => {}
-                Err(e) => return Err(format!("environment {name}: {e}")),
-            }
-        }
+        let (env, refreshed) = collect_inputs(
+            command.env,
+            inherit,
+            &|_, _| false,
+            &|name| {
+                inherited_value(
+                    std::env::var(name)
+                        .map_err(|e| (matches!(e, std::env::VarError::NotPresent), e)),
+                )
+                .map_err(|e| format!("environment {name}: {e}"))
+            },
+            &|mut env, name, value| {
+                env.insert(name.clone(), value);
+                env
+            },
+        );
+        refreshed?;
+        command.env = env;
         let executable = command.program(root)?;
         let (executable_sha256, _) = file_identity(&executable)?;
         command.program = executable
@@ -143,27 +205,18 @@ pub fn observe(
                 .execute(input_id, &command, &executable_sha256)
         },
     );
-    let process = match evaluated {
-        Ok(process) => process,
-        Err(error) => {
-            let record = json!({"error":error,"engine_invoked":invoked,"returned_task_identity":null,
-                "launch_original":if invoked {json!({"path":"launch.json","availability":"not-assessed"})} else {Value::Null},
-                "terminal_result":null,"completion":if invoked {"unknown"} else {"not-dispatched"}});
-            attempt
-                .record(&directory.join("error.json"), &record)
-                .map_err(|publication| {
-                    format!(
-                        "E_CACHE_PROBE: {error}; error publication: {publication}; attempt {}",
-                        attempt.relative
-                    )
-                })?;
-            return Err(format!(
-                "E_CACHE_PROBE: {error}; original {}/{}",
-                attempt.relative,
-                format!("{input_id}/error.json")
-            ));
-        }
-    };
+    let process = dispatch_result(invoked, evaluated, |error, completion, engine_invoked| {
+        let record = json!({"error":error,"engine_invoked":engine_invoked,"returned_task_identity":null,
+            "launch_original":if engine_invoked {json!({"path":"launch.json","availability":"not-assessed"})} else {Value::Null},
+            "terminal_result":null,"completion":completion});
+        attempt.record(&directory.join("error.json"), &record)
+    })
+    .map_err(|(error, publication)| match publication {
+        Some(publication) => format!(
+            "E_CACHE_PROBE: {error}; error publication: {publication}; attempt {}", attempt.relative
+        ),
+        None => format!("E_CACHE_PROBE: {error}; original {}/{input_id}/error.json", attempt.relative),
+    })?;
     // Publish the actual receipt before evaluating launch, exit or file-path semantics.
     #[derive(Deserialize)]
     struct Process {
@@ -183,22 +236,25 @@ pub fn observe(
     let process_value = process;
     let process: Process =
         serde_json::from_value(process_value.clone()).map_err(|e| e.to_string())?;
-    attempt.record(&directory.join("process.json"), &process_value).map_err(|e|
-        format!("E_CACHE_PROBE: original receipt publication: {e}; attempt {}; observed exit {} signal {:?}; original {original}", attempt.publication.id(), process.exit_code, process.exit_signal))?;
-    let (original_digest, _) = file_identity(&directory.join("process.json"))?;
-    let launch = attempt
-        .publication
-        .session
-        .launch(Path::new(&original), &original_digest);
-    let (terminal, admitted) = admit_probe(
-        launch,
+    let receipt = directory.join("process.json");
+    let published = attempt.record(&receipt, &process_value).map_err(|e|
+        format!("E_CACHE_PROBE: original receipt publication: {e}; attempt {}; observed exit {} signal {:?}; original {original}", attempt.publication.id(), process.exit_code, process.exit_signal));
+    let (original_digest, unknown, admitted) = check_receipt(
+        published,
+        || file_identity(&receipt).map(|(digest, _)| digest),
+        |digest| {
+            attempt
+                .publication
+                .session
+                .launch(Path::new(&original), digest)
+        },
         process.exit_code,
         process.exit_signal,
         process.owned_work_joined,
         process.failure.is_some(),
         result,
-    );
-    attempt.unknown.set(!terminal);
+    )?;
+    attempt.unknown.set(unknown);
     let result = admitted.map_err(|error| match error {
         ProbeError::Launch(error) => format!("E_CACHE_PROBE: {error}; original {original}"),
         ProbeError::Unknown => {

@@ -147,7 +147,13 @@ fn execute(root: &Path, q: &Value) -> Reply {
         .map_err(|e| e.to_string())?;
     let child_pid = child.id();
     let launcher_pid = std::process::id();
-    let launch = json!({"schema":"chrono-process-launch/v1","launcher_pid":launcher_pid,"child_pid":child_pid,"executable":program,"sha256":q["expected_sha256"]});
+    // Publish a conflicting launch before the response, without racing the child.
+    let launch_pid = if env.contains_key("CACHE_TEST_MISMATCH_LAUNCH") {
+        0
+    } else {
+        child_pid
+    };
+    let launch = json!({"schema":"chrono-process-launch/v1","launcher_pid":launcher_pid,"child_pid":launch_pid,"executable":program,"sha256":q["expected_sha256"]});
     let staged = dir.join("launch.json.writing");
     fs::write(&staged, serde_json::to_vec(&launch).unwrap()).map_err(|e| e.to_string())?;
     fs::rename(staged, dir.join("launch.json")).map_err(|e| e.to_string())?;
