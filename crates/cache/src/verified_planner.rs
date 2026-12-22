@@ -180,14 +180,11 @@ pub enum ComponentError<E> {
     Observation(E),
 }
 
-/// Resolve precedence using the raw filesystem observation and preserve the original IO error.
-pub fn admit_component<E>(
-    observation: Result<(bool, bool, bool), (u32, E)>,
-    missing: u32,
-    publication: bool,
-    intermediate: bool,
-) -> (out: Result<(), ComponentError<E>>)
-    ensures match observation {
+pub open spec fn component_result<E>(
+    observation: Result<(bool, bool, bool), (u32, E)>, missing: u32,
+    publication: bool, intermediate: bool, out: Result<(), ComponentError<E>>,
+) -> bool {
+    match observation {
         Ok((link, directory, file)) =>
             if link { out == Err::<(), ComponentError<E>>(ComponentError::Link) }
             else if publication && intermediate && !directory { out == Err::<(), ComponentError<E>>(ComponentError::Parent) }
@@ -196,7 +193,17 @@ pub fn admit_component<E>(
         Err((kind, original)) =>
             if kind == missing { out == Ok::<(), ComponentError<E>>(()) }
             else { out == Err::<(), ComponentError<E>>(ComponentError::Observation(original)) },
-    },
+    }
+}
+
+/// Resolve precedence using the raw filesystem observation and preserve the original IO error.
+pub fn admit_component<E>(
+    observation: Result<(bool, bool, bool), (u32, E)>,
+    missing: u32,
+    publication: bool,
+    intermediate: bool,
+) -> (out: Result<(), ComponentError<E>>)
+    ensures component_result(observation, missing, publication, intermediate, out),
 {
     match observation {
         Ok((true, _, _)) => Err(ComponentError::Link),

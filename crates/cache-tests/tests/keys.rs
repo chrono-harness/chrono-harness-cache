@@ -1075,6 +1075,104 @@ fn github_outputs_preserve_selected_paths_and_never_publish_a_failed_plan() {
 }
 
 #[test]
+#[cfg(all(unix, not(verus_keep_ghost)))]
+fn plan_replays_only_identical_bytes_and_rejects_unsafe_output_before_append() {
+    use std::os::unix::fs::symlink;
+    let (host, config) = fixture();
+    let root = host.path();
+    fs::write(
+        root.join(".chrono-harness/cache.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    let github = root.join("flags");
+    fs::write(&github, b"prior=1\n").unwrap();
+    let run = |path: &str, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .env("CHRONO_CLI_LOCALE", "en")
+            .args(cache_host::plan_args(root, path))
+            .arg("--github-output")
+            .arg(&github)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let path = ".chrono-harness/state/λ//./plan.json";
+    let target = root.join(".chrono-harness/state/λ/plan.json");
+    let reject = |path: &str, extra: &[&str], reason: &str| {
+        let prior = fs::read(&github).unwrap();
+        let failed = run(path, extra);
+        assert_eq!(failed.status.code(), Some(2), "{failed:?}");
+        assert!(failed.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains(reason),
+            "{failed:?}"
+        );
+        assert_eq!(fs::read(&github).unwrap(), prior);
+    };
+    reject(path, &["--consumer", "check.two"], "plan requires unique");
+    reject(path, &["--cache", "project"], "plan requires unique");
+    reject(
+        ".chrono-harness/stateful/x",
+        &[],
+        "must belong to retained host state",
+    );
+    reject(
+        ".chrono-harness/state/../escape",
+        &[],
+        "invalid relative path",
+    );
+    assert!(!root.join(".chrono-harness/escape").exists() && !target.exists());
+    let first = run(path, &[]);
+    assert!(first.status.success(), "{first:?}");
+    let bytes = fs::read(&target).unwrap();
+    assert_eq!(first.stdout.strip_suffix(b"\n"), Some(bytes.as_slice()));
+    let result: Value = serde_json::from_slice(&bytes).unwrap();
+    let cache = &result["caches"]["project"];
+    let mut expected = String::from("prior=1\n");
+    for (name, value) in [
+        ("key", cache["key"].as_str().unwrap()),
+        ("paths", "out/project"),
+        ("restore", cache["restore_keys"][0].as_str().unwrap()),
+    ] {
+        let delimiter = format!("chrono_{}", hex::encode(Sha256::digest(value.as_bytes())));
+        expected.push_str(&format!(
+            "cache_0_{name}<<{delimiter}\n{value}\n{delimiter}\n"
+        ));
+    }
+    assert_eq!(fs::read_to_string(&github).unwrap(), expected);
+    let again = run(path, &[]);
+    assert!(again.status.success(), "{again:?}");
+    assert_eq!(again.stdout, first.stdout);
+    assert_eq!(
+        fs::read_to_string(&github).unwrap(),
+        expected.clone() + expected.strip_prefix("prior=1\n").unwrap()
+    );
+    let mut different = bytes.clone();
+    *different.last_mut().unwrap() ^= 1;
+    for conflict in [different, bytes[..bytes.len() - 1].to_vec()] {
+        fs::write(&target, &conflict).unwrap();
+        reject(path, &[], "E_CACHE_OUTPUT: retained plan differs");
+        assert_eq!(fs::read(&target).unwrap(), conflict);
+    }
+    let alias = root.join(".chrono-harness/state/alias");
+    symlink("λ", &alias).unwrap();
+    reject(
+        ".chrono-harness/state/alias/child/plan",
+        &[],
+        &format!("symlink path is not allowed: {}", alias.display()),
+    );
+    assert!(!target.parent().unwrap().join("child").exists());
+    symlink("λ/plan.json", root.join(".chrono-harness/state/link")).unwrap();
+    reject(
+        ".chrono-harness/state/link",
+        &[],
+        "symlink path is not allowed",
+    );
+    assert_eq!(fs::read(target).unwrap(), &bytes[..bytes.len() - 1]);
+}
+
+#[test]
 #[cfg(not(verus_keep_ghost))]
 fn rejected_file_probe_reports_its_original_and_lexical_failure() {
     for (mode, arg, expected) in [

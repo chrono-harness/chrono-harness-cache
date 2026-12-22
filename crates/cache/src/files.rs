@@ -1,5 +1,7 @@
 //! Cache input bytes, keys and paths in the host checkout.
 #![allow(unexpected_cfgs)]
+#[cfg(verus_keep_ghost)]
+use super::{ComponentError, admit_component, component_result};
 use vstd::prelude::*;
 
 verus! {
@@ -34,6 +36,77 @@ pub fn read_regular<F, T, O, M, R, E>(lookup: Result<bool, String>, open: O,
     assert(metadata.ensures((&file,), observed));
     if !observed? { return Err(wrong_type()); }
     read(file)
+}
+
+spec fn intermediate_part(index: int, count: nat) -> bool {
+    index + 1 < count
+}
+
+#[verifier::prophetic]
+spec fn observed_part<P, X, E, F>(before: P, part: &X, after: P, observe: &F,
+    missing: u32, publication: bool, intermediate: bool, result: Result<(), ComponentError<E>>) -> bool
+    where F: Fn(P, &X) -> (P, Result<(bool, bool, bool), (u32, E)>),
+{
+    exists|raw: Result<(bool, bool, bool), (u32, E)>|
+        #[trigger] observe.ensures((before, part), (after, raw))
+        && component_result(raw, missing, publication, intermediate, result)
+}
+
+#[verifier::prophetic]
+spec fn admitted_prefix<P, X, E, F>(root: P, parts: Seq<X>, paths: Seq<P>, observe: &F,
+    missing: u32, publication: bool) -> bool
+    where F: Fn(P, &X) -> (P, Result<(bool, bool, bool), (u32, E)>),
+{
+    0 < paths.len() <= parts.len() + 1 && paths[0] == root
+    && forall|i:int| 0 <= i < paths.len() - 1 ==>
+        #[trigger] observed_part(paths[i], &parts[i], paths[i+1], observe, missing,
+            publication, intermediate_part(i, parts.len()), Ok::<(), ComponentError<E>>(()))
+}
+
+/// A missing component does not end the walk. Return the exact prefix at the first error.
+fn walk_components<P, X, E, F>(root: P, parts: &[X], missing: u32, publication: bool, observe: F)
+    -> (out: (P, Result<(), ComponentError<E>>))
+    where F: Fn(P, &X) -> (P, Result<(bool, bool, bool), (u32, E)>),
+    requires forall|p:P, x:&X| observe.requires((p, x)),
+    ensures exists|paths:Seq<P>| #[trigger] admitted_prefix(root, parts@, paths, &observe,
+        missing, publication) && match out.1 {
+        Ok(()) => paths.len() == parts.len() + 1 && out.0 == paths.last(),
+        Err(_) => paths.len() <= parts.len()
+            && observed_part(paths.last(), &parts@[paths.len()-1], out.0, &observe,
+                missing, publication, paths.len() < parts.len(), out.1),
+    },
+{
+    let mut path = root;
+    let ghost mut paths = seq![root];
+    let mut i = 0usize;
+    while i < parts.len()
+        invariant i <= parts.len(), paths.len() == i + 1, paths.last() == path,
+            admitted_prefix(root, parts@, paths, &observe, missing, publication),
+            forall|p:P, x:&X| observe.requires((p, x)),
+        decreases parts.len() - i,
+    {
+        let (next, raw) = observe(path, &parts[i]);
+        assert(observe.ensures((paths.last(), &parts@[i as int]), (next, raw)));
+        let result = admit_component(raw, missing, publication, i + 1 < parts.len());
+        assert(observed_part(paths.last(), &parts@[i as int], next, &observe, missing,
+            publication, i + 1 < parts.len(), result));
+        if result.is_err() { return (next, result); }
+        proof {
+            let old_paths = paths;
+            paths = paths.push(next);
+            assert forall|j:int| 0 <= j < paths.len()-1 implies
+                #[trigger] observed_part(paths[j], &parts@[j], paths[j+1], &observe, missing,
+                    publication, intermediate_part(j, parts@.len()), Ok::<(), ComponentError<E>>(())) by {
+                if j < i {
+                    assert(observed_part(old_paths[j], &parts@[j], old_paths[j+1], &observe,
+                        missing, publication, intermediate_part(j, parts@.len()), Ok::<(), ComponentError<E>>(())));
+                }
+            }
+        }
+        path = next;
+        i += 1;
+    }
+    (path, Ok(()))
 }
 
 /// Rust paths on the supported Unix hosts admit internal empty and dot components.
@@ -138,33 +211,33 @@ pub fn relative_path(value: &str) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c234471ba67349a88d83de8e5793a71ebcabe840b76bcaf9113ed55e664775c3 Walk native path components and feed symlink metadata to admit_component.
+// verus-boundary 78d660211bccd1cf0f6b5610cd3fca91e2b5a182633a955cd22578839b199810 Supply native path components and symlink metadata to walk_components. Render its original error at the failed prefix.
 fn checked(root: &Path, relative: &str, publication: bool) -> Result<PathBuf, String> {
     relative_path(relative)?;
-    let mut path = root.to_path_buf();
-    let mut parts = Path::new(relative).components().peekable();
-    while let Some(part) = parts.next() {
-        path.push(part);
-        let observation = fs::symlink_metadata(&path)
-            .map(|meta| (meta.is_symlink(), meta.is_dir(), meta.is_file()))
-            .map_err(|error| (error.kind() as u32, error));
-        admit_component(
-            observation,
-            io::ErrorKind::NotFound as u32,
-            publication,
-            parts.peek().is_some(),
-        )
-        .map_err(|error| match error {
-            ComponentError::Link => format!("symlink path is not allowed: {}", path.display()),
-            ComponentError::Parent => {
-                format!("publication parent is not a directory: {}", path.display())
-            }
-            ComponentError::Destination => {
-                format!("publication destination is not a file: {}", path.display())
-            }
-            ComponentError::Observation(original) => original.to_string(),
-        })?;
-    }
+    let parts: Vec<_> = Path::new(relative).components().collect();
+    let (path, result) = walk_components(
+        root.to_path_buf(),
+        &parts,
+        io::ErrorKind::NotFound as u32,
+        publication,
+        |mut path, part| {
+            path.push(part);
+            let observation = fs::symlink_metadata(&path)
+                .map(|meta| (meta.is_symlink(), meta.is_dir(), meta.is_file()))
+                .map_err(|error| (error.kind() as u32, error));
+            (path, observation)
+        },
+    );
+    result.map_err(|error| match error {
+        ComponentError::Link => format!("symlink path is not allowed: {}", path.display()),
+        ComponentError::Parent => {
+            format!("publication parent is not a directory: {}", path.display())
+        }
+        ComponentError::Destination => {
+            format!("publication destination is not a file: {}", path.display())
+        }
+        ComponentError::Observation(original) => original.to_string(),
+    })?;
     Ok(path)
 }
 #[cfg(not(verus_keep_ghost))]
