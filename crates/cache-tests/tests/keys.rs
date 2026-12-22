@@ -2142,6 +2142,71 @@ fn reads_bounded_flat_zip_records_and_discards_incomplete_output() {
     let stage = Path::new(result["path"].as_str().unwrap());
     assert_eq!(fs::read(stage.join("second")).unwrap(), b"two");
     fs::remove_dir_all(stage).unwrap();
+    // Preserve an earlier valid entry while corrupting the second member.
+    let good = fs::read(&archive).unwrap();
+    let payload = good.windows(3).position(|w| w == b"two").unwrap();
+    for offset in [payload, 30] {
+        let mut bad = good.clone();
+        bad[offset] ^= 1;
+        fs::write(&archive, bad).unwrap();
+        let out = run(6, 2);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    }
+    // One raw DEFLATE member "x" containing "hello", CRC32 3610a686.
+    // Keep the local and central headers independent of the decoder.
+    let deflated = hex::decode(concat!(
+        "504b03041400000008000000000086a6103607000000050000000100000078",
+        "cb48cdc9c90700",
+        "504b010214031400000008000000000086a61036070000000500000001000000",
+        "0000000000000000a4810000000078",
+        "504b050600000000010001002f000000260000000000"
+    ))
+    .unwrap();
+    fs::write(&archive, &deflated).unwrap();
+    let out = run(5, 1);
+    assert!(out.status.success(), "{out:?}");
+    let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(receipt["names"], json!(["x"]));
+    assert_eq!(receipt["bytes"], 5);
+    let stage = Path::new(receipt["path"].as_str().unwrap());
+    assert_eq!(fs::read(stage.join("x")).unwrap(), b"hello");
+    fs::remove_dir_all(stage).unwrap();
+    for (index, message) in [
+        (30, "ZIP record differs from its local header"),
+        (38 + 8, "invalid ZIP record type, method or size"),
+    ] {
+        let mut changed = deflated.clone();
+        changed[index] ^= 1;
+        fs::write(&archive, changed).unwrap();
+        let out = run(5, 1);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(message),
+            "{out:?}"
+        );
+        assert!(out.stdout.is_empty());
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    }
+    fixture(&[("z", b"1"), ("a", b"22")]);
+    let out = run(3, 2);
+    assert!(out.status.success(), "{out:?}");
+    let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(receipt["names"], json!(["z", "a"]));
+    fs::remove_dir_all(receipt["path"].as_str().unwrap()).unwrap();
+    fixture(&[("wide", b"123456")]);
+    let too_wide = run(6, 1);
+    assert_eq!(too_wide.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&too_wide.stderr)
+            .contains("invalid ZIP record type, method or size")
+    );
+    fs::write(&archive, vec![0; 2049]).unwrap();
+    let too_large = run(6, 1);
+    assert_eq!(too_large.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&too_large.stderr).contains("invalid ZIP source type or size"));
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
     for (names, limit, count) in [
         (["a", "b"], 5, 2),
         (["a", "b"], 6, 1),
@@ -2211,6 +2276,169 @@ fn combines_only_whole_record_batches_that_fit_remaining_live_capacity() {
     let stage = Path::new(r["path"].as_str().unwrap());
     assert_eq!(fs::read(stage.join("peer")).unwrap(), b"p");
     assert_eq!(fs::read(stage.join("extra")).unwrap(), b"more");
+    assert_eq!(fs::read_dir(stage).unwrap().count(), 2);
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn records_cli(root: &Path, command: &str, request: &Value) -> std::process::Output {
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+        .args([command, "--host-root"])
+        .arg(root)
+        .arg("--stage-parent")
+        .arg(root.join("uploads"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), request).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn record_commands_reject_bad_flags_before_reading_the_request() {
+    for command in [
+        "stage-records",
+        "combine-record-batches",
+        "unpack-zip-records",
+    ] {
+        for args in [&[][..], &["--wrong", "in", "--stage-parent", "out"][..]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+                .arg(command)
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(out.stdout.is_empty());
+            let reason = if args.is_empty() {
+                format!("expected {command} ")
+            } else {
+                format!("invalid {command} options")
+            };
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(&reason),
+                "{out:?}"
+            );
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn record_snapshot_compares_the_final_partial_block_and_keeps_the_first_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = Host::new();
+    let root = tmp.path();
+    for name in ["uploads", "a", "b", "c"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    let mut bytes = vec![42u8; 32769];
+    let digest = hex::encode(Sha256::digest(&bytes));
+    fs::write(root.join("a/x"), &bytes).unwrap();
+    fs::set_permissions(root.join("a/x"), fs::Permissions::from_mode(0o640)).unwrap();
+    fs::write(root.join("b/x"), &bytes).unwrap();
+    let run = |records: Value| {
+        records_cli(
+            root,
+            "stage-records",
+            &json!({
+                "records":records, "max_records":1,"max_bytes":32769, "max_record_bytes":32769
+            }),
+        )
+    };
+    let first = json!({"path":"a/x","sha256":digest});
+    let second = json!({"path":"b/x"});
+    let output = run(json!([first, second]));
+    assert!(output.status.success(), "{output:?}");
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["bytes"], 32769);
+    assert_eq!(receipt["records"], 1);
+    let stage = Path::new(receipt["path"].as_str().unwrap());
+    assert_eq!(fs::read(stage.join("x")).unwrap(), bytes);
+    assert_eq!(
+        fs::metadata(stage.join("x")).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    fs::remove_dir_all(stage).unwrap();
+    *bytes.last_mut().unwrap() = 7;
+    fs::write(root.join("c/x"), &bytes).unwrap();
+    for rows in [json!([]), json!([first,second,{"path":"c/x"},first])] {
+        let out = run(rows);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            json!({"path":null,"bytes":0,"records":0})
+        );
+    }
+    fs::write(root.join("empty"), b"").unwrap();
+    for (bad, reason) in [
+        (json!({"path":"empty"}), "invalid record type or size"),
+        (
+            json!({"path":"c/x", "sha256":digest}),
+            "record content digest differs",
+        ),
+    ] {
+        let out = run(json!([first,bad,{"path":"absent"}]));
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+    }
+    assert_eq!(fs::read_dir(root.join("uploads")).unwrap().count(), 0);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn failed_preflight_never_changes_first_seen_or_charges_the_next_batch() {
+    let tmp = Host::new();
+    let root = tmp.path();
+    for name in ["uploads", "a", "b"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    for (path, bytes) in [("a/x", "xx"), ("b/x", "yy"), ("a/y", "123"), ("a/z", "4")] {
+        fs::write(root.join(path), bytes).unwrap();
+    }
+    let request = json!({
+        "batches":[
+            [{"path":"a/x"}],
+            [{"path":"a/y"},{"path":"a/y"}],
+            [{"path":"b/x"},{"path":"a/y"}],
+            [{"path":"a/x"},{"path":"a/y"},{"path":"a/z"}],
+            [{"path":"b/x"}],
+            [{"path":"a/y"},{"path":"a/z"},{"path":"a/x"}],
+            [{"path":"a/z"},{"path":"a/y"}]
+        ],
+        "max_records":3,"max_bytes":6,"max_record_bytes":4
+    });
+    let out = records_cli(root, "combine-record-batches", &request);
+    assert!(out.status.success(), "{out:?}");
+    let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        receipt["rejected"],
+        json!([
+            {"batch":1,"error":"duplicate record in one batch"},
+            {"batch":2,"error":"invalid record type or size"},
+            {"batch":3,"error":"batch exceeds remaining record count"},
+            {"batch":6,"error":"batch exceeds remaining record count"}
+        ])
+    );
+    assert_eq!(
+        receipt["first_seen"],
+        json!([
+            {"name":"x","kept":false},{"name":"y","kept":true},{"name":"z","kept":true}
+        ])
+    );
+    assert_eq!(receipt["records"], 2);
+    assert_eq!(receipt["conflicts"], 1);
+    assert_eq!(receipt["bytes"], 4);
+    let stage = Path::new(receipt["path"].as_str().unwrap());
+    assert!(!stage.join("x").exists());
+    assert_eq!(fs::read(stage.join("y")).unwrap(), b"123");
+    assert_eq!(fs::read(stage.join("z")).unwrap(), b"4");
     assert_eq!(fs::read_dir(stage).unwrap().count(), 2);
 }
 
