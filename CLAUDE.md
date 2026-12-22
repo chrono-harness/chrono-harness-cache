@@ -17,7 +17,7 @@ mise run harness-setup
 
 Check changes with `mise exec -- ./check.sh`. Git changes select proofs and native consumers. Ubuntu units retain original results. macOS restores and seals Cargo outputs using the actual SDK and build configuration.
 
-See [template answers](.chrono-harness/template-answers.yml) for selected tools and [mise configuration](.config/mise/conf.d/chrono-harness.toml) for versions and platform checksums. Follow [the retention guide](.chrono-harness/USAGE.md) to preserve reports before expiry.
+The [template answers](.chrono-harness/template-answers.yml) select stable Chrono releases. After setup the [mise selection recipe](.config/mise/conf.d/selected-chrono-harness.toml) reads versions and platform checksums from `.chrono-harness/state/tool-selection/versions.toml`. Follow [the retention guide](.chrono-harness/USAGE.md) to preserve reports before expiry.
 
 <a id="基础指令"></a>
 
