@@ -272,6 +272,40 @@ fn answer(i: &Inventory, q: Value) -> Reply {
 }
 #[cfg(not(verus_keep_ghost))]
 fn diagnostics(root: &Path) {
+    // A controlled CLI peer records the exact request and waits for EOF.
+    // The normal live-attempt fixture below still streams each event as it arrives.
+    if let Ok(mode) = std::env::var("CACHE_DIAGNOSTIC_PEER") {
+        use std::io::Read;
+        let args: Vec<_> = std::env::args().skip(1).collect();
+        let ready = match mode.as_str() {
+            "refuse" => r#"{"ready":false}"#,
+            "extra" => r#"{"ready":true,"unexpected":1}"#,
+            "malformed" => "not-json",
+            _ => r#"{"ready":true}"#,
+        };
+        println!("{ready}");
+        io::stdout().flush().unwrap();
+        let mut input = String::new();
+        io::stdin().read_to_string(&mut input).unwrap();
+        fs::write(
+            root.join("peer.json"),
+            serde_json::to_vec(&json!({
+                "args":args, "input":input
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::process::exit(match mode.as_str() {
+            "override" => 2,
+            "unexpected" => 7,
+            "refuse" | "extra" | "malformed" => 0,
+            "mirror" => {
+                let last: Value = serde_json::from_str(input.lines().last().unwrap()).unwrap();
+                last["exit_code"].as_i64().unwrap().try_into().unwrap()
+            }
+            _ => panic!("unexpected diagnostic fixture {mode}"),
+        });
+    }
     let policy: Value =
         serde_json::from_slice(&fs::read(root.join(".chrono-harness/logging.json")).unwrap())
             .unwrap();

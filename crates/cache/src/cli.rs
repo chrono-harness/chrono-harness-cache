@@ -4,7 +4,273 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use super::cli as decision;
+
 verus! {
+/// Only the exact ready object admits the diagnostics session.
+fn ready<S, E, F: FnOnce() -> E>(sink: S, accepted: Option<bool>, refused: F) -> (out: Result<S,E>)
+    requires refused.requires(()),
+    ensures if accepted == Some(true) { out == Ok::<_,E>(sink) }
+        else { out matches Err(e) && refused.ensures((),e) },
+{
+    if matches!(accepted, Some(true)) { Ok(sink) } else { Err(refused()) }
+}
+
+/// Do not terminate a failed encoding or flush an unterminated frame.
+fn frame<W,E,N,F>(encoded: Result<W,E>, newline: N, flush: F) -> (out: Result<(),E>)
+    where N: FnOnce(W,u8) -> Result<W,E>, F: FnOnce(W) -> Result<(),E>,
+    requires forall|w:W| newline.requires((w,10u8)), forall|w:W| flush.requires((w,)),
+    ensures match encoded {
+        Err(e) => out == Err::<(),E>(e),
+        Ok(w) => exists|ended:Result<W,E>| #[trigger] newline.ensures((w,10u8),ended)
+            && match ended { Err(e) => out == Err::<(),E>(e), Ok(next) => flush.ensures((next,),out) },
+    },
+{
+    let ended = newline(encoded?, b'\n')?;
+    flush(ended)
+}
+
+/// Send the original code before closing stdin and observing the child.
+/// Preserve either IO failure and the precise unexpected code or signal.
+fn finish_session<S,E,P,W,U>(sink:S, code:u8, post:P, wait:W, unexpected:U)
+    -> (out:Result<u8,E>)
+    where P:FnOnce(S,u8)->Result<S,E>, W:FnOnce(S)->Result<Option<i32>,E>,
+        U:FnOnce(Option<i32>)->E,
+    requires post.requires((sink,code)), forall|s:S| wait.requires((s,)),
+        forall|status:Option<i32>| unexpected.requires((status,)),
+    ensures exists|sent:Result<S,E>| #[trigger] post.ensures((sink,code),sent) &&
+        match sent {
+            Err(e) => out == Err::<u8,E>(e),
+            Ok(s) => exists|observed:Result<Option<i32>,E>| #[trigger] wait.ensures((s,),observed)
+                && match observed {
+                    Err(e) => out == Err::<u8,E>(e),
+                    Ok(status) => if status == Some(code as i32) { out == Ok::<u8,E>(code) }
+                        else if status == Some(2i32) { out == Ok::<u8,E>(2) }
+                        else { out matches Err(e) && unexpected.ensures((status,),e) },
+                },
+        },
+{
+    let sent = post(sink,code);
+    assert(post.ensures((sink,code),sent));
+    let service = sent?;
+    let observed = wait(service);
+    assert(wait.ensures((service,),observed));
+    match decision::diagnostics_exit(code,observed?) {
+        Ok(value) => Ok(value),
+        Err(status) => Err(unexpected(status)),
+    }
+}
+
+/// A later tracing event cannot erase the first publication failure.
+fn publish<E,F: FnOnce() -> Result<(),E>>(prior: Result<(),E>, write: F)
+    -> (out: Result<(),E>)
+    requires write.requires(()),
+    ensures match prior { Err(e) => out == Err::<(),E>(e), Ok(()) => write.ensures((),out) },
+{
+    prior?;
+    write()
+}
+
+fn locale(value: Option<&str>) -> (zh:bool)
+    ensures zh == (value matches Some(s) && s@ == "zh-CN"@),
+{
+    matches!(value, Some(s) if s == "zh-CN")
+}
+
+fn localized<T>(zh:bool, english:T, chinese:T) -> (choice:T)
+    ensures choice == if zh { chinese } else { english },
+{
+    if zh { chinese } else { english }
+}
+
+/// Search only complete option/value pairs past argv[0]. Values may be non-UTF-8.
+fn host_arg<'a,T,F:Fn(&'a T) -> bool>(args:&'a [T], is_flag:F) -> (out:Option<&'a T>)
+    requires forall|a:&'a T| is_flag.requires((a,)),
+    ensures match out {
+        None => forall|j:int| 1 <= j && j+1 < args.len() ==>
+            #[trigger] is_flag.ensures((&args@[j],),false),
+        Some(root) => exists|i:int| 1 <= i && i+1 < args.len() && root == &args@[i+1]
+            && #[trigger] is_flag.ensures((&args@[i],),true)
+            && forall|j:int| 1 <= j < i ==> #[trigger] is_flag.ensures((&args@[j],),false),
+    },
+{
+    let mut i = 1usize;
+    while i < args.len() && i+1 < args.len()
+        invariant 1 <= i, forall|a:&'a T| is_flag.requires((a,)),
+            forall|j:int| 1 <= j < i ==> j < args.len() && #[trigger] is_flag.ensures((&args@[j],),false),
+        decreases args.len() - i,
+    {
+        if is_flag(&args[i]) {
+            return Some(&args[i+1]);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn command<'a,T,F:FnOnce(&'a T) -> Option<&'a str>>(args:&'a [T], text:F) -> (name:&'a str)
+    requires forall|a:&'a T| text.requires((a,)),
+    ensures if args.len() <= 1 { name@ == ""@ }
+        else { text.ensures((&args@[1],),Some(name)) ||
+            (text.ensures((&args@[1],),None::<&str>) && name@ == ""@) },
+{
+    if args.len() <= 1 { return ""; }
+    match text(&args[1]) { Some(value) => value, None => "" }
+}
+
+/// Keep the OS observation of each successful argument in order, including
+/// validation of argv[0], which is never passed on to business dispatch.
+#[verifier::prophetic]
+spec fn decoded_prefix<'a,T:'a,F:Fn(&'a T) -> (Option<&'a str>,&'a [u8])>(
+    args:Seq<T>, read:&F, n:int, decoded:Seq<String>) -> bool
+{
+    0 <= n <= args.len() && decoded.len() == (if n == 0 { 0int } else { n-1 })
+    && forall|j:int| 0 <= j < n ==> #[trigger] decoded_at(&args[j], read, j, decoded)
+}
+
+#[verifier::prophetic]
+spec fn decoded_at<'a,T:'a,F:Fn(&'a T) -> (Option<&'a str>,&'a [u8])>(
+    arg:&'a T, read:&F, index:int, decoded:Seq<String>) -> bool
+{
+    exists|s:&'a str, bytes:&'a [u8]| #[trigger] read.ensures((arg,),(Some(s),bytes))
+        && (index == 0 || decoded[index-1]@ == s@)
+}
+
+fn decode<'a,T,F:Fn(&'a T) -> (Option<&'a str>,&'a [u8])>(args:&'a [T], read:F)
+    -> (out:Result<Vec<String>,(usize,Option<usize>,&'a [u8])>)
+    requires forall|a:&'a T| read.requires((a,)),
+    ensures match out {
+        Ok(values) => decoded_prefix(args@,&read,args.len() as int,values@),
+        Err((i,position,bytes)) => i < args.len()
+            && read.ensures((&args@[i as int],),(None::<&str>,bytes))
+            && (match position { None => i == 0, Some(p) => p+1 == i })
+            && exists|prior:Seq<String>| #[trigger] decoded_prefix(args@,&read,i as int,prior),
+    },
+{
+    let mut values = Vec::with_capacity(args.len());
+    let mut i = 0usize;
+    while i < args.len()
+        invariant decoded_prefix(args@,&read,i as int,values@),
+            forall|a:&'a T| read.requires((a,)),
+        decreases args.len()-i,
+    {
+        let (text, bytes) = read(&args[i]);
+        assert(read.ensures((&args@[i as int],),(text,bytes)));
+        let ghost old = values@;
+        match decision::argument(i,text,bytes) {
+            Err(e) => {
+                assert(decoded_prefix(args@,&read,i as int,values@));
+                return Err(e);
+            },
+            Ok(Some(value)) => values.push(value.to_string()),
+            Ok(None) => {},
+        }
+        assert forall|j:int| 0 <= j <= i implies
+            #[trigger] decoded_at(&args@[j],&read,j,values@) by {
+            if j < i {
+                assert(decoded_at(&args@[j],&read,j,old));
+                if j > 0 { assert(old[j-1] == values@[j-1]); }
+            } else {
+                assert(text.is_some());
+                assert(read.ensures((&args@[j],),(Some(text.unwrap()),bytes)));
+            }
+        }
+        i += 1;
+    }
+    Ok(values)
+}
+
+/// Forward the first bad argument to exactly the selected reporting path.
+/// Only the complete decoded vector can reach help or business dispatch.
+fn process_args<'a,S,E,B,R>(decoded:Result<Vec<String>,(usize,Option<usize>,&'a [u8])>,
+    sink:S, bad:B, run:R) -> (out:Result<u8,E>)
+    where B:FnOnce(S,usize,Option<usize>,&'a [u8])->Result<(),E>,
+        R:FnOnce(S,Vec<String>)->Result<u8,E>,
+    requires forall|i:usize,j:Option<usize>,bytes:&'a [u8]| bad.requires((sink,i,j,bytes)),
+        forall|args:Vec<String>| run.requires((sink,args)),
+    ensures match decoded {
+        Ok(args) => run.ensures((sink,args),out),
+        Err((i,j,bytes)) => exists|w:Result<(),E>| #[trigger] bad.ensures((sink,i,j,bytes),w)
+            && match w { Ok(()) => out == Ok::<_,E>(2), Err(e) => out == Err::<u8,E>(e) },
+    },
+{
+    match decoded {
+        Ok(args) => run(sink,args),
+        Err((i,j,bytes)) => {
+            let sent = bad(sink,i,j,bytes);
+            assert(bad.ensures((sink,i,j,bytes),sent));
+            sent?;
+            Ok(2)
+        },
+    }
+}
+
+fn on_presence<S,T,P,L>(item:Option<S>, absent:P, present:L) -> (out:T)
+    where P:FnOnce()->T, L:FnOnce(S)->T,
+    requires absent.requires(()), forall|s:S| present.requires((s,)),
+    ensures match item { None => absent.ensures((),out), Some(s) => present.ensures((s,),out) },
+{
+    match item { None => absent(), Some(s) => present(s) }
+}
+
+fn response<'a,T,H,D>(args:&'a [String], help:H, dispatch:D) -> (out: Result<T,T>)
+    where H:FnOnce()->T, D:FnOnce(&'a [String])->Result<T,T>,
+    requires help.requires(()), dispatch.requires((args,)),
+    ensures if args.len() == 1 && (args@[0]@ == "--help"@ || args@[0]@ == "-h"@) {
+        out matches Ok(t) && help.ensures((),t)
+    } else { dispatch.ensures((args,),out) },
+{
+    if decision::help_request(args) { Ok(help()) } else { dispatch(args) }
+}
+
+fn delivered<T>(written: Result<(),T>, business:Result<u8,T>) -> (out:Result<u8,T>)
+    ensures match written { Ok(()) => out == business, Err(e) => out == Err::<u8,T>(e) },
+{
+    written?;
+    business
+}
+
+fn entry<E,P,R,F>(operation:&str, prepare:P, run:R, report:F) -> (code:u8)
+    where P:FnOnce()->u8, R:FnOnce()->Result<u8,E>, F:FnOnce(E),
+    requires prepare.requires(()), run.requires(()), forall|e:E| report.requires((e,)),
+    ensures if operation@ == "prepare-cargo-v1"@ { prepare.ensures((),code) }
+        else { exists|result:Result<u8,E>| #[trigger] run.ensures((),result)
+            && match result {
+                Ok(value) => code == value,
+                Err(e) => code == 2 && report.ensures((e,),()),
+            } },
+{
+    if decision::preparation_request(operation) { return prepare(); }
+    let result = run();
+    assert(run.ensures((),result));
+    match result { Ok(value) => value, Err(e) => { report(e); 2 } }
+}
+
+/// Only these exact usage errors are translated. JSON and unrecognized
+/// diagnostics cannot match any of the fixed cases.
+fn guidance(zh:bool, error:&str) -> (message:&str)
+    ensures message@ == if !zh { error@ }
+        else if error@ == "expected chrono-cache plan"@ { "缺少命令或未知命令。请运行 chrono-cache --help。"@ }
+        else if error@ == "expected index-digest --host-root DIR GLOB..."@ { "用法：index-digest --host-root DIR GLOB..."@ }
+        else if error@ == "expected file-key --host-root DIR PREFIX FILE"@ { "用法：file-key --host-root DIR PREFIX FILE"@ }
+        else if error@ == "invalid file-key prefix"@ { "file-key 前缀无效，请检查前缀和换行符。"@ }
+        else if error@ == "patterns select no tracked file"@ { "模式没有匹配受 Git 跟踪的文件。"@ }
+        else if error@ == "plan requires host-root/config/consumer"@ { "plan 需要 --host-root、--config 和 --consumer。"@ }
+        else if error@ == "plan requires unique host-root/config/consumer and optional github-output"@ { "plan 参数必须成对出现且不能重复。请运行 chrono-cache --help。"@ }
+        else { error@ },
+{
+    if !zh { return error; }
+    if error == "expected chrono-cache plan" { "缺少命令或未知命令。请运行 chrono-cache --help。" }
+    else if error == "expected index-digest --host-root DIR GLOB..." { "用法：index-digest --host-root DIR GLOB..." }
+    else if error == "expected file-key --host-root DIR PREFIX FILE" { "用法：file-key --host-root DIR PREFIX FILE" }
+    else if error == "invalid file-key prefix" { "file-key 前缀无效，请检查前缀和换行符。" }
+    else if error == "patterns select no tracked file" { "模式没有匹配受 Git 跟踪的文件。" }
+    else if error == "plan requires host-root/config/consumer" { "plan 需要 --host-root、--config 和 --consumer。" }
+    else if error == "plan requires unique host-root/config/consumer and optional github-output" { "plan 参数必须成对出现且不能重复。请运行 chrono-cache --help。" }
+    else { error }
+}
+
 pub fn finish_if_open<S, E, F: FnOnce(S, u8) -> Result<u8, E>>(
     sink: Option<S>, code: u8, finish: F,
 ) -> (out: Result<u8, E>)
@@ -49,7 +315,7 @@ impl Drop for Sink {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Sink {
-    // verus-boundary ef440f2207d28fd51fe70a45af5383847a0f84dad61f2af2c73a148d252f1185 Spawn the diagnostics process, attach its pipes and read its ready frame.
+    // verus-boundary 065650974eb639eeb13e3270383092ec71f96ad84b5c527202e861ed1bed8b6a Spawn the native child, read one line and project exact JSON equality to ready.
     fn open(root: &Path, operation: &str) -> io::Result<Self> {
         let mut child = Command::new(installed("chrono-diagnostics"))
             .arg("cli-events-v1")
@@ -64,78 +330,70 @@ impl Sink {
         let writer = child.stdin.take();
         let reader = child.stdout.take().unwrap();
         let sink = Self { child, writer };
-        let mut ready = String::new();
-        BufReader::new(reader).read_line(&mut ready)?;
-        if !serde_json::from_str::<Value>(&ready).is_ok_and(|r| r == json!({"ready":true})) {
-            return Err(io::Error::other("diagnostics did not open its CLI log"));
-        }
-        Ok(sink)
+        let mut line = String::new();
+        BufReader::new(reader).read_line(&mut line)?;
+        ready(
+            sink,
+            serde_json::from_str::<Value>(&line)
+                .ok()
+                .map(|r| r == json!({"ready":true})),
+            || io::Error::other("diagnostics did not open its CLI log"),
+        )
     }
-    // verus-boundary 69d0f1971565015d74a76c639a339b9ae29b72574c3de32307d058b5a3531326 Encode the event to the diagnostics pipe and flush the complete frame.
-    fn event(&mut self, message: Value) -> io::Result<()> {
-        let input = self
-            .writer
+    // verus-boundary 9ccfbeefba602bbd22afc4d297b3e9416c2480b4f91e489e1ecf1639e91fc14b Supply the JSON write result, pipe terminator and flush to frame.
+    fn event(writer: &mut Option<ChildStdin>, message: Value) -> io::Result<()> {
+        let input = writer
             .as_mut()
             .ok_or_else(|| io::Error::other("diagnostics closed"))?;
-        serde_json::to_writer(&mut *input, &message)?;
-        input.write_all(b"\n")?;
-        input.flush()
-    }
-    // verus-boundary 39104bd01ff5febef86b09209f9a78bd281de2c46afa462ba2cdabf2556d326b Wait on the child and supply its status to diagnostics_exit.
-    fn finish(mut self, exit: u8) -> io::Result<u8> {
-        self.event(json!({"exit_code":exit}))?;
-        self.writer.take();
-        decision::diagnostics_exit(exit, self.child.wait()?.code())
-            .map_err(|status| io::Error::other(format!("unexpected diagnostics status {status:?}")))
-    }
-}
-
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary 2cf43e4d76963b2ba8f21699ef92abca9d5ff72009a187d80ba43e7a1d653717 Read the locale from the host environment.
-fn chinese() -> bool {
-    std::env::var_os("CHRONO_CLI_LOCALE").is_some_and(|value| value == "zh-CN")
-}
-
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary 02a3f922c728911c9e73a8ddc967afcd6637a14abc2829903dac6adce439b841 Render localized command errors without translating JSON diagnostics.
-fn guidance(error: &str) -> &str {
-    if !chinese() || error.starts_with('{') {
-        return error;
-    }
-    match error {
-        "expected chrono-cache plan" => "缺少命令或未知命令。请运行 chrono-cache --help。",
-        "expected index-digest --host-root DIR GLOB..." => {
-            "用法：index-digest --host-root DIR GLOB..."
-        }
-        "expected file-key --host-root DIR PREFIX FILE" => {
-            "用法：file-key --host-root DIR PREFIX FILE"
-        }
-        "invalid file-key prefix" => "file-key 前缀无效，请检查前缀和换行符。",
-        "patterns select no tracked file" => "模式没有匹配受 Git 跟踪的文件。",
-        "plan requires host-root/config/consumer" => {
-            "plan 需要 --host-root、--config 和 --consumer。"
-        }
-        "plan requires unique host-root/config/consumer and optional github-output" => {
-            "plan 参数必须成对出现且不能重复。请运行 chrono-cache --help。"
-        }
-        _ => error,
-    }
-}
-
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary 0bee4ff28081afe4cefc165890d8834e85c91bc7c33b1bdd61b7139e6b24ac6c Render usage and recovery instructions for the current host locale.
-fn help() -> String {
-    let (intro, recovery) = if chinese() {
-        (
-            "规划、恢复和封存构建缓存。",
-            "归档和记录命令从标准输入读取 JSON。失败时退出 2。请核对输入和原始错误。",
+        frame(
+            serde_json::to_writer(&mut *input, &message)
+                .map(|_| input)
+                .map_err(io::Error::from),
+            |input, newline| {
+                input.write_all(&[newline])?;
+                Ok(input)
+            },
+            Write::flush,
         )
-    } else {
+    }
+    // verus-boundary bd8e812e2f930ce6120f108c6460bf40d35ee51a2de46edcdccaad354f70b27a Provide the exit frame, stdin close, child wait and error text to finish_session.
+    fn finish(self, exit: u8) -> io::Result<u8> {
+        finish_session(
+            self,
+            exit,
+            |mut sink, code| {
+                Self::event(&mut sink.writer, json!({"exit_code":code}))?;
+                Ok(sink)
+            },
+            |mut sink| {
+                sink.writer.take();
+                Ok(sink.child.wait()?.code())
+            },
+            |status| io::Error::other(format!("unexpected diagnostics status {status:?}")),
+        )
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 50d36436876d49b6c86b557201091f1c03bc080c9936ca1302a41b521a1bd2e3 Pass the optional Unicode environment value to locale.
+fn chinese() -> bool {
+    locale(std::env::var("CHRONO_CLI_LOCALE").ok().as_deref())
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary eddeae21746430d8ae20a62f85ec49b56e95b2a6f1f68800b8db927355d8d32d Format the command list with the introduction and recovery pair chosen by localized.
+fn help() -> String {
+    let (intro, recovery) = localized(
+        chinese(),
         (
             "Plan, restore and seal build caches.",
             "Archive and record commands read JSON on stdin. On exit 2 check the inputs and original error.",
-        )
-    };
+        ),
+        (
+            "规划、恢复和封存构建缓存。",
+            "归档和记录命令从标准输入读取 JSON。失败时退出 2。请核对输入和原始错误。",
+        ),
+    );
     format!(
         "{intro}
 chrono-cache plan --host-root DIR --config FILE --consumer ID [--plan-output FILE] [--github-output FILE]
@@ -156,113 +414,114 @@ CHRONO_CLI_LOCALE=en|zh-CN\n"
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2ea9f23675a3b056898749002e551888da69f4bf31e45f78868a6de35ddaf0fd Pass OS arguments to argument and help_request and connect output and finish_business to the native tracing and stdio sinks.
+// verus-boundary d530786767398483de5796b08e04a8b00f17fbaf71b659f41850178119d82ded Connect decode, process_args, response, output, publish and finish_business to OS argv, tracing and stdio.
 fn drive(args: &[OsString], sink: &mut Option<Sink>) -> io::Result<u8> {
-    let mut decoded = Vec::with_capacity(args.len());
-    for (index, arg) in args.iter().enumerate() {
-        match decision::argument(index, arg.to_str(), arg.as_encoded_bytes()) {
-            Ok(Some(value)) => decoded.push(value.to_owned()),
-            Ok(None) => {}
-            Err((argv_index, argument_index, bytes)) => {
-                if let Some(log) = sink.as_mut() {
-                    log.event(json!({"invalid_argument":{"argv_index":argv_index,"bytes":bytes}}))?;
-                } else {
+    process_args(
+        decode(args, |arg| (arg.to_str(), arg.as_encoded_bytes())),
+        sink.as_mut(),
+        |sink, argv_index, argument_index, bytes| {
+            on_presence(
+                sink,
+                || {
                     let error = json!({"schema":"chrono-error/v1","error":{"type":"chrono_cache::cli","code":"E_USAGE","message":"arguments must be valid UTF-8.","context":{"argv_index":argv_index,"argument_index":argument_index,"argument_bytes":bytes},"source":null}});
                     eprintln!("{error}");
-                }
-                return Ok(2);
-            }
-        }
-    }
-    let run = || {
-        let (written, result) = decision::output(
-            Ok(()),
-            if decision::help_request(&decoded) {
-                Ok(help())
-            } else {
-                crate::dispatch(&decoded)
-            },
-            |_, output| {
-                let mut stdout = io::stdout().lock();
-                stdout
-                    .write_all(output.as_bytes())
-                    .and_then(|()| stdout.flush())
-                    .map_err(|error| format!("E_CACHE_OUTPUT: {error}"))
-                    .inspect_err(|error| eprintln!("{error}"))
-            },
-            |written, error| {
-                eprintln!("{}", guidance(error));
-                written
-            },
-        );
-        written.and(result)
-    };
-    let Some(writer) = sink.as_mut() else {
-        return decision::finish_business(run(), |_| Ok(()));
-    };
-    let state = Arc::new(Mutex::new((
-        writer.writer.take().unwrap(),
-        Ok::<(), io::Error>(()),
-    )));
-    let output = state.clone();
-    let sender = tracing_tunnel::TracingEventSender::new(move |event| {
-        let mut output = output.lock().unwrap();
-        let (input, result) = &mut *output;
-        if result.is_ok() {
-            *result = (|| -> io::Result<()> {
-                serde_json::to_writer(&mut *input, &json!({"event":event}))?;
-                input.write_all(b"\n")?;
-                input.flush()
-            })();
-        }
-    });
-    let result = tracing::subscriber::with_default(sender, run);
-    let (input, published) = Arc::try_unwrap(state)
-        .map_err(|_| io::Error::other("diagnostics sender still live"))?
-        .into_inner()
-        .unwrap();
-    writer.writer = Some(input);
-    published?;
-    decision::finish_business(result, |error| writer.event(json!({"diagnostic":error})))
+                    Ok(())
+                },
+                |log| {
+                    Sink::event(
+                        &mut log.writer,
+                        json!({"invalid_argument":{"argv_index":argv_index,"bytes":bytes}}),
+                    )
+                },
+            )
+        },
+        |sink, decoded| {
+            let run = || {
+                let (written, result) = decision::output(
+                    Ok(()),
+                    response(&decoded, help, crate::dispatch),
+                    |_, output| {
+                        let mut stdout = io::stdout().lock();
+                        stdout
+                            .write_all(output.as_bytes())
+                            .and_then(|()| stdout.flush())
+                            .map_err(|error| format!("E_CACHE_OUTPUT: {error}"))
+                            .inspect_err(|error| eprintln!("{error}"))
+                    },
+                    |written, error| {
+                        eprintln!("{}", guidance(chinese(), error));
+                        written
+                    },
+                );
+                delivered(written, result)
+            };
+            on_presence(
+                sink,
+                || decision::finish_business(run(), |_| Ok(())),
+                |writer| {
+                    let state =
+                        Arc::new(Mutex::new((writer.writer.take(), Ok::<(), io::Error>(()))));
+                    let output = state.clone();
+                    let sender = tracing_tunnel::TracingEventSender::new(move |event| {
+                        let mut output = output.lock().unwrap();
+                        let (input, result) = &mut *output;
+                        *result = publish(std::mem::replace(result, Ok(())), || {
+                            Sink::event(input, json!({"event":event}))
+                        });
+                    });
+                    let result = tracing::subscriber::with_default(sender, run);
+                    let (input, published) = Arc::try_unwrap(state)
+                        .map_err(|_| io::Error::other("diagnostics sender still live"))?
+                        .into_inner()
+                        .unwrap();
+                    writer.writer = input;
+                    published?;
+                    decision::finish_business(result, |error| {
+                        Sink::event(&mut writer.writer, json!({"diagnostic":error}))
+                    })
+                },
+            )
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c12a0e6678127434b0fd4f121a7f582d81556e6ca3b591a489eb6176b26f0ff1 Resolve the OS host-root argument or the process working directory.
+// verus-boundary e0b2f350114771598bd1a2f05fec9eca3764469c4861fc4bcbb2d73e0ceebd27 Supply native flag equality, path conversion and current_dir to host_arg and on_presence.
 fn host(args: &[OsString]) -> io::Result<PathBuf> {
-    args.get(1..)
-        .unwrap_or_default()
-        .windows(2)
-        .find(|pair| pair[0] == "--host-root")
-        .map(|pair| Ok(PathBuf::from(&pair[1])))
-        .unwrap_or_else(std::env::current_dir)
+    on_presence(
+        host_arg(args, |arg| arg == "--host-root"),
+        std::env::current_dir,
+        |value| Ok(PathBuf::from(value)),
+    )
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6613ce207710c9e723a10b6402a1c3e06103ed1ad45c3819af7a70aa3e69fa95 Read the command name from native argv without lossy conversion.
+// verus-boundary 40346f865e0131018946d07c2c540dbf9e28e0cc52ca0dae3e7fe1d5afad0261 Supply the native argv slice and lossless OS string projection to command.
 fn operation(args: &[OsString]) -> &str {
-    args.get(1).and_then(|arg| arg.to_str()).unwrap_or("")
+    command(args, |arg| arg.to_str())
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 9a47df044593844daad58e243ac4196f8f0d769029a6820fa1e11e398923319e Connect preparation_request, open_if_configured and finish_if_open to OS arguments and the diagnostics process.
+// verus-boundary 2ce6cb6c1f8578dae8acefdad84c5aec8caa65e5c889f7dc59f9cb6df1ae27b4 Connect entry, open_if_configured and finish_if_open to the process arguments, policy and diagnostics service.
 pub fn main() -> u8 {
     let args: Vec<_> = std::env::args_os().collect();
-    if decision::preparation_request(operation(&args)) {
-        return crate::verified_planner::prepare_cargo::run(
-            std::ffi::OsStr::new(".chrono-harness/ci/prepare-cargo"),
-            &args[2..],
-        );
-    }
-    let run = || -> io::Result<u8> {
-        let root = host(&args)?;
-        let policy =
-            crate::retention::observe_policy(&root.join(".chrono-harness/logging.json"), |error| {
-                error
-            });
-        let mut sink =
-            crate::retention::open_if_configured(policy, || Sink::open(&root, operation(&args)))?;
-        let code = drive(&args, &mut sink)?;
-        finish_if_open(sink, code, Sink::finish)
-    };
-    run().unwrap_or_else(|e| {
-        eprintln!("chrono-cache diagnostics: {e}");
-        2
-    })
+    let operation = operation(&args);
+    entry(
+        operation,
+        || {
+            crate::verified_planner::prepare_cargo::run(
+                std::ffi::OsStr::new(".chrono-harness/ci/prepare-cargo"),
+                &args[2..],
+            )
+        },
+        || -> io::Result<u8> {
+            let root = host(&args)?;
+            let policy = crate::retention::observe_policy(
+                &root.join(".chrono-harness/logging.json"),
+                |error| error,
+            );
+            let mut sink =
+                crate::retention::open_if_configured(policy, || Sink::open(&root, operation))?;
+            let code = drive(&args, &mut sink)?;
+            finish_if_open(sink, code, Sink::finish)
+        },
+        |e| eprintln!("chrono-cache diagnostics: {e}"),
+    )
 }
