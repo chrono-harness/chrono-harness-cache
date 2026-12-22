@@ -26,9 +26,9 @@ mod record_stage;
 #[path = "zip_records.rs"]
 mod zip_records;
 #[cfg(not(verus_keep_ghost))]
-pub use crate::files::accepts_relative;
+pub use crate::files::{accepts_relative, read_regular};
 #[cfg(verus_keep_ghost)]
-pub use files::{accepts_relative, host_relative, invalid_relative_byte};
+pub use files::{accepts_relative, host_relative, invalid_relative_byte, read_regular};
 
 #[cfg(verus_keep_ghost)]
 #[path = "cli.rs"]

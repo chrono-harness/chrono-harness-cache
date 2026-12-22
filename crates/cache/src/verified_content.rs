@@ -7,6 +7,94 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Missing, unreadable or non-regular markers are observations. Losing a
+/// readable original is fatal, even if those bytes would not decode.
+pub struct Marker<M, P> {
+    pub original: Option<P>,
+    pub decoded: Result<M, String>,
+}
+
+pub fn read_marker<B, M, P, R, K, D>(regular: Result<bool, String>,
+    read: R, keep: K, decode: D) -> (out: Result<Marker<M, P>, String>)
+    where R: FnOnce() -> Result<B, String>, K: FnOnce(&B) -> Result<P, String>,
+        D: FnOnce(&B) -> Result<M, String>,
+    requires read.requires(()), forall|b: &B| keep.requires((b,)),
+        forall|b: &B| decode.requires((b,)),
+    ensures match regular {
+        Err(e) => out matches Ok(row) && row.original.is_none()
+            && row.decoded == Err::<M, String>(e),
+        Ok(false) => out matches Ok(row) && row.original.is_none()
+            && (row.decoded matches Err(e) && e@ == "manifest is not a regular file"@),
+        Ok(true) => exists|raw: Result<B, String>| #[trigger] read.ensures((), raw) &&
+            match raw {
+                Err(e) => out matches Ok(row) && row.original.is_none()
+                    && row.decoded == Err::<M, String>(e),
+                Ok(bytes) => exists|saved: Result<P, String>|
+                    #[trigger] keep.ensures((&bytes,), saved) &&
+                    match saved {
+                        Err(e) => out == Err::<Marker<M, P>, String>(e),
+                        Ok(pointer) => out matches Ok(row) && row.original == Some(pointer)
+                            && decode.ensures((&bytes,), row.decoded),
+                    },
+            },
+    },
+{
+    let raw = match regular {
+        Err(e) => Err(e),
+        Ok(false) => Err("manifest is not a regular file".to_string()),
+        Ok(true) => {
+            let raw = read();
+            assert(read.ensures((), raw));
+            raw
+        },
+    };
+    match raw {
+        Err(e) => Ok(Marker { original: None, decoded: Err(e) }),
+        Ok(bytes) => {
+            let saved = keep(&bytes);
+            assert(keep.ensures((&bytes,), saved));
+            let original = saved?;
+            Ok(Marker { original: Some(original), decoded: decode(&bytes) })
+        },
+    }
+}
+
+/// Use the same encoded bytes for the marker and the retained producer original.
+pub fn publish_marker<B, P, A, T, W, K>(encoded: Result<B, String>, prepare: T,
+    write: W, keep: K) -> (out: Result<P, String>)
+    where T: FnOnce() -> Result<A, String>, W: FnOnce(A, &B) -> Result<(), String>,
+        K: FnOnce(&B) -> Result<P, String>,
+    requires prepare.requires(()), forall|p: A, b: &B| write.requires((p,b)),
+        forall|b: &B| keep.requires((b,)),
+    ensures match encoded {
+        Err(e) => out == Err::<P, String>(e),
+        Ok(bytes) => exists|target: Result<A, String>| #[trigger] prepare.ensures((), target)
+            && match target {
+                Err(e) => out == Err::<P, String>(e),
+                Ok(path) => exists|written: Result<(), String>|
+                    #[trigger] write.ensures((path, &bytes), written) && match written {
+                        Err(e) => out == Err::<P, String>(e),
+                        Ok(()) => keep.ensures((&bytes,), out),
+                    },
+            },
+    },
+{
+    let bytes = encoded?;
+    let target = prepare();
+    assert(prepare.ensures((), target));
+    let path = target?;
+    let written = write(path, &bytes);
+    assert(write.ensures((path, &bytes), written));
+    written?;
+    keep(&bytes)
+}
+
+pub fn manifest_status(valid: bool) -> (status: &'static str)
+    ensures status@ == if valid { "matched"@ } else { "unusable"@ },
+{
+    if valid { "matched" } else { "unusable" }
+}
+
 /// A missing inventory or marker is unusable, and a later match cannot repair an earlier row.
 pub fn observe_manifest<A, M, F>(all_matched: &mut bool, observed: Option<A>,
     marker: Option<M>, equal: F) -> (matched: bool)
@@ -25,6 +113,121 @@ pub fn observe_manifest<A, M, F>(all_matched: &mut bool, observed: Option<A>,
     };
     *all_matched = *all_matched && matched;
     matched
+}
+
+pub type ManifestInput<'a, A> = (&'a str, &'a A, Option<&'a str>);
+
+/// Both seal and recovery consume every declared artifact in plan order.
+/// A mismatch is a successful observation and must not truncate the evidence.
+#[verifier::prophetic]
+pub open spec fn manifest_prefix<'a, A, S, T, F>(inputs: &[ManifestInput<'a, A>],
+    visit: &F, initial: S, states: Seq<S>, rows: Seq<(&'a str,T)>) -> bool
+    where F: Fn(S, &'a str, &'a A, &'a str) -> Result<(S,T), String>,
+{
+    rows.len() <= inputs.len() && states.len() == rows.len() + 1 && states[0] == initial
+    && forall|j: int| 0 <= j < rows.len() ==> {
+        let (id, artifact, address) = inputs@[j];
+        #[trigger] rows[j].0 == id && match address {
+            None => false,
+            Some(path) => visit.ensures((states[j], id, artifact, path), Ok((states[j+1], rows[j].1))),
+        }
+    }
+}
+
+#[verifier::prophetic]
+pub open spec fn manifest_failure<'a, A, S, T, F>(items: &[ManifestInput<'a, A>],
+    visit: &F, initial: S, states: Seq<S>, done: Seq<(&'a str,T)>, error: String) -> bool
+    where F: Fn(S, &'a str, &'a A, &'a str) -> Result<(S,T), String>,
+{
+    manifest_prefix(items, visit, initial, states, done) && done.len() < items.len() && {
+        let (id, artifact, address) = items@[done.len() as int];
+        match address {
+            None => error@ == "E_CACHE_CONTENT: artifact path"@,
+            Some(path) => visit.ensures((states.last(), id, artifact, path), Err(error)),
+        }
+    }
+}
+
+pub fn require_artifacts<T>(artifacts: Option<T>) -> (out: Result<T, String>)
+    ensures match artifacts {
+        None => out matches Err(e) && e@ == "E_CACHE_CONTENT: artifacts missing"@,
+        Some(items) => out == Ok::<T, String>(items),
+    },
+{
+    match artifacts {
+        None => Err("E_CACHE_CONTENT: artifacts missing".to_string()),
+        Some(items) => Ok(items),
+    }
+}
+
+pub fn map_manifests<'a, A, S, T, F>(items: &[ManifestInput<'a, A>],
+    initial: S, visit: F) -> (out: Result<(S, Vec<(&'a str,T)>), String>)
+    where F: Fn(S, &'a str, &'a A, &'a str) -> Result<(S,T), String>,
+    requires forall|s:S, id: &'a str, a: &'a A, p: &'a str| visit.requires((s,id,a,p)),
+    ensures exists|states: Seq<S>, done: Seq<(&'a str,T)>|
+        #[trigger] manifest_prefix(items, &visit, initial, states, done)
+        && match out {
+            Ok((state, rows)) => done.len() == items.len() && done == rows@ && states.last() == state,
+            Err(e) => manifest_failure(items, &visit, initial, states, done, e),
+        },
+{
+    let mut rows = Vec::new();
+    let ghost mut states = seq![initial];
+    let mut state = initial;
+    let mut i = 0usize;
+    while i < items.len()
+        invariant rows.len() == i, state == states.last(),
+            manifest_prefix(items, &visit, initial, states, rows@),
+            forall|s:S, id: &'a str, a: &'a A, p: &'a str| visit.requires((s,id,a,p)),
+        decreases items.len() - i,
+    {
+        assert(manifest_prefix(items, &visit, initial, states, rows@));
+        assert(rows.len() < items.len());
+        let (id, artifact, address) = items[i];
+        assert(items@[rows@.len() as int] == (id, artifact, address));
+        let path = match address {
+            None => {
+                let e = "E_CACHE_CONTENT: artifact path".to_string();
+                assert(manifest_failure(items, &visit, initial, states, rows@, e));
+                return Err(e);
+            },
+            Some(path) => path,
+        };
+        let result = visit(state, id, artifact, path);
+        assert(visit.ensures((states.last(), id, artifact, path), result));
+        let (next, row) = match result {
+            Err(e) => {
+                assert(manifest_failure(items, &visit, initial, states, rows@, e));
+                return Err(e);
+            },
+            Ok(pair) => pair,
+        };
+        let ghost old_rows = rows@;
+        rows.push((id, row));
+        proof {
+            let prior = states;
+            states = states.push(next);
+            assert forall|j:int| 0 <= j < rows.len() implies {
+                let (name, input, relative) = items@[j];
+                #[trigger] rows@[j].0 == name && match relative {
+                    None => false,
+                    Some(p) => visit.ensures((states[j], name, input, p), Ok((states[j+1], rows@[j].1))),
+                }
+            } by {
+                if j < i {
+                    assert(old_rows[j].0 == items@[j].0);
+                    assert(rows@[j] == old_rows[j]);
+                    assert(states[j+1] == prior[j+1]);
+                } else {
+                    assert(prior.last() == states[j]);
+                    assert(rows@[j] == (id, row));
+                }
+            }
+        }
+        state = next;
+        i += 1;
+    }
+    Ok((state, rows))
 }
 
 pub type ArtifactRow<'a> = (&'a str, Option<&'a str>);
