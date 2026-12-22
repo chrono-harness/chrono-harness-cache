@@ -592,6 +592,48 @@ mod behavior {
         assert_eq!(fs::read(&count).unwrap(), b"x");
     }
 
+    #[test]
+    fn replacing_the_host_directory_at_the_same_path_refuses_attempt_replay() {
+        use std::os::unix::fs::MetadataExt;
+        let (host, mut config) = fixture();
+        let root = host.path();
+        let count = root.join("invocations");
+        probe_config(root, &mut config, json!(["count", count]));
+        let output = ".chrono-harness/state/cache/identity/plan.json";
+        let first = invoke(root, output);
+        assert!(first.status.success(), "{first:?}");
+        let attempt = attempt_path(root, output);
+        let intent = value(&attempt.join("intent.json"));
+        let original = fs::read(attempt.join("result.json")).unwrap();
+        let before = fs::metadata(root).unwrap();
+        assert_eq!(
+            intent["request"]["host_identity"],
+            format!("{}:{}:directory", before.dev(), before.ino())
+        );
+
+        // Keep the old inode alive. Move all entries, including the retained
+        // owner state, so the path, request fields and receipt bytes stay fixed.
+        let parked = Host::new();
+        let old = parked.path().join("original");
+        fs::rename(root, &old).unwrap();
+        fs::create_dir(root).unwrap();
+        for entry in fs::read_dir(&old).unwrap() {
+            let entry = entry.unwrap();
+            fs::rename(entry.path(), root.join(entry.file_name())).unwrap();
+        }
+        assert_ne!(fs::metadata(root).unwrap().ino(), before.ino());
+        let refused = invoke(root, output);
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        assert!(refused.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("original request differs"),
+            "{refused:?}"
+        );
+        assert_eq!(fs::read(attempt.join("result.json")).unwrap(), original);
+        assert_eq!(value(&attempt.join("intent.json")), intent);
+        assert_eq!(fs::read(&count).unwrap(), b"x");
+    }
+
     fn value(path: &Path) -> Value {
         serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
     }
