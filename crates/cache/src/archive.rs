@@ -1,6 +1,7 @@
 //! Pack selected cache files in caller order and publish the complete archive.
 #![allow(unexpected_cfgs)]
 use vstd::prelude::*;
+use vstd::string::StringExecFns;
 
 #[cfg(verus_keep_ghost)]
 use super::text::exec_same_text;
@@ -37,7 +38,7 @@ pub fn member(count: u64, named: bool, regular: bool, size: u64, limit: u64) -> 
     else if !regular { Member::InvalidType } else { Member::Accept }
 }
 
-pub fn accepted_group<T>(compatible: bool, id: T, absent: Vec<String>) -> (out: Option<(T,Vec<String>)>)
+pub fn accepted_group<T,P>(compatible: bool, id: T, absent: Vec<P>) -> (out: Option<(T,Vec<P>)>)
     ensures out == if compatible { Some((id,absent)) } else { None },
 {
     if compatible { Some((id,absent)) } else { None }
@@ -409,13 +410,270 @@ fn walk_tar<S,X,E,N,C>(initial:S, next:N, copy:C, empty:E, overflow:E) -> (out: 
     }
 }
 
+enum Existing { Missing, Equal, Conflict }
+
+fn lock_operation<T>(lock: &InstallLock, wait: T, attempt: T) -> (op:T)
+    ensures op == if lock is Try { attempt } else { wait },
+{
+    match lock { InstallLock::Blocking => wait, InstallLock::Try => attempt }
+}
+
+fn locked<E,F: FnOnce() -> E>(lock: InstallLock, result: Result<(),(bool,E)>, busy: F)
+    -> (out: Result<(),E>)
+    requires busy.requires(()),
+    ensures match result {
+        Ok(()) => out == Ok::<_,E>(()),
+        Err((held,e)) => if held && lock is Try { out matches Err(msg) && busy.ensures((),msg) }
+            else { out == Err::<(),_>(e) },
+    },
+{
+    match result {
+        Ok(()) => Ok(()),
+        Err((true,_)) if matches!(lock,InstallLock::Try) => Err(busy()),
+        Err((_,e)) => Err(e),
+    }
+}
+
+/// Preserve the caller's spelling when an admitted path has no parent.
+fn split<'a>(raw: &'a str, parts: Option<(&'a str,&'a str)>) -> (out: (&'a str,&'a str))
+    ensures out == match parts { Some(pair) => pair, None => ("",raw) },
+{
+    match parts { Some(pair) => pair, None => ("",raw) }
+}
+
+fn child_path(mut parent:String, name:&str) -> (out:String)
+    ensures out@ == if parent@.len() == 0 { name@ } else { parent@ + "/"@ + name@ },
+{
+    if !parent.is_empty() { parent.append("/"); }
+    parent.append(name);
+    parent
+}
+
+/// Map only the filesystem's ENOENT observation to absence.
+fn lookup<T,E>(result: Result<T,(bool,E)>) -> (out:Result<Option<T>,E>)
+    ensures out == match result {
+        Ok(value) => Ok(Some(value)), Err((true,_)) => Ok(None), Err((false,e)) => Err(e),
+    },
+{
+    match result {
+        Ok(value) => Ok(Some(value)), Err((true,_)) => Ok(None), Err((false,e)) => Err(e),
+    }
+}
+
+fn present<T,V,E,F: FnOnce(T) -> Result<V,E>>(item:Option<T>, absent:V, visit:F)
+    -> (out:Result<V,E>)
+    requires forall|t:T| visit.requires((t,)),
+    ensures match item {
+        None => out == Ok::<_,E>(absent), Some(t) => visit.ensures((t,),out),
+    },
+{
+    match item { None => Ok(absent), Some(t) => visit(t) }
+}
+
+/// A concurrent mkdir winner owns the directory. Only our successful mkdir
+/// may add a rollback entry, and only after reopening the directory.
+fn new_parent<D,J,E,O,R>(made:Result<(),(bool,E)>, journal:J, reopen:O, record:R)
+    -> (out:Result<(D,J),E>)
+    where O:FnOnce() -> Result<D,E>, R:FnOnce(J,&D) -> Result<J,E>,
+    requires reopen.requires(()), forall|j:J,d:&D| record.requires((j,d)),
+    ensures match made {
+        Err((false,e)) => out == Err::<(D,J),_>(e),
+        _ => exists|opened:Result<D,E>| #[trigger] reopen.ensures((),opened) &&
+            match opened {
+                Err(e) => out == Err::<(D,J),_>(e),
+                Ok(dir) => if made.is_err() { out == Ok::<_,E>((dir,journal)) }
+                    else { match out {
+                        Ok((d,j)) => d == dir && record.ensures((journal,&dir),Ok::<_,E>(j)),
+                        Err(e) => record.ensures((journal,&dir),Err::<J,_>(e)),
+                    } },
+            },
+    },
+{
+    if let Err((false,e)) = made { return Err(e); }
+    let opened = reopen();
+    assert(reopen.ensures((),opened));
+    let dir = opened?;
+    let entries = if made.is_ok() { record(journal,&dir)? } else { journal };
+    Ok((dir,entries))
+}
+
+/// Err(None) stops the ordered walk immediately on a read-only miss.
+/// All system failures carry their original error in Err(Some(error)).
+fn descend<D,J,E,F:FnOnce(J) -> Result<(D,J),E>>(opened:Result<Option<D>,E>,
+    journal:Option<J>, create:F) -> (out: Result<(D,Option<J>),Option<E>>)
+    requires forall|j:J| create.requires((j,)),
+    ensures match opened {
+        Err(e) => out == Err::<(D,Option<J>),_>(Some(e)),
+        Ok(Some(dir)) => out == Ok::<_,Option<E>>((dir,journal)),
+        Ok(None) => match journal {
+            None => out == Err::<(D,Option<J>),_>(None::<E>),
+            Some(j) => match out {
+                Ok((dir,Some(k))) => create.ensures((j,),Ok::<_,E>((dir,k))),
+                Err(Some(e)) => create.ensures((j,),Err::<(D,J),_>(e)),
+                _ => false,
+            }
+        },
+    },
+{
+    match opened {
+        Err(e) => Err(Some(e)),
+        Ok(Some(dir)) => Ok((dir,journal)),
+        Ok(None) => match journal {
+            None => Err(None),
+            Some(j) => match create(j) {
+                Err(e) => Err(Some(e)),
+                Ok((dir,k)) => Ok((dir,Some(k))),
+            },
+        },
+    }
+}
+
+fn parent_result<D,J,E>(walk:Result<(D,J,String),Option<E>>) -> (out:Result<Option<D>,E>)
+    ensures out == match walk {
+        Ok((dir,_,_)) => Ok(Some(dir)), Err(None) => Ok(None), Err(Some(e)) => Err(e),
+    },
+{
+    match walk {
+        Ok((dir,_,_)) => Ok(Some(dir)), Err(None) => Ok(None), Err(Some(e)) => Err(e),
+    }
+}
+
+fn compare_live<E,L,C>(regular:bool, linked:bool, link_error:L, compare:C)
+    -> (out:Result<Existing,E>)
+    where L:FnOnce() -> E, C:FnOnce() -> Result<bool,E>,
+    requires link_error.requires(()), compare.requires(()),
+    ensures if regular {
+        match out {
+            Ok(Existing::Equal) => compare.ensures((),Ok::<_,E>(true)),
+            Ok(Existing::Conflict) => compare.ensures((),Ok::<_,E>(false)),
+            Err(e) => compare.ensures((),Err::<bool,_>(e)),
+            _ => false,
+        }
+    } else if linked { out matches Err(e) && link_error.ensures((),e) }
+    else { out == Ok::<_,E>(Existing::Conflict) },
+{
+    if regular {
+        if compare()? { Ok(Existing::Equal) } else { Ok(Existing::Conflict) }
+    } else if linked { Err(link_error()) } else { Ok(Existing::Conflict) }
+}
+
+fn install_id<F:FnOnce() -> bool>(empty:bool, count:usize, insert:F) -> (out:Result<(),&'static str>)
+    requires insert.requires(()),
+    ensures if empty || count == 0 { out == Err::<(),_>("empty group or duplicate group id") }
+        else { (insert.ensures((),true) && out == Ok::<_,&str>(()))
+            || (insert.ensures((),false) && out == Err::<(),_>("empty group or duplicate group id")) },
+{
+    if empty || count == 0 || !insert() { Err("empty group or duplicate group id") } else { Ok(()) }
+}
+
+fn consider<T>(compatible:bool, mut absent:Vec<T>, path:T, state:Existing) -> (out:(bool,Vec<T>))
+    ensures out.0 == (compatible && !(state is Conflict)),
+        out.1@ == if state is Missing { absent@.push(path) } else { absent@ },
+{
+    let missing = matches!(state,Existing::Missing);
+    if missing { absent.push(path); }
+    (group_compatible(compatible,missing,matches!(state,Existing::Equal)), absent)
+}
+
+fn admit_group<T>(mut ids:Vec<T>, mut pending:Vec<T>, compatible:bool, id:T, absent:Vec<T>)
+    -> (out:(Vec<T>,Vec<T>))
+    ensures out.0@ == if compatible { ids@.push(id) } else { ids@ },
+        out.1@ == if compatible { pending@ + absent@ } else { pending@ },
+{
+    if let Some((id,mut files)) = accepted_group(compatible,id,absent) {
+        ids.push(id);
+        pending.append(&mut files);
+    }
+    (ids,pending)
+}
+
+/// Journal entries are appended only after the native link succeeds.
+fn log_link<T,E>(result:Result<(),E>, created:&mut Vec<T>, entry:T) -> (out:Result<(),E>)
+    ensures out == result, final(created)@ ==
+        if result.is_ok() { old(created)@.push(entry) } else { old(created)@ },
+{
+    result?;
+    created.push(entry);
+    Ok(())
+}
+
+fn remove_owned<E,F>(live:(u64,u64), saved:(u64,u64), directory:bool, unlink:F)
+    -> (out:Result<(),E>)
+    where F:FnOnce(bool) -> Result<(),(bool,bool,E)>,
+    requires unlink.requires((directory,)),
+    ensures if live != saved { out == Ok::<_,E>(()) }
+        else { exists|r:Result<(),(bool,bool,E)>| #[trigger] unlink.ensures((directory,),r)
+            && out == match r {
+                Ok(()) => Ok(()),
+                Err((gone,not_empty,e)) =>
+                    if gone || (directory && not_empty) { Ok(()) } else { Err(e) },
+            } },
+{
+    if !same_created_entry(live.0,live.1,saved.0,saved.1) { return Ok(()); }
+    let removed = unlink(directory);
+    assert(unlink.ensures((directory,),removed));
+    match removed {
+        Ok(()) => Ok(()),
+        Err((gone,not_empty,e)) => if gone || (directory && not_empty) { Ok(()) } else { Err(e) },
+    }
+}
+
+/// Children precede parents. Stop at the first unhandled removal error.
+fn undo<X,E,F:Fn(&X) -> Result<(),E>>(entries:&[X], remove:F) -> (out:Result<(),E>)
+    requires forall|x:&X| remove.requires((x,)),
+    ensures match out {
+        Ok(()) => forall|i:int| 0 <= i < entries.len() ==>
+            #[trigger] remove.ensures((&entries@[i],),Ok::<_,E>(())),
+        Err(e) => exists|i:int| 0 <= i < entries.len()
+            && #[trigger] remove.ensures((&entries@[i],),Err::<(),_>(e))
+            && forall|j:int| i < j < entries.len() ==>
+                #[trigger] remove.ensures((&entries@[j],),Ok::<_,E>(())),
+    },
+{
+    let mut i = entries.len();
+    while i > 0
+        invariant i <= entries.len(), forall|x:&X| remove.requires((x,)),
+            forall|j:int| i <= j < entries.len() ==>
+                #[trigger] remove.ensures((&entries@[j],),Ok::<_,E>(())),
+        decreases i,
+    {
+        i -= 1;
+        remove(&entries[i])?;
+    }
+    Ok(())
+}
+
+/// A successful cleanup does not turn a failed installation into success.
+fn finish_install<E,R,J>(written:Result<(),E>, rollback:R, join:J) -> (out:Result<(),E>)
+    where R:FnOnce() -> Result<(),E>, J:FnOnce(E,E) -> E,
+    requires rollback.requires(()), forall|first:E,second:E| join.requires((first,second)),
+    ensures match written {
+        Ok(()) => out == Ok::<_,E>(()),
+        Err(first) => exists|cleaned: Result<(),E>| #[trigger] rollback.ensures((),cleaned)
+            && match cleaned {
+                Ok(()) => out == Err::<(),_>(first),
+                Err(second) => out matches Err(e) && join.ensures((first,second),e),
+            },
+    },
+{
+    match written {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            let cleaned = rollback();
+            assert(rollback.ensures((),cleaned));
+            match cleaned {
+                Ok(()) => Err(first),
+                Err(second) => Err(join(first,second)),
+            }
+        },
+    }
+}
+
 }
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use super::{
-        InstallLock, complete_member, group_compatible, publish_archive, select_install_lock,
-    };
+    use super::{Existing, InstallLock, complete_member, publish_archive, select_install_lock};
     use crate::files::{file_identity, relative_path};
     use flate2::{Compression, GzBuilder};
     use rustix::fs::{FlockOperation, Mode, OFlags, flock, open, openat};
@@ -722,229 +980,213 @@ mod native {
         directory: bool,
     }
 
-    // verus-boundary b9fcff623dcca23458786908ba5750c0eaecbfbd40117015e5672576ab3dce44 Pass device and inode observations to same_created_entry before unlinkat cleanup.
+    // verus-boundary a2b0ce954c5e4ceab360bc6089058a761976cfa75b18ae526dc27053187b501f Supply non-following stat and unlink results to undo and remove_owned, including native missing and nonempty errors.
     fn rollback(target: &File, created: &[Created]) -> Result<()> {
         use rustix::fs::{AtFlags, statat, unlinkat};
-        for entry in created.iter().rev() {
+        super::undo(created, |entry| {
             let (parent, name) = split_name(&entry.path);
-            let Some(dir) = open_parents(target, parent, None)? else {
-                continue;
-            };
-            let live = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(live) => live,
-                Err(rustix::io::Errno::NOENT) => continue,
-                Err(err) => return Err(err.into()),
-            };
-            if !super::same_created_entry(
-                live.st_dev as u64,
-                live.st_ino as u64,
-                entry.device,
-                entry.inode,
-            ) {
-                continue;
-            }
-            let flag = if entry.directory {
-                AtFlags::REMOVEDIR
-            } else {
-                AtFlags::empty()
-            };
-            match unlinkat(&dir, name, flag) {
-                Ok(()) => (),
-                Err(err)
-                    if err == rustix::io::Errno::NOENT
-                        || (entry.directory && err == rustix::io::Errno::NOTEMPTY) =>
-                {
-                    ()
-                }
-                Err(err) => return Err(err.into()),
-            }
-        }
-        Ok(())
+            let dir = open_parents(target, parent, None)?;
+            super::present(dir, (), |dir| -> Result<()> {
+                let stat = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW);
+                let live = super::lookup(stat.map_err(|e| (e == Errno::NOENT, e)))?;
+                super::present(live, (), |live| {
+                    super::remove_owned(
+                        (live.st_dev as u64, live.st_ino as u64),
+                        (entry.device, entry.inode),
+                        entry.directory,
+                        |directory| {
+                            let flag = super::component_flags(
+                                directory,
+                                AtFlags::REMOVEDIR,
+                                AtFlags::empty(),
+                            );
+                            unlinkat(&dir, name, flag)
+                                .map_err(|e| (e == Errno::NOENT, e == Errno::NOTEMPTY, e.into()))
+                        },
+                    )
+                })
+            })
+        })
     }
 
-    // verus-boundary f61b1a44d2d57a1b4e323bf1d30c08212c2cdf05757d2ad3de42f7ca5c86a36b Open or create the native parent chain and retain ownership coordinates for rollback.
+    // verus-boundary 72965d269a02c914cab49ed54f4502fe3cd0262023c2c381ff1a8a5217e328c4 Supply slash components, no-follow directory handles, mkdir outcomes and metadata to ordered, descend and new_parent.
     fn open_parents(
         root: &File,
         parent: &str,
-        mut create: Option<&mut Vec<Created>>,
+        create: Option<&mut Vec<Created>>,
     ) -> Result<Option<File>> {
-        let mut dir = root.try_clone()?;
-        let mut prefix = String::new();
-        for name in parent.split('/').filter(|name| !name.is_empty()) {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(name);
-            let next = match openat(&dir, name, directory_flags(), Mode::empty()) {
-                Ok(fd) => File::from(fd),
-                Err(rustix::io::Errno::NOENT) => {
-                    let Some(entries) = create.as_deref_mut() else {
-                        return Ok(None);
-                    };
-                    let ours =
-                        match rustix::fs::mkdirat(&dir, name, Mode::from_bits_truncate(0o755)) {
-                            Ok(()) => true,
-                            Err(rustix::io::Errno::EXIST) => false,
-                            Err(err) => return Err(err.into()),
-                        };
-                    let fd = File::from(openat(&dir, name, directory_flags(), Mode::empty())?);
-                    if ours {
-                        let meta = fd.metadata()?;
-                        entries.push(Created {
-                            path: prefix.clone(),
-                            device: meta.dev(),
-                            inode: meta.ino(),
-                            directory: true,
-                        });
-                    }
-                    fd
-                }
-                Err(err) => return Err(err.into()),
-            };
-            dir = next;
-        }
-        Ok(Some(dir))
+        let names: Vec<_> = parent.split_terminator('/').collect();
+        let walk = super::ordered(
+            (root.try_clone()?, create, String::new()),
+            &names,
+            |(dir, journal, prefix), &name, _| {
+                let prefix = super::child_path(prefix, name);
+                let open_dir =
+                    || openat(&dir, name, directory_flags(), Mode::empty()).map(File::from);
+                let opened = super::lookup(open_dir().map_err(|e| (e == Errno::NOENT, e.into())));
+                let (next, journal) = super::descend(opened, journal, |entries| {
+                    let made = rustix::fs::mkdirat(&dir, name, Mode::from_bits_truncate(0o755));
+                    super::new_parent(
+                        made.map_err(|e| (e == Errno::EXIST, e.into())),
+                        entries,
+                        || Ok(open_dir()?),
+                        |entries, fd| {
+                            let meta = fd.metadata()?;
+                            entries.push(Created {
+                                path: prefix.clone(),
+                                device: meta.dev(),
+                                inode: meta.ino(),
+                                directory: true,
+                            });
+                            Ok(entries)
+                        },
+                    )
+                })?;
+                Ok((next, journal, prefix))
+            },
+        );
+        super::parent_result(walk)
     }
 
-    // verus-boundary c5e73610170d19f7acc9c0f6d2128a9b801fe1ae67b614e517d8036ba3d4a49a Compare two opened files with native metadata and buffered reads.
+    // verus-boundary 3dc77b4c52a0e037ac2418cc549d896cb059678b234742316a7d10f546de7437 Project file sizes to equal_length and stream the two admitted inputs into SHA-256.
     fn same_bytes(left: &mut File, right: &mut File) -> Result<bool> {
         use sha2::{Digest, Sha256};
-        if left.metadata()?.len() != right.metadata()?.len() {
-            return Ok(false);
-        }
-        let mut local = digest_io::IoWrapper(Sha256::new());
-        let mut staged = digest_io::IoWrapper(Sha256::new());
-        io::copy(left, &mut local)?;
-        io::copy(right, &mut staged)?;
-        Ok(local.0.finalize() == staged.0.finalize())
+        crate::record_stage::equal_length(left.metadata()?.len(), right.metadata()?.len(), || {
+            let mut local = digest_io::IoWrapper(Sha256::new());
+            let mut staged = digest_io::IoWrapper(Sha256::new());
+            io::copy(left, &mut local)?;
+            io::copy(right, &mut staged)?;
+            Ok(local.0.finalize() == staged.0.finalize())
+        })
     }
 
-    // verus-boundary 017fdc9e9b88098d57a9d54a81a90aad17f42348966d88603298c25b867028cb Split the already admitted Unix path into parent and basename for openat.
+    // verus-boundary 46290c08cbbc0025e6cea2d763de475ad4a75d19917adacf3137110d030718dd Supply the final slash observation to split for parent and basename selection.
     fn split_name(path: &str) -> (&str, &str) {
-        path.rsplit_once('/').unwrap_or(("", path))
+        super::split(path, path.rsplit_once('/'))
     }
 
-    enum Existing {
-        Missing,
-        Equal,
-        Conflict,
-    }
-
-    // verus-boundary fb10d8f7084c720bfd0714c685c580b580c41a6c04c5967b3908c0372abbb908 Read the target directory entry and compare an opened regular file with the staged source.
+    // verus-boundary d63c0aa732b987dec4ac320ce9543580f7831475908a952a312f89635a6f2de1 Project stat, type and reopened file observations to lookup, present and compare_live.
     fn observe(target: &File, path: &str, source: &mut File) -> Result<Existing> {
         use rustix::fs::{AtFlags, FileType, statat};
         let (parent, name) = split_name(path);
-        let Some(dir) = open_parents(target, parent, None)? else {
-            return Ok(Existing::Missing);
-        };
-        let st = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) => st,
-            Err(rustix::io::Errno::NOENT) => return Ok(Existing::Missing),
-            Err(err) => return Err(err.into()),
-        };
-        match FileType::from_raw_mode(st.st_mode) {
-            FileType::RegularFile => {
-                let mut live = open_member(&dir, name)?;
-                if !live.metadata()?.is_file() {
-                    return Err("live cache entry changed type".into());
-                }
-                Ok(if same_bytes(&mut live, source)? {
-                    Existing::Equal
-                } else {
-                    Existing::Conflict
-                })
-            }
-            FileType::Symlink => Err(format!("linked cache entry: {path}").into()),
-            _ => Ok(Existing::Conflict),
-        }
+        let dir = open_parents(target, parent, None)?;
+        super::present(dir, Existing::Missing, |dir| {
+            let stat = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW);
+            let live = super::lookup(stat.map_err(|e| (e == Errno::NOENT, e)))?;
+            super::present(live, Existing::Missing, |st| {
+                let kind = FileType::from_raw_mode(st.st_mode);
+                super::compare_live(
+                    kind == FileType::RegularFile,
+                    kind == FileType::Symlink,
+                    || format!("linked cache entry: {path}").into(),
+                    || {
+                        let mut live = open_member(&dir, name)?;
+                        super::require(
+                            live.metadata()?.is_file(),
+                            || "live cache entry changed type",
+                        )?;
+                        same_bytes(&mut live, source)
+                    },
+                )
+            })
+        })
     }
 
-    // verus-boundary 1390bb46ed45522ac0df11d3574fc68671f7ba992a7392233daef98a667ba392 Install missing files through native exclusive handles and retain their device and inode.
+    // verus-boundary d792a4b1f5166642173b1553227b67d176d57c75704ada1340201bcddfd5aadd Provide opened staged files and native hard link results to ordered and log_link.
     fn install_missing(
         stage: &File,
         target: &File,
-        paths: &[String],
+        paths: &[&String],
         created: &mut Vec<Created>,
     ) -> Result<()> {
-        for path in paths {
+        super::ordered(created, paths, |created, &path, _| -> Result<_> {
             let (parent, name) = split_name(path);
             let source_dir =
                 open_parents(stage, parent, None)?.ok_or("missing staged directory")?;
             let source = open_member(&source_dir, name)?;
-            if !source.metadata()?.is_file() {
-                return Err("staged cache member is not regular".into());
-            }
+            super::require(
+                source.metadata()?.is_file(),
+                || "staged cache member is not regular",
+            )?;
             let dest =
                 open_parents(target, parent, Some(created))?.ok_or("missing cache directory")?;
             let meta = source.metadata()?;
-            rustix::fs::linkat(&source_dir, name, &dest, name, rustix::fs::AtFlags::empty())?;
-            created.push(Created {
+            let entry = Created {
                 path: path.clone(),
                 device: meta.dev(),
                 inode: meta.ino(),
                 directory: false,
-            });
-        }
+            };
+            let linked =
+                rustix::fs::linkat(&source_dir, name, &dest, name, rustix::fs::AtFlags::empty());
+            super::log_link(linked, created, entry)?;
+            Ok(created)
+        })?;
         Ok(())
     }
 
-    // verus-boundary 01058e3bd45a61032140ffc7d48ff10f59f213f84fbf2437c52894619cd75d0f Hold the native target lock while group_compatible and accepted_group select staged members and rollback handles failed writes.
+    // verus-boundary 6c645a8cf30798600c914c01cddc746c8bcf9f2011a4a22c648e8c9704086415 Supply flock, request indexes, member observations and rollback to locked, ordered, consider, admit_group and finish_install.
     fn install_groups(
         stage: &Path,
         target: &Path,
         request: InstallRequest,
         lock: InstallLock,
     ) -> Result<String> {
-        let operation = match lock {
-            InstallLock::Blocking => FlockOperation::LockExclusive,
-            InstallLock::Try => FlockOperation::NonBlockingLockExclusive,
-        };
+        let operation = super::lock_operation(
+            &lock,
+            FlockOperation::LockExclusive,
+            FlockOperation::NonBlockingLockExclusive,
+        );
         let target = File::from(open(target, directory_flags(), Mode::empty())?);
-        match flock(&target, operation) {
-            Err(Errno::WOULDBLOCK) if matches!(lock, InstallLock::Try) => {
-                return Err("cache installation lock is held".into());
-            }
-            result => result?,
-        }
+        super::locked(
+            lock,
+            flock(&target, operation).map_err(|e| {
+                (
+                    e == Errno::WOULDBLOCK,
+                    Box::<dyn std::error::Error>::from(e),
+                )
+            }),
+            || "cache installation lock is held".into(),
+        )?;
         let stage = File::from(open(stage, directory_flags(), Mode::empty())?);
-        let mut names = BTreeSet::new();
-        let mut ids = BTreeSet::new();
-        let mut accepted = Vec::new();
-        let mut missing = Vec::new();
-        for group in request.groups {
-            if group.id.is_empty() || group.paths.is_empty() || !ids.insert(group.id.clone()) {
-                return Err("empty group or duplicate group id".into());
-            }
-            let mut compatible = true;
-            let mut absent = Vec::new();
-            for path in group.paths {
-                admit_name(&path)?;
-                if !names.insert(path.clone()) {
-                    return Err(format!("duplicate staged file: {path}").into());
-                }
-                let mut source = open_member(&stage, &path)?;
-                if !source.metadata()?.is_file() {
-                    return Err(format!("invalid staged file: {path}").into());
-                }
-                let state = observe(&target, &path, &mut source)?;
-                let absent_file = matches!(state, Existing::Missing);
-                compatible =
-                    group_compatible(compatible, absent_file, matches!(state, Existing::Equal));
-                if absent_file {
-                    absent.push(path);
-                }
-            }
-            if let Some((id, absent)) = super::accepted_group(compatible, group.id, absent) {
-                accepted.push(id);
-                missing.extend(absent);
-            }
-        }
+        // The target lock is held across the complete preflight, all links and any rollback.
+        let (_, _, accepted, missing) = super::ordered(
+            (BTreeSet::new(), BTreeSet::new(), Vec::new(), Vec::new()),
+            &request.groups,
+            |(mut ids, names, accepted, missing), group, _| -> Result<_> {
+                super::install_id(group.id.is_empty(), group.paths.len(), || {
+                    ids.insert(&group.id)
+                })?;
+                let (names, compatible, absent) = super::ordered(
+                    (names, true, Vec::new()),
+                    &group.paths,
+                    |(mut names, compatible, absent), path, _| -> Result<_> {
+                        admit_name(path)?;
+                        super::require(names.insert(path), || {
+                            format!("duplicate staged file: {path}")
+                        })?;
+                        let mut source = open_member(&stage, path)?;
+                        super::require(source.metadata()?.is_file(), || {
+                            format!("invalid staged file: {path}")
+                        })?;
+                        let state = observe(&target, path, &mut source)?;
+                        let (compatible, absent) = super::consider(compatible, absent, path, state);
+                        Ok((names, compatible, absent))
+                    },
+                )?;
+                let (accepted, missing) =
+                    super::admit_group(accepted, missing, compatible, &group.id, absent);
+                Ok((ids, names, accepted, missing))
+            },
+        )?;
+
         let mut created = Vec::new();
-        if let Err(err) = install_missing(&stage, &target, &missing, &mut created) {
-            rollback(&target, &created)
-                .map_err(|failure| format!("{err}; cache installation rollback: {failure}"))?;
-            return Err(err);
-        }
+        let written = install_missing(&stage, &target, &missing, &mut created);
+        super::finish_install(
+            written,
+            || rollback(&target, &created),
+            |err, failure| format!("{err}; cache installation rollback: {failure}").into(),
+        )?;
         let result = serde_json::json!({"restored":accepted,"installed":missing.len()});
         Ok(format!("{result}\n"))
     }
