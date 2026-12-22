@@ -4,6 +4,7 @@
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+use vstd::string::StringExecFns;
 
 #[cfg(verus_keep_ghost)]
 use super::text::exec_same_text;
@@ -385,6 +386,284 @@ pub fn release_custody(bound: bool, terminal: bool, sealed: bool, consumer_finis
 pub fn replay_attempt(bound: bool, terminal: bool) -> (allowed: bool)
     ensures allowed == (bound && terminal),
 { bound && terminal }
+
+/// A rooted address takes precedence. Only an enrolled, unrooted attempt needs a status lookup.
+pub fn existing_attempt<T, E, A, R>(rooted: Result<Option<T>, E>, enrolled: A, status: R)
+    -> (out: Result<Option<T>, E>)
+    where A: FnOnce() -> Result<bool, E>, R: FnOnce() -> Result<Option<T>, E>,
+    requires enrolled.requires(()), status.requires(()),
+    ensures if rooted != Ok(None) { out == rooted } else {
+        (out matches Err(e) && enrolled.ensures((), Err(e))) ||
+        (enrolled.ensures((), Ok(false)) && out == Ok(None)) ||
+        (enrolled.ensures((), Ok(true)) && status.ensures((), out))
+    },
+{
+    match rooted? {
+        Some(record) => Ok(Some(record)),
+        None => if enrolled()? { status() } else { Ok(None) },
+    }
+}
+
+/// The owner can wrap an earlier outcome. A present key, even a malformed one,
+/// stops the lookup. At most eight original links belong to this protocol.
+#[verifier::prophetic]
+pub open spec fn request_node<'a, T, K, P>(node: &'a T, remaining: u8, key: K, parent: P, found: &'a T) -> bool
+    where K: Fn(&'a T) -> bool, P: Fn(&'a T) -> Option<&'a T>,
+    decreases remaining,
+{
+    if remaining == 0 {
+        found == node
+    } else {
+        (key.ensures((node,), true) && found == node) ||
+        (key.ensures((node,), false) && (
+            (parent.ensures((node,), None) && found == node) ||
+            exists|next: &'a T| #[trigger] parent.ensures((node,), Some(next)) &&
+                request_node(next, (remaining - 1) as u8, key, parent, found)))
+    }
+}
+
+fn request_declaration<'a, T, K, P>(node: &'a T, remaining: u8, key: &K, parent: &P)
+    -> (found: &'a T)
+    where K: Fn(&'a T) -> bool, P: Fn(&'a T) -> Option<&'a T>,
+    requires forall|n: &'a T| key.requires((n,)), forall|n: &'a T| parent.requires((n,)),
+    ensures request_node(node, remaining, *key, *parent, found),
+    decreases remaining,
+{
+    proof { reveal_with_fuel(request_node, 1); }
+    if remaining == 0 || key(node) { return node; }
+    match parent(node) {
+        None => node,
+        Some(next) => request_declaration(next, remaining - 1, key, parent),
+    }
+}
+
+/// Authenticate the retained address and request before reading the result.
+/// Carry the same request digest into replay and any resumed publication.
+pub fn read_attempt_result<T, D, R>(relative: &str, original: &str, declared: Option<&str>, digest: D, read: R)
+    -> (out: Result<(String, T), String>)
+    where D: FnOnce() -> Result<String, String>, R: FnOnce() -> Result<T, String>,
+    requires digest.requires(()), read.requires(()),
+    ensures if relative@ != original@ {
+        out matches Err(e) && e@ == "E_CACHE_ATTEMPT: original request differs; preserve "@ + relative@
+    } else {
+        exists|hash: Result<String, String>| #[trigger] digest.ensures((), hash) && match hash {
+            Err(e) => out == Err::<(String, T), String>(e),
+            Ok(key) => if declared.is_some() && declared.unwrap()@ == key@ {
+                match out {
+                    Ok((bound, value)) => bound == key && read.ensures((), Ok(value)),
+                    Err(e) => read.ensures((), Err(e)),
+                }
+            } else {
+                out matches Err(e) && e@ == "E_CACHE_ATTEMPT: original request differs; preserve "@ + relative@
+            },
+        }
+    },
+{
+    if same_attempt(relative, Some(original)) {
+        let hash = digest();
+        assert(digest.ensures((), hash));
+        let key = hash?;
+        if same_attempt(key.as_str(), declared) {
+            return Ok((key, read()?));
+        }
+    }
+    Err("E_CACHE_ATTEMPT: original request differs; preserve ".to_owned().concat(relative))
+}
+
+/// When sealing, maintain once and decide whether to publish from the refreshed phase.
+#[verifier::prophetic]
+pub open spec fn replay_plan_result<S, M, R>(initial: S, phase: &str, relative: &str,
+    maintain: M, status: R, out: (S, Result<bool, String>)) -> bool
+    where M: FnOnce(S) -> (S, Result<(), String>),
+          R: FnOnce(S) -> (S, Result<String, String>),
+{
+    if phase@ != "sealing"@ {
+        out == (initial, Ok::<bool, String>(phase@ == "publishing"@))
+    } else {
+        exists|maintained: S, maintenance: Result<(), String>|
+            #[trigger] maintain.ensures((initial,), (maintained, maintenance)) &&
+            match maintenance {
+                Err(e) => out == (maintained, Err::<bool, String>(e)),
+                Ok(()) => exists|observed: S, observation: Result<String, String>|
+                    #[trigger] status.ensures((maintained,), (observed, observation)) &&
+                    out.0 == observed && match observation {
+                        Err(e) => out.1 == Err::<bool, String>(e),
+                        Ok(next) => if next@ == "sealing"@ {
+                            out.1 matches Err(e) && e@ ==
+                                "E_CACHE_ATTEMPT: original sealing unfinished; no redispatch; original "@ + relative@
+                        } else { out.1 == Ok::<bool, String>(next@ == "publishing"@) },
+                    },
+            }
+    }
+}
+
+fn replay_plan<S, M, R>(state: S, phase: &str, relative: &str, maintain: M, status: R)
+    -> (out: (S, Result<bool, String>))
+    where M: FnOnce(S) -> (S, Result<(), String>),
+          R: FnOnce(S) -> (S, Result<String, String>),
+    requires forall|s: S| maintain.requires((s,)), forall|s: S| status.requires((s,)),
+    ensures replay_plan_result(state, phase, relative, maintain, status, out),
+{
+    let ghost initial = state;
+    if !matches!(resume_phase(phase, false), ResumePhase::Maintain) {
+        return (state, Ok(exec_same_text(phase, "publishing")));
+    }
+    let (state, result) = maintain(state);
+    let ghost maintained = state;
+    assert(maintain.ensures((initial,), (maintained, result)));
+    if let Err(error) = result { return (state, Err(error)); }
+    let (state, observation) = status(state);
+    assert(status.ensures((maintained,), (state, observation)));
+    match observation {
+        Err(error) => (state, Err(error)),
+        Ok(next) => match resume_phase(next.as_str(), true) {
+            ResumePhase::Unfinished => (state, Err(
+                "E_CACHE_ATTEMPT: original sealing unfinished; no redispatch; original ".to_owned().concat(relative))),
+            ResumePhase::Publish => (state, Ok(true)),
+            _ => (state, Ok(false)),
+        },
+    }
+}
+
+/// Publication and membership are different observations. Only a verified member
+/// can be consumed. A failed probe has no plan reader and must release its root.
+#[verifier::prophetic]
+pub open spec fn replay_member_result<'a, S, T, V, C, L>(initial: S, relative: &str,
+    plan: Option<&'a T>, null: bool, error: Option<&str>, verify: V, consume: C, release: L,
+    out: (S, Result<&'a T, String>)) -> bool
+    where V: FnOnce(S) -> (S, Result<bool, String>),
+          C: FnOnce(S) -> (S, Result<(), String>),
+          L: FnOnce(S) -> (S, Result<(), String>),
+{
+    exists|checked: S, valid: Result<bool, String>|
+        #[trigger] verify.ensures((initial,), (checked, valid)) &&
+        match valid {
+            Err(e) => out == (checked, Err::<&T, String>(e)),
+            Ok(false) => out.0 == checked && (out.1 matches Err(e) &&
+                e@ == "E_CACHE_ATTEMPT: original publication unverified; preserve "@ + relative@),
+            Ok(true) => exists|used: S, usage: Result<(), String>|
+                #[trigger] consume.ensures((checked,), (used, usage)) &&
+                match usage {
+                    Err(e) => out == (used, Err::<&T, String>(e)),
+                    Ok(()) => if error.is_none() {
+                        out.0 == used && cache_result_replay(plan, null, error, out.1)
+                    } else {
+                        exists|released: S, result: Result<(), String>|
+                            #[trigger] release.ensures((used,), (released, result)) &&
+                            out.0 == released && match result {
+                                Err(e) => out.1 == Err::<&T, String>(e),
+                                Ok(()) => cache_result_replay(plan, null, error, out.1),
+                            }
+                    },
+                },
+        }
+}
+
+fn replay_member<'a, S, T, V, C, L>(state: S, relative: &str, plan: Option<&'a T>, null: bool,
+    error: Option<&str>, verify: V, consume: C, release: L) -> (out: (S, Result<&'a T, String>))
+    where V: FnOnce(S) -> (S, Result<bool, String>),
+          C: FnOnce(S) -> (S, Result<(), String>),
+          L: FnOnce(S) -> (S, Result<(), String>),
+    requires forall|s: S| verify.requires((s,)), forall|s: S| consume.requires((s,)),
+             forall|s: S| release.requires((s,)),
+    ensures replay_member_result(state, relative, plan, null, error, verify, consume, release, out),
+{
+    let ghost initial = state;
+    let (state, valid) = verify(state);
+    let ghost checked = state;
+    assert(verify.ensures((initial,), (checked, valid)));
+    match valid {
+        Err(e) => return (state, Err(e)),
+        Ok(false) => return (state, Err(
+            "E_CACHE_ATTEMPT: original publication unverified; preserve ".to_owned().concat(relative))),
+        Ok(true) => (),
+    }
+    let (state, usage) = consume(state);
+    let ghost used = state;
+    assert(consume.ensures((checked,), (used, usage)));
+    if let Err(e) = usage { return (state, Err(e)); }
+    let state = if error.is_some() {
+        let (state, result) = release(state);
+        assert(release.ensures((used,), (state, result)));
+        if let Err(e) = result { return (state, Err(e)); }
+        state
+    } else { state };
+    (state, replay_cache_result(plan, null, error))
+}
+
+#[verifier::prophetic]
+pub open spec fn replay_attempt_result<'a, S, T, M, R, P, V, C, L>(initial: S, relative: &str,
+    bound: bool, terminal: bool, phase: &str, plan: Option<&'a T>, null: bool, error: Option<&str>,
+    maintain: M, status: R, publish: P, verify: V, consume: C, release: L,
+    out: (S, Result<&'a T, String>)) -> bool
+    where M: FnOnce(S) -> (S, Result<(), String>),
+          R: FnOnce(S) -> (S, Result<String, String>),
+          P: FnOnce(S) -> (S, Result<bool, String>),
+          V: FnOnce(S) -> (S, Result<bool, String>),
+          C: FnOnce(S) -> (S, Result<(), String>),
+          L: FnOnce(S) -> (S, Result<(), String>),
+{
+    if !bound || !terminal {
+        out.0 == initial && (out.1 matches Err(e) &&
+            e@ == "E_CACHE_ATTEMPT: original result unknown or unbound; no redispatch; original "@ + relative@)
+    } else {
+        exists|prepared: S, route: Result<bool, String>|
+            #[trigger] replay_plan_result(initial, phase, relative, maintain, status, (prepared, route)) &&
+            match route {
+                Err(e) => out == (prepared, Err::<&T, String>(e)),
+                Ok(false) => replay_member_result(prepared, relative, plan, null, error, verify, consume, release, out),
+                Ok(true) => exists|published: S, result: Result<bool, String>|
+                    #[trigger] publish.ensures((prepared,), (published, result)) &&
+                    match result {
+                        Err(e) => out == (published, Err::<&T, String>(e)),
+                        Ok(false) => out.0 == published && (out.1 matches Err(e) &&
+                            e@ == "E_CACHE_ATTEMPT: unfinished publication unavailable"@),
+                        Ok(true) => replay_member_result(published, relative, plan, null, error, verify, consume, release, out),
+                    },
+            }
+    }
+}
+
+/// Replay only the retained terminal result. No stage has a probe dispatch capability.
+pub fn replay_cache_attempt<'a, S, T, M, R, P, V, C, L>(state: S, relative: &str,
+    bound: bool, terminal: bool, phase: &str, plan: Option<&'a T>, null: bool, error: Option<&str>,
+    maintain: M, status: R, publish: P, verify: V, consume: C, release: L)
+    -> (out: (S, Result<&'a T, String>))
+    where M: FnOnce(S) -> (S, Result<(), String>),
+          R: FnOnce(S) -> (S, Result<String, String>),
+          P: FnOnce(S) -> (S, Result<bool, String>),
+          V: FnOnce(S) -> (S, Result<bool, String>),
+          C: FnOnce(S) -> (S, Result<(), String>),
+          L: FnOnce(S) -> (S, Result<(), String>),
+    requires forall|s: S| maintain.requires((s,)), forall|s: S| status.requires((s,)),
+             forall|s: S| publish.requires((s,)), forall|s: S| verify.requires((s,)),
+             forall|s: S| consume.requires((s,)), forall|s: S| release.requires((s,)),
+    ensures replay_attempt_result(state, relative, bound, terminal, phase, plan, null, error,
+        maintain, status, publish, verify, consume, release, out),
+{
+    if !replay_attempt(bound, terminal) {
+        return (state, Err(
+            "E_CACHE_ATTEMPT: original result unknown or unbound; no redispatch; original ".to_owned().concat(relative)));
+    }
+    let ghost initial = state;
+    let (state, route) = replay_plan(state, phase, relative, maintain, status);
+    let ghost prepared = state;
+    assert(replay_plan_result(initial, phase, relative, maintain, status, (prepared, route)));
+    let state = match route {
+        Err(e) => return (state, Err(e)),
+        Ok(false) => state,
+        Ok(true) => {
+            let (state, result) = publish(state);
+            assert(publish.ensures((prepared,), (state, result)));
+            match result {
+                Err(e) => return (state, Err(e)),
+                Ok(false) => return (state, Err("E_CACHE_ATTEMPT: unfinished publication unavailable".to_string())),
+                Ok(true) => state,
+            }
+        },
+    };
+    replay_member(state, relative, plan, null, error, verify, consume, release)
+}
 
 /// A process receipt alone does not establish joined, matched terminal work.
 /// Engine errors do not erase an actually joined tree or establish a missing join.
@@ -777,7 +1056,7 @@ mod runtime {
 
     /// An explicit plan-output names the exact attempt. Calls without an output
     /// allocate independent attempts, including callers of the public Rust API.
-    // verus-boundary b132e7dede0ef50d3504cc20fe14e48d625eb7bcb00f040f254b42e26908e7c5 Read retained JSON and native owner state for fresh_attempt, same_attempt, replay_attempt and resume_phase. Supply publication and cleanup handles to finalize_cache_attempt.
+    // verus-boundary e631960dfafa053eaa385c274fa277f431ead6cdc12e48ba03e2b2fa0e5bf2a2 Supply owner and JSON observations to existing_attempt, request_declaration, read_attempt_result and replay_cache_attempt. Bind fresh probes to finalize_cache_attempt.
     pub(crate) fn prepare(
         root: &Path,
         c: &crate::Config,
@@ -820,12 +1099,12 @@ mod runtime {
         let request = json!({"host":root,"host_identity":identity(&root)?,"attempt":relative,
         "consumer":consumer,"registration":c,"plan_output":output});
         let state = inventory(&root)?;
-        let rooted = state.rooted_original(PRODUCER, &role)?;
-        let existing = match rooted {
-            Some(record) => Some(record),
-            None if state.enrolled(&relative)? => {
+        let existing = decision::existing_attempt(
+            state.rooted_original(PRODUCER, &role),
+            || state.enrolled(&relative),
+            || {
                 let status = state.producer_status(PRODUCER, &relative)?;
-                status["records"]
+                Ok(status["records"]
                     .as_array()
                     .and_then(|rows| rows.first())
                     .map(|record| {
@@ -835,89 +1114,39 @@ mod runtime {
                             record["phase"].as_str().unwrap_or_default().to_owned(),
                             record["outcome"].clone(),
                         )
-                    })
-            }
-            None => None,
-        };
-        if let Some((id, original, mut phase, retained)) = existing {
-            let mut declared = &retained;
-            for _ in 0..8 {
-                if declared.get("request_sha256").is_some() {
-                    break;
-                }
-                declared = declared.get("original").unwrap_or(declared);
-            }
-            if !decision::same_attempt(&relative, Some(&original))
-                || !decision::same_attempt(&digest(&request)?, declared["request_sha256"].as_str())
-            {
-                return Err(format!(
-                    "E_CACHE_ATTEMPT: original request differs; preserve {relative}"
-                ));
-            }
-            let path = directory.join("result.json");
-            let raw = fs::read(&path).map_err(|e| {
-            format!(
-                "E_CACHE_ATTEMPT: unknown original result ({e}); no redispatch; original {relative}"
-            )
-        })?;
-            let result: Value = decode(&raw)?;
-            if !decision::replay_attempt(
-                decision::same_attempt(&digest(&request)?, result["request_sha256"].as_str()),
-                result["terminal"] == true,
-            ) {
-                return Err(format!(
-                    "E_CACHE_ATTEMPT: original result unknown or unbound; no redispatch; original {relative}"
-                ));
-            }
-            if matches!(
-                decision::resume_phase(&phase, false),
-                decision::ResumePhase::Maintain
-            ) {
-                state.maintain_originals(std::slice::from_ref(&id))?;
-                let status = state.producer_status(PRODUCER, &relative)?;
-                phase = status["records"][0]["phase"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                if matches!(
-                    decision::resume_phase(&phase, true),
-                    decision::ResumePhase::Unfinished
-                ) {
-                    return Err(format!(
-                        "E_CACHE_ATTEMPT: original sealing unfinished; no redispatch; original {relative}"
-                    ));
-                }
-            }
-            if matches!(
-                decision::resume_phase(&phase, true),
-                decision::ResumePhase::Publish
-            ) {
-                if !inventory(&root)?.resume(PRODUCER,&relative,json!({"request_sha256":digest(&request)?,"result":"result.json","completion":"confirmed"}))
-                .map_err(|error| publication_error(&relative, &error, result["error"].as_str()))? {
-                    return Err("E_CACHE_ATTEMPT: unfinished publication unavailable".into());
-                }
-            }
-            if !inventory(&root)?.published_tree_member(
-                PRODUCER,
+                    }))
+            },
+        )?;
+        if let Some((id, original, phase, retained)) = existing {
+            let declared = decision::request_declaration(
+                &retained,
+                8,
+                &|node: &Value| node.get("request_sha256").is_some(),
+                &|node: &Value| node.get("original"),
+            );
+            let (request_sha256, raw) = decision::read_attempt_result(
                 &relative,
-                &format!("{relative}/result.json"),
-                &sha256(&raw),
-                raw.len() as u64,
-            )? {
-                return Err(format!(
-                    "E_CACHE_ATTEMPT: original publication unverified; preserve {relative}"
-                ));
-            }
-            let _use = state.consume(&id)?;
-            // A terminal failed attempt has no downstream plan consumer. If
-            // the first execution was interrupted after sealing its result but
-            // before releasing the plan root, replay resumes that same
-            // producer-owned release obligation after the exact result is
-            // verified and consumed.
-            if result["error"].is_string() {
-                inventory(&root)?.release(&role)?;
-            }
-            return replay(&result);
+                &original,
+                declared["request_sha256"].as_str(),
+                || digest(&request),
+                || {
+                    fs::read(directory.join("result.json")).map_err(|e| {
+                        format!("E_CACHE_ATTEMPT: unknown original result ({e}); no redispatch; original {relative}")
+                    })
+                },
+            )?;
+            let result: Value = decode(&raw)?;
+            return replay(
+                &state,
+                &root,
+                &relative,
+                &role,
+                &id,
+                &phase,
+                &request_sha256,
+                &result,
+                &raw,
+            );
         }
         // Retired/unrooted addresses cannot be used to repeat the same attempt.
         if !decision::fresh_attempt(state.enrolled(&relative), || directory.exists())? {
@@ -1002,13 +1231,56 @@ mod runtime {
     fn publication_error(relative: &str, publication: &str, original: Option<&str>) -> String {
         decision::cache_publication_error_fragments(relative, publication, original).concat()
     }
-    // verus-boundary 5f659443281c1bc02f9b0707e46676ec0557441be1c82a080651b63342d87811 Decode native result fields and propagate replay_cache_result.
-    fn replay(result: &Value) -> Result<Value, String> {
-        decision::replay_cache_result(
+    // verus-boundary 74b1a0e2f7509dc515f5fc815d5e26edcd3b052ee31f1621b47557bb07a60fb4 Supply replay_cache_attempt with the exact request and result bytes, phase observations, retention operations and native diagnostics.
+    fn replay(
+        state: &Inventory,
+        root: &Path,
+        relative: &str,
+        role: &str,
+        id: &String,
+        phase: &str,
+        request_sha256: &str,
+        result: &Value,
+        raw: &[u8],
+    ) -> Result<Value, String> {
+        let error = result["error"].as_str();
+        decision::replay_cache_attempt(
+            state,
+            relative,
+            decision::same_attempt(request_sha256, result["request_sha256"].as_str()),
+            result["terminal"] == true,
+            phase,
             result.get("plan"),
             result["plan"].is_null(),
-            result["error"].as_str(),
+            error,
+            |s| (s, s.maintain_originals(std::slice::from_ref(id)).map(|_| ())),
+            |s| {
+                let status = s.producer_status(PRODUCER, relative).map(|value| {
+                    value["records"][0]["phase"].as_str().unwrap_or_default().to_owned()
+                });
+                (s, status)
+            },
+            |s| {
+                let resumed = inventory(root).and_then(|owner| {
+                    owner.resume(PRODUCER, relative, json!({
+                        "request_sha256":request_sha256,"result":"result.json","completion":"confirmed"
+                    })).map_err(|e| publication_error(relative, &e, error))
+                });
+                (s, resumed)
+            },
+            |s| {
+                let verified = inventory(root).and_then(|owner| {
+                    owner.published_tree_member(
+                        PRODUCER, relative, &format!("{relative}/result.json"), &sha256(raw),
+                        raw.len() as u64,
+                    )
+                });
+                (s, verified)
+            },
+            |s| (s, s.consume(id)),
+            |s| (s, inventory(root).and_then(|owner| owner.release(role))),
         )
+        .1
         .cloned()
     }
 
