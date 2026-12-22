@@ -47,19 +47,164 @@ pub fn selected_edge(kinds: &[String], kind: Option<&str>, reached: bool) -> (fo
     reached && matches!(kind,Some(k) if for_consumer(kinds,k))
 }
 
+pub open spec fn known_option(key: Seq<char>, seal: bool) -> bool {
+    (key == "--host-root"@ || key == "--config"@
+        || key == "--github-output"@ || (if seal {
+            key == "--plan"@ || key == "--cache"@ || key == "--steps-env"@
+            || key == "--work"@ || key == "--bootstrap"@ || key == "--save-caches"@
+            || key == "--save-after-bootstrap"@
+        } else { key == "--consumer"@ || key == "--plan-output"@ }))
+}
+
 pub fn option_allowed(key: &str, seal: bool, count: usize, duplicate: bool) -> (ok: bool)
-    ensures ok == (count == 2 && !duplicate && (key@ == "--host-root"@ || key@ == "--config"@
-        || key@ == "--github-output"@ || (if seal {
-            key@ == "--plan"@ || key@ == "--cache"@ || key@ == "--steps-env"@
-            || key@ == "--work"@ || key@ == "--bootstrap"@ || key@ == "--save-caches"@
-            || key@ == "--save-after-bootstrap"@
-        } else { key@ == "--consumer"@ || key@ == "--plan-output"@ }))),
+    ensures ok == (count == 2 && !duplicate && known_option(key@, seal)),
 {
     count == 2 && !duplicate && (key == "--host-root" || key == "--config" || key == "--github-output"
         || (if seal {
             key == "--plan" || key == "--cache" || key == "--steps-env" || key == "--work"
             || key == "--bootstrap" || key == "--save-caches" || key == "--save-after-bootstrap"
         } else { key == "--consumer" || key == "--plan-output" }))
+}
+
+spec fn option_key(args: Seq<String>, i: int) -> Seq<char> { args[2*i]@ }
+
+spec fn valid_pairs(args: Seq<String>, seal: bool, n: int) -> bool {
+    0 <= 2*n <= args.len()
+    && (forall|i:int| 0 <= i < n ==> known_option(option_key(args, i), seal))
+    && (forall|i:int, j:int| 0 <= i < j < n ==> option_key(args, i) != option_key(args, j))
+}
+
+/// Keep the original strings. There are at most ten admitted names per command.
+struct Options<'a> { args: &'a [String] }
+
+impl<'a> Options<'a> {
+    fn get(&self, key: &str) -> (out: Option<&'a str>)
+        ensures match out {
+            None => forall|i:int| 0 <= i < self.args.len()/2 ==> option_key(self.args@, i) != key@,
+            Some(value) => exists|i:int| 0 <= i < self.args.len()/2
+                && option_key(self.args@, i) == key@ && self.args@[2*i+1]@ == value@,
+        },
+    {
+        let mut i = 0usize;
+        while i < self.args.len()/2
+            invariant i <= self.args.len()/2, forall|j:int| 0 <= j < i ==> option_key(self.args@, j) != key@,
+            decreases self.args.len()/2 - i,
+        {
+            if self.args[2*i].as_str() == key {
+                assert(option_key(self.args@, i as int) == key@);
+                return Some(self.args[2*i+1].as_str());
+            }
+            i += 1;
+        }
+        None
+    }
+}
+
+fn parse_options(args: &[String], seal: bool) -> (out: Option<Options<'_>>)
+    ensures out.is_some() == (args.len()%2 == 0 && valid_pairs(args@, seal, (args.len()/2) as int)),
+        out matches Some(options) ==> options.args == args,
+{
+    if args.len()%2 != 0 { return None; }
+    let n = args.len()/2;
+    let mut i = 0usize;
+    while i < n
+        invariant i <= n, 2*n == args.len(), n == args.len()/2, valid_pairs(args@, seal, i as int),
+        decreases n - i,
+    {
+        let key = args[2*i].as_str();
+        let prefix = Options { args: args.split_at(2*i).0 };
+        let previous = prefix.get(key);
+        assert(option_key(args@, i as int) == key@);
+        if !option_allowed(key, seal, 2, previous.is_some()) {
+            proof {
+                if previous.is_some() {
+                    let j = choose|j:int| 0 <= j < prefix.args.len()/2
+                        && option_key(prefix.args@, j) == key@ && prefix.args@[2*j+1]@ == previous.unwrap()@;
+                    assert(option_key(args@, j) == option_key(args@, i as int));
+                }
+                assert(!valid_pairs(args@, seal, n as int));
+            }
+            return None;
+        }
+        assert forall|j:int| 0 <= j < i implies option_key(args@, j) != key@ by {
+            assert(option_key(prefix.args@, j) != key@);
+        }
+        i += 1;
+    }
+    Some(Options { args })
+}
+
+spec fn supplied(args: Seq<String>, key: Seq<char>, value: &str) -> bool {
+    exists|i:int| 0 <= i < args.len()/2 && option_key(args, i) == key && args[2*i+1]@ == value@
+}
+
+fn plan_inputs<'a>(options: &Options<'a>) -> (out: Option<(&'a str, &'a str, &'a str)>)
+    ensures match out {
+        Some((root, config, consumer)) => supplied(options.args@, "--host-root"@, root)
+            && supplied(options.args@, "--config"@, config)
+            && supplied(options.args@, "--consumer"@, consumer),
+        None => !(exists|r:&str, c:&str, name:&str| supplied(options.args@, "--host-root"@, r)
+            && supplied(options.args@, "--config"@, c)
+            && supplied(options.args@, "--consumer"@, name)),
+    },
+{
+    match (options.get("--host-root"), options.get("--config"), options.get("--consumer")) {
+        (Some(root), Some(config), Some(consumer)) => Some((root, config, consumer)),
+        _ => None,
+    }
+}
+
+/// Each list has its own namespace. A producer may belong to both.
+fn known_selection<F: Fn(&String) -> bool>(ids: &[String], known: &F) -> (ok: bool)
+    requires forall|id:&String| known.requires((id,)),
+    ensures if ok {
+        (forall|i:int| 0 <= i < ids.len() ==> known.ensures((&ids@[i],), true))
+        && (forall|i:int,j:int| 0 <= i < j < ids.len() ==> ids@[i]@ != ids@[j]@)
+    } else {
+        (exists|i:int| 0 <= i < ids.len() && known.ensures((&ids@[i],), false))
+        || (exists|i:int,j:int| 0 <= i < j < ids.len() && ids@[i]@ == ids@[j]@)
+    },
+{
+    let mut seen = StringHashSet::new();
+    let mut i = 0usize;
+    while i < ids.len()
+        invariant i <= ids.len(), seen.well_formed(), forall|id:&String| known.requires((id,)),
+            forall|k:int| 0 <= k < i ==> known.ensures((&ids@[k],), true),
+            forall|j:int,k:int| 0 <= j < k < i ==> ids@[j]@ != ids@[k]@,
+            forall|s:Seq<char>| #[trigger] seen@.contains(s)
+                <==> (exists|k:int| 0 <= k < i && ids@[k]@ == s),
+        decreases ids.len()-i,
+    {
+        let id = &ids[i];
+        let registered = known(id);
+        assert(known.ensures((&ids@[i as int],), registered));
+        let ghost previous = seen@;
+        if !unique_known_input(registered, seen.insert(id.as_str().to_string())) {
+            if registered {
+                assert(previous.contains(id@));
+                let ghost j = choose|j:int| 0 <= j < i && ids@[j]@ == id@;
+                assert(ids@[j]@ == ids@[i as int]@);
+            }
+            return false;
+        }
+        assert forall|j:int| 0 <= j < i implies ids@[j]@ != id@ by {
+            if ids@[j]@ == id@ { assert(previous.contains(id@)); }
+        }
+        assert forall|s:Seq<char>| #[trigger] seen@.contains(s)
+            <==> (exists|k:int| 0 <= k < i+1 && ids@[k]@ == s) by {
+            if s == id@ { assert(ids@[i as int]@ == s); }
+            else if previous.contains(s) {
+                let k = choose|k:int| 0 <= k < i && ids@[k]@ == s;
+                assert(0 <= k < i+1 && ids@[k]@ == s);
+            } else if exists|k:int| 0 <= k < i+1 && ids@[k]@ == s {
+                let k = choose|k:int| 0 <= k < i+1 && ids@[k]@ == s;
+                assert(k < i);
+                assert(previous.contains(s));
+            }
+        }
+        i += 1;
+    }
+    true
 }
 
 pub fn for_consumer(consumers: &[String], name: &str) -> (selected: bool)
@@ -416,20 +561,47 @@ pub fn retain_original_bytes<F, E, W, R, T>(
         forall|f: F| write.requires((f,)),
         identical.requires(()),
         forall|e: E| render.requires((e,)),
-    ensures match opened {
+    ensures retained_bytes_result(opened, already_exists, write, identical, render,
+        "E_CACHE_ORIGINAL: retained original differs", out),
+{
+    retain_bytes(opened, already_exists, write, identical, render,
+        "E_CACHE_ORIGINAL: retained original differs")
+}
+
+#[verifier::prophetic]
+pub open spec fn retained_bytes_result<F, E, W, R, T>(
+    opened: Result<F, (u32, E)>, already_exists: u32, write: W, identical: R, render: T,
+    conflict: &str, out: Result<(), String>,
+) -> bool
+    where W: FnOnce(F) -> Result<(), String>, R: FnOnce() -> Result<bool, String>,
+        T: FnOnce(E) -> String,
+{
+    match opened {
         Ok(file) => write.ensures((file,), out),
         Err((kind, error)) => if kind == already_exists {
             exists|same: Result<bool, String>| #[trigger] identical.ensures((), same)
                 && match same {
                     Ok(true) => out == Ok::<(), String>(()),
                     Ok(false) => match out {
-                        Err(e) => e@ == "E_CACHE_ORIGINAL: retained original differs"@,
+                        Err(e) => e@ == conflict@,
                         _ => false,
                     },
                     Err(e) => out == Err::<(), String>(e),
                 }
         } else { match out { Err(e) => render.ensures((error,), e), _ => false } },
-    },
+    }
+}
+
+fn retain_bytes<F, E, W, R, T>(
+    opened: Result<F, (u32, E)>, already_exists: u32, write: W, identical: R, render: T, conflict: &str,
+) -> (out: Result<(), String>)
+    where W: FnOnce(F) -> Result<(), String>, R: FnOnce() -> Result<bool, String>,
+        T: FnOnce(E) -> String,
+    requires
+        forall|f: F| write.requires((f,)),
+        identical.requires(()),
+        forall|e: E| render.requires((e,)),
+    ensures retained_bytes_result(opened, already_exists, write, identical, render, conflict, out),
 {
     match opened {
         Ok(file) => write(file),
@@ -438,12 +610,160 @@ pub fn retain_original_bytes<F, E, W, R, T>(
             assert(identical.ensures((), same));
             match same {
                 Ok(true) => Ok(()),
-                Ok(false) => Err("E_CACHE_ORIGINAL: retained original differs".to_string()),
+                Ok(false) => Err(conflict.to_string()),
                 Err(error) => Err(error),
             }
         }
         Err((_, error)) => Err(render(error)),
     }
+}
+
+fn same_plan(expected: &[u8], observed: &[u8]) -> (same: bool)
+    ensures same == (expected@ =~= observed@),
+{
+    if expected.len() != observed.len() { return false; }
+    let mut i = 0usize;
+    while i < expected.len()
+        invariant expected.len() == observed.len(), i <= expected.len(),
+            forall|j:int| 0 <= j < i ==> expected@[j] == observed@[j],
+        decreases expected.len()-i,
+    {
+        if expected[i] != observed[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+/// Only a plan without command originals needs a local create-or-compare.
+fn publish_unbound<F, E, O, W, R, T>(enrolled: Result<bool, String>, open: O, already_exists: u32,
+    write: W, identical: R, render: T) -> (out: Result<(), String>)
+    where O: FnOnce() -> Result<F, (u32, E)>, W: FnOnce(F) -> Result<(), String>,
+        R: FnOnce() -> Result<bool, String>, T: FnOnce(E) -> String,
+    requires open.requires(()), forall|f:F| write.requires((f,)), identical.requires(()),
+        forall|e:E| render.requires((e,)),
+    ensures match enrolled {
+        Err(error) => out == Err::<(), String>(error),
+        Ok(true) => out == Ok::<(), String>(()),
+        Ok(false) => exists|opened:Result<F, (u32, E)>| #[trigger] open.ensures((), opened)
+            && retained_bytes_result(opened, already_exists, write, identical, render,
+                "E_CACHE_OUTPUT: retained plan differs", out),
+    },
+{
+    if enrolled? { return Ok(()); }
+    let opened = open();
+    assert(open.ensures((), opened));
+    retain_bytes(opened, already_exists, write, identical, render, "E_CACHE_OUTPUT: retained plan differs")
+}
+
+#[verifier::prophetic]
+spec fn github_delivery<R, W>(path: Option<&str>, render: R, append: W, out: Result<(), String>) -> bool
+    where R: FnOnce() -> Result<String, String>, W: FnOnce(&str, String) -> Result<(), String>,
+{
+    match path {
+        None => out == Ok::<(), String>(()),
+        Some(name) => exists|text:Result<String, String>| #[trigger] render.ensures((), text)
+            && match text {
+                Err(error) => out == Err::<(), String>(error),
+                Ok(body) => append.ensures((name, body), out),
+            },
+    }
+}
+
+/// Publish the retained plan first. Do not open the output until the whole body is ready.
+fn deliver_plan<P, R, W>(path: Option<&str>, github: Option<&str>, publish: P, render: R, append: W)
+    -> (out: Result<(), String>)
+    where P: FnOnce(&str) -> Result<(), String>, R: FnOnce() -> Result<String, String>,
+        W: FnOnce(&str, String) -> Result<(), String>,
+    requires forall|name:&str| publish.requires((name,)), render.requires(()),
+        forall|name:&str, text:String| append.requires((name, text)),
+    ensures match path {
+        None => github_delivery(github, render, append, out),
+        Some(name) => exists|result:Result<(), String>| #[trigger] publish.ensures((name,), result)
+            && match result {
+                Err(error) => out == Err::<(), String>(error),
+                Ok(()) => github_delivery(github, render, append, out),
+            },
+    },
+{
+    if let Some(name) = path {
+        let result = publish(name);
+        assert(publish.ensures((name,), result));
+        result?;
+    }
+    if let Some(name) = github {
+        let body = render();
+        assert(render.ensures((), body));
+        append(name, body?)
+    } else {
+        Ok(())
+    }
+}
+
+fn output_header(recovery: bool, verified: bool, method: &str) -> (out: String)
+    ensures ({
+        let base = if recovery { "cache_recovery=discard-failed-host-restores\n"@ } else { Seq::empty() };
+        out@ == if verified { base + "cache_content_verification="@ + method@ + "\n"@ } else { base }
+    }),
+{
+    let mut text = String::new();
+    if recovery { text.append("cache_recovery=discard-failed-host-restores\n"); }
+    if verified {
+        text.append("cache_content_verification=");
+        text.append(method);
+        text.append("\n");
+    }
+    text
+}
+
+fn cache_flags(mut text: String, prefix: &str, method: Option<&str>, save: bool) -> (out: String)
+    ensures ({
+        let base = match method {
+            Some(m) => text@ + prefix@ + "_verification="@ + m@ + "\n"@, None => text@,
+        };
+        out@ == if save { base + prefix@ + "_save_on_failure=true\n"@ } else { base }
+    }),
+{
+    if let Some(m) = method {
+        text.append(prefix);
+        text.append("_verification=");
+        text.append(m);
+        text.append("\n");
+    }
+    if save {
+        text.append(prefix);
+        text.append("_save_on_failure=true\n");
+    }
+    text
+}
+
+fn output_fields<'a>(key: &'a str, paths: &'a str, restore: &'a str)
+    -> (out: [(&'static str, &'a str); 3])
+    ensures out[0] == ("key", key), out[1] == ("paths", paths), out[2] == ("restore", restore),
+{
+    [("key", key), ("paths", paths), ("restore", restore)]
+}
+
+fn append_field(mut text: String, prefix: &str, suffix: &str, value: &str, delimiter: &str,
+    collision: bool) -> (out: (String, Result<(), String>))
+    ensures if collision {
+        out.0 == text && (out.1 matches Err(error) && error@ == "E_CACHE_OUTPUT: delimiter collision"@)
+    } else {
+        out.1.is_ok() && out.0@ == text@ + prefix@ + "_"@ + suffix@ + "<<"@ + delimiter@
+            + "\n"@ + value@ + "\n"@ + delimiter@ + "\n"@
+    },
+{
+    if collision { return (text, Err("E_CACHE_OUTPUT: delimiter collision".to_string())); }
+    text.append(prefix);
+    text.append("_");
+    text.append(suffix);
+    text.append("<<");
+    text.append(delimiter);
+    text.append("\n");
+    text.append(value);
+    text.append("\n");
+    text.append(delimiter);
+    text.append("\n");
+    (text, Ok(()))
 }
 
 /// An absent declaration accepts only a missing object. Other read errors
@@ -1536,7 +1856,7 @@ fn prepare_inputs(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 87e4040a0e3bc7fc75cf894583edb81fd29f99e01d974bfab4c91edae64e3593 Connect cache_command and option_allowed to native argv, host Git, retained plan publication and GitHub output streams.
+// verus-boundary b54249d6fe5b4c568c9271fea2679c3ce458d57f70b50c530e55d1135184883a Supply argv, native command adapters, host Git, plan JSON, sorted cache fields and file IO to cache_command, parse_options, publish_unbound, append_field and deliver_plan.
 pub fn dispatch(args: &[String]) -> Result<String, String> {
     use verified_planner::cli::CacheCommand::*;
     match verified_planner::cli::cache_command(args.first().map(String::as_str)) {
@@ -1609,145 +1929,144 @@ pub fn dispatch(args: &[String]) -> Result<String, String> {
         }
         Plan => {}
     }
-    let mut options = BTreeMap::new();
-    for pair in args.get(1..).unwrap_or_default().chunks(2) {
-        if !option_allowed(
-            &pair[0],
-            false,
-            pair.len(),
-            options.contains_key(pair[0].as_str()),
-        ) {
-            return Err(
-                "plan requires unique host-root/config/consumer and optional github-output".into(),
-            );
-        }
-        options.insert(pair[0].as_str(), pair[1].as_str());
-    }
-    if ["--host-root", "--config", "--consumer"]
-        .iter()
-        .any(|name| !options.contains_key(name))
-    {
-        return Err("plan requires host-root/config/consumer".into());
-    }
-    let root = Path::new(options["--host-root"]);
+    let options = parse_options(&args[1..], false)
+        .ok_or("plan requires unique host-root/config/consumer and optional github-output")?;
+    let (root, config, consumer) =
+        plan_inputs(&options).ok_or("plan requires host-root/config/consumer")?;
+    let root = Path::new(root);
     let began = std::time::Instant::now();
     tracing::debug!(
         event_id = "cache.plan.preparing",
-        consumer = options["--consumer"],
+        consumer,
         "preparing cache plan"
     );
     let _activity = retention::Session::scope(root)?;
-    let config = options["--config"];
-    if !config.starts_with(".chrono-harness/") {
+    if !verified_planner::restore_prefix(config, Some(".chrono-harness/")) {
         return Err("E_CACHE_CONFIG: registration must belong to host .chrono-harness".into());
     }
     if let Some(path) = options.get("--plan-output") {
-        if !path.starts_with(".chrono-harness/state/") {
+        if !verified_planner::restore_prefix(path, Some(".chrono-harness/state/")) {
             return Err("E_CACHE_OUTPUT: plan must belong to retained host state".into());
         }
         no_symlink_parents(root, path)?;
     }
     let c: Config =
         decode(&fs::read(no_symlink_parents(root, config)?).map_err(|e| e.to_string())?)?;
-    let plan = attempt::prepare(
-        root,
-        &c,
-        options["--consumer"],
-        options.get("--plan-output").copied(),
-    )?;
+    let plan = attempt::prepare(root, &c, consumer, options.get("--plan-output"))?;
     tracing::debug!(
         event_id = "cache.plan.prepared",
         elapsed_seconds = began.elapsed().as_secs_f64(),
         "cache attempt returned its prepared plan"
     );
-    if let Some(path) = options.get("--plan-output") {
-        let target = no_symlink_parents(root, path)?;
-        fs::create_dir_all(target.parent().ok_or("E_CACHE_OUTPUT: plan parent")?)
-            .map_err(|e| e.to_string())?;
-        let raw = serde_json::to_vec(&plan).map_err(|e| e.to_string())?;
-        if !attempt::publish_plan(root, path, &plan)? {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target)
-            {
-                Ok(mut file) => file.write_all(&raw).map_err(|e| e.to_string())?,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if fs::read(target).map_err(|e| e.to_string())? != raw {
-                        return Err("E_CACHE_OUTPUT: retained plan differs".into());
-                    }
-                }
-                Err(e) => return Err(format!("E_CACHE_OUTPUT: {e}")),
-            }
-        }
-        tracing::debug!(
-            event_id = "cache.plan.published",
-            elapsed_seconds = began.elapsed().as_secs_f64(),
-            "cache plan output publication returned"
-        );
-    }
-    if let Some(output) = options.get("--github-output") {
-        let mut text = String::new();
-        if c.recover_failed_restores {
-            text.push_str("cache_recovery=discard-failed-host-restores\n");
-        }
-        if plan["caches"]
-            .as_object()
-            .unwrap()
-            .values()
-            .any(|cache| cache.get("content_verification").is_some())
-        {
-            text.push_str(&format!("cache_content_verification={}\n", content::METHOD));
-        }
-        let selected: BTreeMap<_, _> = plan["caches"]
-            .as_object()
-            .ok_or("E_CACHE_OUTPUT: caches object")?
-            .iter()
-            .collect();
-        // The provider uses the same lexical ordering of the exact selected set.
-        for (index, cache) in selected.values().enumerate() {
-            let prefix = format!("cache_{index}");
-            if let Some(method) = cache["content_verification"].as_str() {
-                text.push_str(&format!("{prefix}_verification={method}\n"));
-            }
-            if cache["save_on_failure"] == true {
-                text.push_str(&format!("{prefix}_save_on_failure=true\n"));
-            }
-            let paths = cache["artifacts"]
+    deliver_plan(
+        options.get("--plan-output"),
+        options.get("--github-output"),
+        |path| {
+            let target = no_symlink_parents(root, path)?;
+            fs::create_dir_all(target.parent().ok_or("E_CACHE_OUTPUT: plan parent")?)
+                .map_err(|e| e.to_string())?;
+            let raw = serde_json::to_vec(&plan).map_err(|e| e.to_string())?;
+            publish_unbound(
+                attempt::publish_plan(root, path, &plan),
+                || {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&target)
+                        .map_err(|error| (error.kind() as u32, error))
+                },
+                std::io::ErrorKind::AlreadyExists as u32,
+                |mut file| file.write_all(&raw).map_err(|e| e.to_string()),
+                || {
+                    fs::read(&target)
+                        .map(|bytes| same_plan(&raw, &bytes))
+                        .map_err(|e| e.to_string())
+                },
+                |error| format!("E_CACHE_OUTPUT: {error}"),
+            )?;
+            tracing::debug!(
+                event_id = "cache.plan.published",
+                elapsed_seconds = began.elapsed().as_secs_f64(),
+                "cache plan output publication returned"
+            );
+            Ok(())
+        },
+        || {
+            let caches = plan["caches"]
                 .as_object()
-                .ok_or("E_CACHE_OUTPUT: artifacts object")?
-                .values()
-                .map(|a| a["path"].as_str().ok_or("E_CACHE_OUTPUT: artifact path"))
-                .collect::<Result<Vec<_>, _>>()?
-                .join("\n");
-            let restore = cache["restore_keys"]
-                .as_array()
-                .ok_or("E_CACHE_OUTPUT: restore keys")?
-                .iter()
-                .map(|v| v.as_str().ok_or("E_CACHE_OUTPUT: restore key"))
-                .collect::<Result<Vec<_>, _>>()?
-                .join("\n");
-            for (suffix, value) in [
-                ("key", cache["key"].as_str().ok_or("E_CACHE_OUTPUT: key")?),
-                ("paths", paths.as_str()),
-                ("restore", restore.as_str()),
-            ] {
-                let delimiter = format!("chrono_{}", sha256(value.as_bytes()));
-                if value.lines().any(|line| line == delimiter) {
-                    return Err("E_CACHE_OUTPUT: delimiter collision".into());
-                }
-                text.push_str(&format!(
-                    "{prefix}_{suffix}<<{delimiter}\n{value}\n{delimiter}\n"
-                ));
-            }
-        }
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(output)
-            .map_err(|e| format!("E_CACHE_OUTPUT: {e}"))?;
-        file.write_all(text.as_bytes())
-            .map_err(|e| format!("E_CACHE_OUTPUT: {e}"))?;
-    }
+                .ok_or("E_CACHE_OUTPUT: caches object")?;
+            // The provider uses the same lexical ordering of the exact selected set.
+            let mut selected: Vec<_> = caches.iter().collect();
+            selected.sort_unstable_by_key(|(id, _)| *id);
+            let header = output_header(
+                c.recover_failed_restores,
+                caches
+                    .values()
+                    .any(|cache| cache.get("content_verification").is_some()),
+                content::METHOD,
+            );
+            let (text, status) = verified_planner::plan_recovery_caches(
+                header,
+                &selected,
+                &|text, index, &(_, cache)| {
+                    let prefix = format!("cache_{index}");
+                    let text = cache_flags(
+                        text,
+                        &prefix,
+                        cache["content_verification"].as_str(),
+                        cache["save_on_failure"] == true,
+                    );
+                    let fields = (|| -> Result<_, String> {
+                        let paths = cache["artifacts"]
+                            .as_object()
+                            .ok_or("E_CACHE_OUTPUT: artifacts object")?
+                            .values()
+                            .map(|a| a["path"].as_str().ok_or("E_CACHE_OUTPUT: artifact path"))
+                            .collect::<Result<Vec<_>, _>>()?
+                            .join("\n");
+                        let restore = cache["restore_keys"]
+                            .as_array()
+                            .ok_or("E_CACHE_OUTPUT: restore keys")?
+                            .iter()
+                            .map(|v| v.as_str().ok_or("E_CACHE_OUTPUT: restore key"))
+                            .collect::<Result<Vec<_>, _>>()?
+                            .join("\n");
+                        let key = cache["key"].as_str().ok_or("E_CACHE_OUTPUT: key")?;
+                        Ok((key, paths, restore))
+                    })();
+                    let (key, paths, restore) = match fields {
+                        Ok(values) => values,
+                        Err(error) => return (text, Err(error)),
+                    };
+                    verified_planner::plan_recovery_caches(
+                        text,
+                        &output_fields(key, &paths, &restore),
+                        &|body, _, &(suffix, value)| {
+                            let delimiter = format!("chrono_{}", sha256(value.as_bytes()));
+                            append_field(
+                                body,
+                                &prefix,
+                                suffix,
+                                value,
+                                &delimiter,
+                                value.lines().any(|line| line == delimiter),
+                            )
+                        },
+                    )
+                },
+            );
+            status?;
+            Ok(text)
+        },
+        |output, text| {
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(output)
+                .map_err(|e| format!("E_CACHE_OUTPUT: {e}"))?;
+            file.write_all(text.as_bytes())
+                .map_err(|e| format!("E_CACHE_OUTPUT: {e}"))
+        },
+    )?;
     Ok(serde_json::to_string(&plan).map_err(|e| e.to_string())? + "\n")
 }

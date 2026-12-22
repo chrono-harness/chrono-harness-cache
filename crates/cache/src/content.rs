@@ -10,6 +10,7 @@ use vstd::prelude::*;
 use super::producer_can_seal;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_planner::producer_can_seal;
+use vstd::string::StringExecFns;
 
 verus! {
 
@@ -47,6 +48,17 @@ pub fn content_name(text: Option<&str>, link: bool) -> (out: Result<&str, String
         None => Err(if link { "non-UTF8 cache symlink".to_string() }
             else { "non-UTF8 cache content path".to_string() }),
     }
+}
+
+/// Only a sealed row extends the accumulated flags. Keep its full-plan index.
+fn seal_flags(mut text: String, prefix: &str, sealed: bool) -> (out: String)
+    ensures out@ == if sealed { text@ + prefix@ + "_sealed=true\n"@ } else { text@ },
+{
+    if sealed {
+        text.append(prefix);
+        text.append("_sealed=true\n");
+    }
+    text
 }
 
 fn seal_outcome<'a, F: FnOnce() -> String>(
@@ -683,30 +695,19 @@ pub(crate) fn verify(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6d52e18ac4a7feb16dbc2600444c3c7621b045959da3951e14effbed085aba8c Supply native options, step observations and targets for plan_recovery_caches, seal_step, seal_outcome, with_artifacts, map_manifests, publish_marker, finish_handoff and publish_seal_outputs.
+// verus-boundary 7f71f051ace33d282a70f70c9b4480a4b9b9eacad62c853deb615520d273837b Supply argv, plan and step JSON, cache membership and marker IO to parse_options, known_selection, seal_step, map_manifests, seal_flags and publish_seal_outputs.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
-    let mut options = BTreeMap::new();
-    for pair in args.chunks(2) {
-        if !super::option_allowed(
-            &pair[0],
-            true,
-            pair.len(),
-            options.contains_key(pair[0].as_str()),
-        ) {
-            return Err("E_CACHE_CONTENT: invalid or duplicate seal option".into());
-        }
-        options.insert(pair[0].as_str(), pair[1].as_str());
-    }
-    let required = |key| {
+    let options = super::parse_options(args, true)
+        .ok_or("E_CACHE_CONTENT: invalid or duplicate seal option")?;
+    let required = |key: &str| {
         options
             .get(key)
-            .copied()
             .ok_or_else(|| format!("E_CACHE_CONTENT: missing {key}"))
     };
     let root = fs::canonicalize(required("--host-root")?).map_err(|e| e.to_string())?;
     let _activity = crate::retention::Session::scope(&root)?;
     let plan_path = required("--plan")?;
-    if !plan_path.starts_with(".chrono-harness/state/") {
+    if !crate::verified_planner::restore_prefix(plan_path, Some(".chrono-harness/state/")) {
         return Err("E_CACHE_CONTENT: expected retained state plan".into());
     }
     let plan_raw = fs::read(no_symlink_parents(&root, plan_path)?).map_err(|e| e.to_string())?;
@@ -741,30 +742,22 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let caches = plan["caches"]
         .as_object()
         .ok_or("E_CACHE_CONTENT: caches missing")?;
-    for ids in [saves.as_deref().unwrap_or_default(), &bootstrap_saves] {
-        let mut seen = std::collections::BTreeSet::new();
-        if ids
-            .iter()
-            .any(|id| !super::unique_known_input(caches.contains_key(id), seen.insert(id)))
-        {
-            return Err("E_CACHE_CONTENT: invalid cache selection".into());
-        }
-    }
-    if options
-        .get("--cache")
-        .is_some_and(|id| !caches.contains_key(*id))
+    let known = |id: &String| caches.contains_key(id);
+    if !super::known_selection(saves.as_deref().unwrap_or_default(), &known)
+        || !super::known_selection(&bootstrap_saves, &known)
     {
+        return Err("E_CACHE_CONTENT: invalid cache selection".into());
+    }
+    let requested = options.get("--cache");
+    if requested.is_some_and(|id| !caches.contains_key(id)) {
         return Err("E_CACHE_CONTENT: unknown cache".into());
     }
     let report = json!({"schema":"chrono-cache-seal/v1","plan":{"path":plan_path,"sha256":crate::sha256(&plan_raw)},
         "native_steps":super::retain_original(&root,&directory,"producer-steps",steps_raw.as_bytes())?,"caches":{}});
-    let seal_cache = |index: usize,
-                      id: &String,
-                      cache: &Value|
-     -> Result<Option<(Value, String)>, String> {
+    let seal_cache = |id: &String, cache: &Value| -> Result<Option<(Value, bool)>, String> {
         let Some(step) = seal_step(
             cache["content_verification"] == METHOD,
-            options.get("--cache").copied(),
+            requested,
             id,
             saves.as_ref().map(|items| items.contains(id)),
             bootstrap_saves.contains(id),
@@ -809,7 +802,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
                     (),
                     Ok((
                         json!({"status":"unavailable","reason":"artifact-absent","producer":cache["producer"],"producer_step":work,"producer_outcome":outcome,"absent_artifacts":absent}),
-                        String::new(),
+                        false,
                     )),
                 )
             },
@@ -858,7 +851,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
                         let manifests: BTreeMap<_, _> = manifests.into_iter().collect();
                         Ok((
                             json!({"status":"sealed","producer":cache["producer"],"producer_step":work,"producer_outcome":outcome,"manifests":manifests,"elapsed_seconds":start.elapsed().as_secs_f64(),"measurement":"wall-clock content hashing and manifest publication"}),
-                            format!("cache_{index}_sealed=true\n"),
+                            true,
                         ))
                     })(),
                 )
@@ -871,14 +864,14 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let ((report, outputs), status) = super::verified_planner::plan_recovery_caches(
         (report, String::new()),
         &groups,
-        &|(mut report, mut outputs), index, &(id, cache)| {
-            let status = seal_cache(index, id, cache).map(|entry| {
-                if let Some((row, output)) = entry {
-                    report["caches"][id] = row;
-                    outputs.push_str(&output);
-                }
-            });
-            ((report, outputs), status)
+        &|(mut report, outputs), index, &(id, cache)| match seal_cache(id, cache) {
+            Err(error) => ((report, outputs), Err(error)),
+            Ok(None) => ((report, outputs), Ok(())),
+            Ok(Some((row, sealed))) => {
+                report["caches"][id] = row;
+                let flags = seal_flags(outputs, &format!("cache_{index}"), sealed);
+                ((report, flags), Ok(()))
+            }
         },
     );
     status?;
@@ -903,7 +896,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     publish_seal_outputs(
         (),
         opened,
-        !options.contains_key("--cache"),
+        requested.is_none(),
         |()| {
             // Validate the enrolled plan before releasing its attempt reference.
             // The enclosing read scope keeps both originals live throughout.

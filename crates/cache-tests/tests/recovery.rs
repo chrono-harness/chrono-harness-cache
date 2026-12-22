@@ -1514,6 +1514,79 @@ fn non_utf8_entries_and_link_targets_stop_before_marker_replacement() {
     }
 }
 
+#[test]
+#[cfg(all(unix, not(verus_keep_ghost)))]
+fn seal_rejects_bad_options_before_retention_and_preserves_occupied_publication_targets() {
+    use super::cache_host::seal_command;
+    use std::os::unix::fs::symlink;
+    let (host, _, _) = verified_host();
+    let root = host.path();
+    let directory = root.join(".chrono-harness/state/restore");
+    let pointer = directory.join("seal.json");
+    let plan = ".chrono-harness/state/restore/plan.json";
+    let marker = root.join("out/project/.chrono-cache-content-v1.json");
+    let flags = root.join("flags");
+    fs::write(&flags, b"existing=1\n").unwrap();
+    let names = || {
+        let mut files: Vec<_> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|f| f.unwrap().file_name())
+            .collect();
+        files.sort();
+        files
+    };
+    let reject = |extra: &[&str], expected: &str| {
+        let result = seal_command(root, plan, None)
+            .arg("--github-output")
+            .arg(&flags)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(result.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(expected),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(&flags).unwrap(), b"existing=1\n");
+    };
+    let before = names();
+    for extra in [
+        &["--work", "other"][..],
+        &["--consumer", "check.one"],
+        &["--cache"],
+    ] {
+        reject(extra, "invalid or duplicate seal option");
+    }
+    reject(&["--cache", "absent"], "unknown cache");
+    reject(
+        &[
+            "--save-after-bootstrap",
+            r#"["absent"]"#,
+            "--cache",
+            "absent",
+        ],
+        "invalid cache selection",
+    );
+    assert_eq!(names(), before);
+    assert!(!marker.exists() && !pointer.exists());
+    let original = root.join("original");
+    fs::write(&original, b"prior").unwrap();
+    symlink(&original, &marker).unwrap();
+    reject(&[], "symlink path is not allowed");
+    assert_eq!(fs::read(&original).unwrap(), b"prior");
+    assert!(marker.is_symlink() && !pointer.exists());
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&pointer).unwrap();
+    reject(&[], "publication destination is not a file");
+    assert!(marker.is_file() && pointer.is_dir());
+    assert!(
+        names()
+            .iter()
+            .any(|name| name.to_str().unwrap().starts_with("producer-seal-"))
+    );
+}
+
 verus! {
 #[cfg(not(verus_keep_ghost))]
 fn expect_cache_true(v: bool) { assert!(v); }
