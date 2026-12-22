@@ -5,6 +5,13 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use super::{
+    accepts_relative, host_relative, plan_recovery_caches, recovery_plan_prefix, restore_prefix,
+    restore_prefix_matches,
+};
+#[cfg(not(verus_keep_ghost))]
+use verified_planner::{accepts_relative, plan_recovery_caches, restore_prefix};
 use vstd::hash_set::StringHashSet;
 use vstd::string::StringExecFns;
 #[cfg(verus_keep_ghost)]
@@ -465,6 +472,149 @@ pub fn valid_operation_source(host_path: bool, has_pointer: bool, first: bool) -
     host_path && has_pointer && first
 }
 
+fn registered_file_fields(registry: &str, node: &str, edges: &[String]) -> (admit: bool)
+    ensures admit == (restore_prefix_matches(registry, Some(".chrono-harness/"))
+        && node.spec_bytes().len() > 0 && edges.len() > 0),
+{
+    restore_prefix(registry, Some(".chrono-harness/"))
+        && node.as_bytes().len() > 0 && edges.len() > 0
+}
+
+struct DeclaredSource<'a> {
+    registry: &'a str,
+    pointer: &'a str,
+    first: bool,
+}
+
+struct DeclaredContract<'a> {
+    consumer: &'a str,
+    referenced: bool,
+    sources: Vec<DeclaredSource<'a>>,
+}
+
+enum ContractFault<'a> {
+    Name(&'a str),
+    UnusedOrEmpty(&'a str),
+    Path(&'a str),
+    Source(&'a str),
+}
+
+spec fn valid_source(row: DeclaredSource) -> bool {
+    host_relative(row.registry.spec_bytes())
+        && restore_prefix_matches(row.registry, Some(".chrono-harness/"))
+        && restore_prefix_matches(row.pointer, Some("/")) && row.first
+}
+
+spec fn valid_contract(row: DeclaredContract) -> bool {
+    valid_registered_name(row.consumer.spec_bytes()) && row.referenced && row.sources.len() > 0
+        && forall|j:int| 0 <= j < row.sources.len() ==> valid_source(row.sources@[j])
+}
+
+spec fn contract_fault(row: DeclaredContract, error: ContractFault) -> bool {
+    if !valid_registered_name(row.consumer.spec_bytes()) {
+        error == ContractFault::Name(row.consumer)
+    } else if !row.referenced || row.sources.len() == 0 {
+        error == ContractFault::UnusedOrEmpty(row.consumer)
+    } else {
+        exists|j:int| 0 <= j < row.sources.len() && !valid_source(row.sources@[j])
+            && (forall|k:int| 0 <= k < j ==> valid_source(row.sources@[k]))
+            && if !host_relative(row.sources@[j].registry.spec_bytes()) {
+                error == ContractFault::Path(row.sources@[j].registry)
+            } else {
+                error == ContractFault::Source(row.consumer)
+            }
+    }
+}
+
+fn check_contract<'a>(row: &DeclaredContract<'a>) -> (out: Result<(), ContractFault<'a>>)
+    ensures match out {
+        Ok(()) => valid_contract(*row),
+        Err(error) => contract_fault(*row, error),
+    },
+{
+    if !registered_name(row.consumer.as_bytes()) {
+        return Err(ContractFault::Name(row.consumer));
+    }
+    if let Some(ConsumerContractError::UnusedOrEmpty) =
+        check_consumer_contract(row.referenced, Some(row.sources.len()))
+    {
+        return Err(ContractFault::UnusedOrEmpty(row.consumer));
+    }
+    let mut j = 0usize;
+    while j < row.sources.len()
+        invariant j <= row.sources.len(), valid_registered_name(row.consumer.spec_bytes()),
+            row.referenced, row.sources.len() > 0,
+            forall|k:int| 0 <= k < j ==> valid_source(row.sources@[k]),
+        decreases row.sources.len() - j,
+    {
+        let source = &row.sources[j];
+        if !accepts_relative(source.registry.as_bytes()) {
+            assert(!valid_source(*source));
+            return Err(ContractFault::Path(source.registry));
+        }
+        if !valid_operation_source(restore_prefix(source.registry, Some(".chrono-harness/")),
+            restore_prefix(source.pointer, Some("/")), source.first)
+        {
+            assert(!valid_source(*source));
+            return Err(ContractFault::Source(row.consumer));
+        }
+        assert(valid_source(*source));
+        j += 1;
+    }
+    Ok(())
+}
+
+/// All declarations matter, including ones that do not select this invocation.
+fn check_contracts<'a>(rows: &[DeclaredContract<'a>]) -> (out: Result<(), ContractFault<'a>>)
+    ensures match out {
+        Ok(()) => forall|i:int| 0 <= i < rows.len() ==> valid_contract(rows@[i]),
+        Err(error) => exists|i:int| 0 <= i < rows.len() && contract_fault(rows@[i], error)
+            && forall|k:int| 0 <= k < i ==> valid_contract(rows@[k]),
+    },
+{
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant i <= rows.len(), forall|k:int| 0 <= k < i ==> valid_contract(rows@[k]),
+        decreases rows.len() - i,
+    {
+        check_contract(&rows[i])?;
+        i += 1;
+    }
+    Ok(())
+}
+
+#[verifier::prophetic]
+spec fn checked_rows<T, F: Fn((), usize, &T) -> ((), Result<(), String>)>(
+    rows: Seq<T>, check: &F, result: Result<(), String>) -> bool
+{
+    exists|states: Seq<()>| #[trigger] recovery_plan_prefix(rows, states, (), check)
+        && match result {
+            Ok(()) => states.len() == rows.len() + 1,
+            Err(e) => states.len() <= rows.len() && check.ensures(
+                ((), (states.len()-1) as usize, &rows[states.len()-1]), ((), Err::<(), String>(e))),
+        }
+}
+
+/// An input error outranks any artifact error. Inspect cache subscriptions last.
+fn validate_declarations<I, A, C, F, G, H>(
+    inputs: &[I], artifacts: &[A], caches: &[C], input: &F, artifact: &G, cache: &H,
+) -> (out: Result<(), String>)
+    where F: Fn((), usize, &I) -> ((), Result<(), String>),
+        G: Fn((), usize, &A) -> ((), Result<(), String>),
+        H: Fn((), usize, &C) -> ((), Result<(), String>),
+    requires forall|i:usize, row:&I| input.requires(((), i, row)),
+        forall|i:usize, row:&A| artifact.requires(((), i, row)),
+        forall|i:usize, row:&C| cache.requires(((), i, row)),
+    ensures (out.is_err() && checked_rows(inputs@, input, out))
+        || (checked_rows(inputs@, input, Ok(())) && (
+            (out.is_err() && checked_rows(artifacts@, artifact, out))
+            || (checked_rows(artifacts@, artifact, Ok(())) && checked_rows(caches@, cache, out)))),
+{
+    plan_recovery_caches((), inputs, input).1?;
+    plan_recovery_caches((), artifacts, artifact).1?;
+    plan_recovery_caches((), caches, cache).1
+}
+
 pub fn operation_values<'a, T>(scalar: Option<&'a T>, array: Option<&'a [T]>)
     -> (selected: Option<OperationValues<'a, T>>)
     ensures match scalar {
@@ -479,6 +629,24 @@ pub fn operation_values<'a, T>(scalar: Option<&'a T>, array: Option<&'a [T]>)
         Some(v) => Some(OperationValues::Scalar(v)),
         None => match array { Some(values) => Some(OperationValues::Array(values)), None => None },
     }
+}
+
+enum SourceError {
+    Missing,
+    WrongType,
+}
+
+fn source_values<'a, T>(fields: Option<(Option<&'a T>, Option<&'a [T]>)>)
+    -> (out: Result<OperationValues<'a, T>, SourceError>)
+    ensures out == match fields {
+        None => Err(SourceError::Missing),
+        Some((Some(value), _)) => Ok(OperationValues::Scalar(value)),
+        Some((None, Some(rows))) => Ok(OperationValues::Array(rows)),
+        Some((None, None)) => Err(SourceError::WrongType),
+    },
+{
+    let (scalar, array) = fields.ok_or(SourceError::Missing)?;
+    operation_values(scalar, array).ok_or(SourceError::WrongType)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -729,6 +897,94 @@ fn artifact_owners<'a, 'b, F>(ids: &'a [String], owner: &str, lookup: &F)
     Ok(())
 }
 
+/// The producer check and the sorted JSON receipt consume the same union.
+struct OperationUnion {
+    members: StringHashSet,
+    names: Vec<String>,
+}
+
+spec fn complete_union(all: &OperationUnion) -> bool {
+    all.members.well_formed()
+    && (forall|s:Seq<char>| #[trigger] all.members@.contains(s) <==>
+        exists|j:int| 0 <= j < all.names.len() && all.names@[j]@ == s)
+    && forall|j:int,k:int| 0 <= j < k < all.names.len() ==> all.names@[j]@ != all.names@[k]@
+}
+
+fn empty_operations() -> (all: OperationUnion)
+    ensures complete_union(&all), all.members@ == Set::<Seq<char>>::empty(),
+{
+    OperationUnion { members: StringHashSet::new(), names: Vec::new() }
+}
+
+fn add_operations(all: &mut OperationUnion, ids: &[&str])
+    requires complete_union(old(all)),
+    ensures complete_union(final(all)),
+        forall|s:Seq<char>| #[trigger] final(all).members@.contains(s) <==> old(all).members@.contains(s)
+            || exists|i:int| 0 <= i < ids.len() && s == ids@[i]@,
+{
+    let mut i = 0usize;
+    while i < ids.len()
+        invariant complete_union(all), i <= ids.len(),
+            forall|s:Seq<char>| #[trigger] all.members@.contains(s) <==> old(all).members@.contains(s)
+                || exists|k:int| 0 <= k < i && s == ids@[k]@,
+        decreases ids.len()-i,
+    {
+        let ghost prior = all.members@;
+        let ghost names = all.names@;
+        let id = ids[i];
+        if all.members.insert(id.to_string()) {
+            all.names.push(id.to_string());
+            assert forall|j:int| 0 <= j < names.len() implies names[j]@ != id@ by {
+                if names[j]@ == id@ { assert(prior.contains(id@)); }
+            }
+            assert forall|s:Seq<char>| #[trigger] all.members@.contains(s) <==>
+                exists|j:int| 0 <= j < all.names.len() && all.names@[j]@ == s by {
+                if s == id@ {
+                    assert(all.names@[names.len() as int]@ == s);
+                } else if prior.contains(s) {
+                    let j = choose|j:int| 0 <= j < names.len() && names[j]@ == s;
+                    assert(all.names@[j]@ == s);
+                } else if exists|j:int| 0 <= j < all.names.len() && all.names@[j]@ == s {
+                    let j = choose|j:int| 0 <= j < all.names.len() && all.names@[j]@ == s;
+                    assert(j < names.len());
+                    assert(prior.contains(s));
+                }
+            }
+        } else {
+            assert(all.members@ =~= prior);
+        }
+        assert(complete_union(all));
+        assert forall|s:Seq<char>| #[trigger] all.members@.contains(s) <==>
+            old(all).members@.contains(s) || exists|k:int| 0 <= k <= i && s == ids@[k]@ by {
+            if s == id@ {
+                assert(exists|k:int| 0 <= k <= i && s == ids@[k]@);
+            } else if exists|k:int| 0 <= k <= i && s == ids@[k]@ {
+                let k = choose|k:int| 0 <= k <= i && s == ids@[k]@;
+                assert(k < i);
+                assert(prior.contains(s));
+            }
+        }
+        i += 1;
+    }
+}
+
+/// A failed source contributes nothing, including its valid prefix.
+fn merge_source<'a>(all: &mut OperationUnion, values: &[Option<&'a str>])
+    -> (out: Result<Vec<&'a str>, OperationError<'a>>)
+    requires complete_union(old(all)),
+    ensures operation_projection(values@, out), complete_union(final(all)),
+        match out {
+            Err(_) => *final(all) == *old(all),
+            Ok(ids) => forall|s:Seq<char>| #[trigger] final(all).members@.contains(s)
+                <==> old(all).members@.contains(s)
+                    || exists|i:int| 0 <= i < ids.len() && s == ids@[i]@,
+        },
+{
+    let ids = admit_operation_ids(values)?;
+    add_operations(all, &ids);
+    Ok(ids)
+}
+
 struct Subscription<'a> {
     cache: &'a str,
     consumers: &'a [String],
@@ -740,36 +996,63 @@ spec fn subscribed(row: Subscription, consumer: &str) -> bool {
 }
 
 /// Check the complete selected set against the union from all operation sources.
-fn missing_producer<'a, F: Fn(&str) -> bool>(rows: &[Subscription<'a>], consumer: &str, active: F)
+fn missing_producer<'a>(rows: &[Subscription<'a>], consumer: &str, active: &OperationUnion)
     -> (out: Option<(&'a str, &'a str)>)
-    requires forall|id:&str| active.requires((id,)),
+    requires complete_union(active),
     ensures match out {
         None => forall|i:int| 0 <= i < rows.len() && subscribed(rows@[i], consumer)
-            ==> active.ensures((rows@[i].producer,), true),
+            ==> active.members@.contains(rows@[i].producer@),
         Some((cache, producer)) => exists|i:int| 0 <= i < rows.len()
             && subscribed(rows@[i], consumer)
             && cache == rows@[i].cache && producer == rows@[i].producer
-            && active.ensures((producer,), false)
+            && !active.members@.contains(producer@)
             && forall|j:int| 0 <= j < i && subscribed(rows@[j], consumer)
-                ==> active.ensures((rows@[j].producer,), true),
+                ==> active.members@.contains(rows@[j].producer@),
     },
 {
     let mut i = 0usize;
     while i < rows.len()
-        invariant i <= rows.len(), forall|id:&str| active.requires((id,)),
+        invariant i <= rows.len(), complete_union(active),
             forall|j:int| 0 <= j < i && subscribed(rows@[j], consumer)
-                ==> active.ensures((rows@[j].producer,), true),
+                ==> active.members@.contains(rows@[j].producer@),
         decreases rows.len()-i,
     {
         let row = &rows[i];
         let selected = for_consumer(row.consumers, consumer);
         assert(selected == subscribed(rows@[i as int], consumer));
-        if !includes_producer(selected, active(row.producer)) {
+        if !includes_producer(selected, active.members.contains(row.producer)) {
             return Some((row.cache, row.producer));
         }
         i += 1;
     }
     None
+}
+
+/// A failed source outranks a missing producer. Only release the receipt
+/// names after every subscription for this consumer has been accounted for.
+fn finish_sources(status: Result<(), String>, rows: &[Subscription], consumer: &str, all: OperationUnion)
+    -> (out: Result<Vec<String>, String>)
+    requires complete_union(&all),
+    ensures match status {
+        Err(e) => out == Err::<Vec<String>, String>(e),
+        Ok(()) => match out {
+            Ok(names) => names == all.names && forall|i:int| 0 <= i < rows.len()
+                && subscribed(rows@[i], consumer) ==> all.members@.contains(rows@[i].producer@),
+            Err(e) => exists|i:int| 0 <= i < rows.len() && subscribed(rows@[i], consumer)
+                && !all.members@.contains(rows@[i].producer@)
+                && e@ == "E_CACHE_CONSUMER: "@ + consumer@ + " does not register producer "@
+                    + rows@[i].producer@ + " for cache "@ + rows@[i].cache@
+                && forall|j:int| 0 <= j < i && subscribed(rows@[j], consumer)
+                    ==> all.members@.contains(rows@[j].producer@),
+        },
+    },
+{
+    status?;
+    if let Some((cache, producer)) = missing_producer(rows, consumer, &all) {
+        return Err("E_CACHE_CONSUMER: ".to_string().concat(consumer)
+            .concat(" does not register producer ").concat(producer).concat(" for cache ").concat(cache));
+    }
+    Ok(all.names)
 }
 
 pub fn includes_producer(selected: bool, registered: bool) -> (admit: bool)
@@ -1461,7 +1744,7 @@ fn path(root: &Path, value: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ab6873b67702f02f2eb1a59fa79c55ef33c8da1f976ba5d2865a662d1f65b5b3 Project ordered registrations, host inputs and owner lookups into missing_contract, check_cache_recovery, plan_recovery_caches, first_bad_reference and artifact_owners.
+// verus-boundary e1f479a223ea0c91f9834bbacb3677e936cf35fbe800dd9c549fb305c98a5dc8 Project the registration maps, source pair insertions, input kinds and ownership facts for check_contracts, validate_declarations, command_allowed, first_bad_reference and artifact_owners.
 pub fn validate(c: &Config) -> Result<(), String> {
     if let Some(error) = check_registration(
         verified_planner::current_registration(&c.schema),
@@ -1482,86 +1765,84 @@ pub fn validate(c: &Config) -> Result<(), String> {
             "E_CACHE_CONSUMER: missing operation contract for {consumer}"
         ));
     }
-    for (consumer, sources) in &c.consumer_operations {
-        name(consumer)?;
-        if let Some(ConsumerContractError::UnusedOrEmpty) =
-            check_consumer_contract(consumers.contains(consumer), Some(sources.len()))
-        {
-            return Err(format!(
-                "E_CACHE_CONSUMER: unused or empty operation contract for {consumer}"
-            ));
-        }
-        verified_planner::plan_recovery_caches(BTreeSet::new(), sources, &|mut seen, index, _| {
-            let source = &sources[index];
-            let status = files::relative_path(&source.registry).and_then(|()| {
-                if valid_operation_source(
-                    verified_planner::restore_prefix(&source.registry, Some(".chrono-harness/")),
-                    verified_planner::restore_prefix(&source.pointer, Some("/")),
-                    seen.insert((&source.registry, &source.pointer)),
-                ) {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "E_CACHE_CONSUMER: invalid operation source for {consumer}"
-                    ))
-                }
-            });
-            (seen, status)
+    let contracts: Vec<_> = c
+        .consumer_operations
+        .iter()
+        .map(|(consumer, sources)| {
+            let mut seen = BTreeSet::new();
+            DeclaredContract {
+                consumer,
+                referenced: consumers.contains(consumer),
+                sources: sources
+                    .iter()
+                    .map(|source| DeclaredSource {
+                        registry: &source.registry,
+                        pointer: &source.pointer,
+                        first: seen.insert((&source.registry, &source.pointer)),
+                    })
+                    .collect(),
+            }
         })
-        .1?;
-    }
+        .collect();
+    check_contracts(&contracts).map_err(|error| match error {
+        ContractFault::Name(id) => format!("E_CACHE_CONFIG: invalid registered name {id:?}"),
+        ContractFault::UnusedOrEmpty(id) => {
+            format!("E_CACHE_CONSUMER: unused or empty operation contract for {id}")
+        }
+        ContractFault::Path(path) => format!("invalid relative path: {path:?}"),
+        ContractFault::Source(id) => format!("E_CACHE_CONSUMER: invalid operation source for {id}"),
+    })?;
     name(&c.namespace)?;
     if !verified_planner::restore_prefix(&c.artifact_registry, Some(".chrono-harness/")) {
         return Err("E_CACHE_CONFIG: artifact registry must belong to host .chrono-harness".into());
     }
     files::relative_path(&c.artifact_registry)?;
-    for (id, input) in &c.inputs {
+    let validate_input = |(id, input): &(&String, &Input)| -> Result<(), String> {
         name(id)?;
-        if let Input::JsonValue { pointer, .. } = input {
-            if !verified_planner::json_pointer(pointer.as_bytes()) {
-                return Err("E_CACHE_CONFIG: json-value requires an RFC 6901 pointer".into());
+        match input {
+            Input::JsonValue { pointer, .. } => {
+                if !verified_planner::json_pointer(pointer.as_bytes()) {
+                    return Err("E_CACHE_CONFIG: json-value requires an RFC 6901 pointer".into());
+                }
             }
-        }
-        if let Input::RegisteredFiles {
-            registry,
-            node,
-            edges,
-        } = input
-        {
-            files::relative_path(registry)?;
-            if !verified_planner::restore_prefix(registry, Some(".chrono-harness/"))
-                || node.is_empty()
-                || edges.is_empty()
-            {
-                return Err("E_CACHE_CONFIG: registered file inputs need a host registry, node and edge kinds".into());
+            Input::RegisteredFiles {
+                registry,
+                node,
+                edges,
+            } => {
+                files::relative_path(registry)?;
+                if !registered_file_fields(registry, node, edges) {
+                    return Err("E_CACHE_CONFIG: registered file inputs need a host registry, node and edge kinds".into());
+                }
+                unique(edges)?;
             }
-            unique(edges)?;
-        }
-        if let Input::Command {
-            command, inherit, ..
-        } = input
-        {
-            command.validate()?;
-            if !known_selection(inherit, &|name| {
-                retention::command_field(name.as_bytes(), true) && !command.env.contains_key(name)
-            }) {
-                return Err("E_CACHE_CONFIG: invalid or ambiguous probe environment".into());
+            Input::Command {
+                command, inherit, ..
+            } => {
+                command.validate()?;
+                if !known_selection(inherit, &|name| {
+                    retention::command_field(name.as_bytes(), true)
+                        && !command.env.contains_key(name)
+                }) {
+                    return Err("E_CACHE_CONFIG: invalid or ambiguous probe environment".into());
+                }
             }
-        }
-        if let Input::Environment { name, .. } = input {
-            if !retention::command_field(name.as_bytes(), true) {
-                return Err("E_CACHE_CONFIG: invalid environment name".into());
+            Input::Environment { name, .. } => {
+                if !retention::command_field(name.as_bytes(), true) {
+                    return Err("E_CACHE_CONFIG: invalid environment name".into());
+                }
             }
+            Input::File { .. } | Input::Literal { .. } => {}
         }
-    }
-    for (id, artifact) in &c.artifacts {
+        Ok(())
+    };
+    let validate_artifact = |(id, artifact): &(&String, &Artifact)| -> Result<(), String> {
         name(id)?;
         name(&artifact.owner)?;
-        files::relative_path(&artifact.path).map_err(|e| {
-            format!("E_CACHE_PATH: artifact {id} must be relative to the host: {e}")
-        })?;
-    }
-    for (id, cache) in &c.caches {
+        files::relative_path(&artifact.path)
+            .map_err(|e| format!("E_CACHE_PATH: artifact {id} must be relative to the host: {e}"))
+    };
+    let validate_cache = |&(id, cache): &(&String, &Cache)| -> Result<(), String> {
         if let Some(error) = check_cache_recovery(
             cache.save_on_failure,
             cache.verify_contents,
@@ -1611,69 +1892,74 @@ pub fn validate(c: &Config) -> Result<(), String> {
             OwnerFault::Mismatch(artifact) => {
                 format!("E_CACHE_CONFIG: artifact {artifact} owner differs from cache {id}")
             }
-        })?;
-    }
-    Ok(())
+        })
+    };
+    validate_declarations(
+        &c.inputs.iter().collect::<Vec<_>>(),
+        &c.artifacts.iter().collect::<Vec<_>>(),
+        &c.caches.iter().collect::<Vec<_>>(),
+        &|(), _, row| ((), validate_input(row)),
+        &|(), _, row| ((), validate_artifact(row)),
+        &|(), _, row| ((), validate_cache(row)),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6a062543c22e48b31aed0f8cddca27d815edad3c2eddc70fbd2b599114317454 Read each native JSON registry once and project pointers and operation sets for plan_recovery_caches, admit_operation_ids and missing_producer.
+// verus-boundary 23dda2b24ea20ff2a261ca1f407c1fdbc65b210ff8b738b8380f24a555b01018 Read each JSON registry through its map entry and supply pointer projections to source_values, merge_source and finish_sources. Sort and encode the receipts.
 fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value, String> {
     let declared = &c.consumer_operations[consumer];
-    let read_source = |registries: &mut BTreeMap<String, (String, Value)>,
-                       operations: &mut BTreeSet<String>,
+    let read_source = |registries: &mut BTreeMap<String, Result<(String, Value), String>>,
+                       operations: &mut OperationUnion,
                        sources: &mut Vec<Value>,
                        source: &OperationSource|
      -> Result<(), String> {
         // One observation per registry, even when several pointers refer to it.
-        let (digest, registry) = &*match registries.entry(source.registry.clone()) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => {
+        let (digest, registry) = registries
+            .entry(source.registry.clone())
+            .or_insert_with(|| {
                 let raw = fs::read(no_symlink_parents(root, &source.registry)?)
                     .map_err(|e| format!("E_CACHE_CONSUMER: {}: {e}", source.registry))?;
                 let value: Value = decode(&raw)?;
-                entry.insert((sha256(&raw), value))
-            }
-        };
-        let value = registry.pointer(&source.pointer).ok_or_else(|| {
-            format!(
+                Ok((sha256(&raw), value))
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let fields = registry.pointer(&source.pointer).map(|value| {
+            (
+                value.is_string().then_some(value),
+                value.as_array().map(Vec::as_slice),
+            )
+        });
+        let selected = source_values(fields).map_err(|error| match error {
+            SourceError::Missing => format!(
                 "E_CACHE_CONSUMER: missing {}#{} for {consumer}",
                 source.registry, source.pointer
-            )
+            ),
+            SourceError::WrongType => format!(
+                "E_CACHE_CONSUMER: expected operation IDs at {}#{}",
+                source.registry, source.pointer
+            ),
         })?;
-        let values = match operation_values(
-            value.is_string().then_some(value),
-            value.as_array().map(Vec::as_slice),
-        ) {
-            Some(OperationValues::Scalar(operation)) => std::slice::from_ref(operation),
-            Some(OperationValues::Array(operations)) => operations,
-            None => {
-                return Err(format!(
-                    "E_CACHE_CONSUMER: expected operation IDs at {}#{}",
-                    source.registry, source.pointer
-                ));
-            }
+        let values = match selected {
+            OperationValues::Scalar(operation) => std::slice::from_ref(operation),
+            OperationValues::Array(operations) => operations,
         };
         let observed: Vec<_> = values.iter().map(Value::as_str).collect();
-        let selected: BTreeSet<_> = admit_operation_ids(&observed)
-            .map_err(|error| operation_diagnostic(error, |name| format!("{name:?}")))?
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        operations.extend(selected.iter().cloned());
+        let mut selected = merge_source(operations, &observed)
+            .map_err(|error| operation_diagnostic(error, |name| format!("{name:?}")))?;
+        selected.sort_unstable();
         sources.push(json!({"registry":source.registry,"pointer":source.pointer,
             "sha256":digest,"operations":selected}));
         Ok(())
     };
     let ((_, operations, sources), status) = verified_planner::plan_recovery_caches(
-        (BTreeMap::new(), BTreeSet::new(), Vec::new()),
+        (BTreeMap::new(), empty_operations(), Vec::new()),
         declared,
         &|(mut registries, mut operations, mut sources), _, source| {
             let result = read_source(&mut registries, &mut operations, &mut sources, source);
             ((registries, operations, sources), result)
         },
     );
-    status?;
     let subscriptions: Vec<_> = c
         .caches
         .iter()
@@ -1683,14 +1969,9 @@ fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value,
             producer: &cache.producer,
         })
         .collect();
-    if let Some((id, producer)) =
-        missing_producer(&subscriptions, consumer, |id| operations.contains(id))
-    {
-        return Err(format!(
-            "E_CACHE_CONSUMER: {consumer} does not register producer {producer} for cache {id}"
-        ));
-    }
-    Ok(json!({"status":"declared","operations":operations,"sources":sources}))
+    let mut names = finish_sources(status, &subscriptions, consumer, operations)?;
+    names.sort_unstable();
+    Ok(json!({"status":"declared","operations":names,"sources":sources}))
 }
 
 #[cfg(not(verus_keep_ghost))]
