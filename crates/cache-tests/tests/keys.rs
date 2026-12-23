@@ -3791,3 +3791,206 @@ fn plan_receipts_distinguish_selected_json_bytes_source_files_and_planner() {
         plan(root, &config, "check.one").unwrap()["planner"]["version"]
     );
 }
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn declarations_preserve_the_first_error_across_sections_and_reference_classes() {
+    let (host, mut config) = fixture();
+    let reject =
+        |c: &Value, error: &str| assert_eq!(plan(host.path(), c, "check.one").unwrap_err(), error);
+    config["namespace"] = json!("bad/name");
+    config["artifact_registry"] = json!("artifacts.json");
+    config["inputs"]["other"] =
+        json!({"kind":"environment","name":"BAD=NAME","presence":"present"});
+    config["artifacts"]["other-target"]["owner"] = json!("invalid/owner");
+    let row = &mut config["caches"]["project"];
+    row["owner"] = json!("bad/cache");
+    row["producer"] = json!("bad/producer");
+    row["save_on_failure"] = json!(true);
+    row["artifacts"] = json!(["missing"]);
+    row["compatibility_inputs"] = json!(["profile", "profile"]);
+    row["source_inputs"] = json!(["source", "source"]);
+    reject(
+        &config,
+        r#"E_CACHE_CONFIG: invalid registered name "bad/name""#,
+    );
+    config["namespace"] = json!("fixture");
+    reject(
+        &config,
+        "E_CACHE_CONFIG: artifact registry must belong to host .chrono-harness",
+    );
+    config["artifact_registry"] = json!(".chrono-harness/artifacts.json");
+    reject(&config, "E_CACHE_CONFIG: invalid environment name");
+    config["inputs"]["other"] = json!({"kind":"literal","value":"unused"});
+    reject(
+        &config,
+        r#"E_CACHE_CONFIG: invalid registered name "invalid/owner""#,
+    );
+    config["artifacts"]["other-target"]["owner"] = json!("other");
+    reject(
+        &config,
+        "E_CACHE_CONTENT: save_on_failure requires content verification",
+    );
+    config["caches"]["project"]["save_on_failure"] = json!(false);
+    reject(
+        &config,
+        r#"E_CACHE_CONFIG: invalid registered name "bad/cache""#,
+    );
+    config["caches"]["project"]["owner"] = json!("project");
+    reject(
+        &config,
+        r#"E_CACHE_CONFIG: invalid registered name "bad/producer""#,
+    );
+    config["caches"]["project"]["producer"] = json!("build.project");
+    reject(&config, "E_CACHE_CONFIG: duplicate reference profile");
+    config["caches"]["project"]["compatibility_inputs"] = json!(["compiler"]);
+    reject(&config, "E_CACHE_CONFIG: duplicate reference source");
+    config["caches"]["project"]["source_inputs"] = json!(["compiler"]);
+    reject(
+        &config,
+        "E_CACHE_CONFIG: missing or repeated input compiler in project",
+    );
+    config["caches"]["project"]["source_inputs"] = json!(["source"]);
+    reject(&config, "E_CACHE_CONFIG: unknown artifact missing");
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn selected_caches_share_paths_and_finish_each_row_before_the_next_binding() {
+    let (host, mut config) = fixture();
+    let root = host.path();
+    config["caches"]["other"]["consumers"] = json!(["check.other", "check.one"]);
+    fs::write(
+        root.join(".chrono-harness/operations.json"),
+        br#"{"build":["build.project","build.other"],"other":"build.other"}"#,
+    )
+    .unwrap();
+    let registry = root.join(".chrono-harness/artifacts.json");
+    // Only the first selected cache has a binding. Its own missing input wins.
+    let first = json!({"path":"out/other","owner":"other","tracked":false});
+    fs::write(
+        &registry,
+        serde_json::to_vec(&json!({"artifacts":[first]})).unwrap(),
+    )
+    .unwrap();
+    let err = plan(root, &config, "check.one").unwrap_err();
+    assert!(err.contains("unavailable-other-input"), "{err}");
+    fs::write(root.join("unavailable-other-input"), b"other").unwrap();
+    for bad in [
+        json!([{"path":"out/project","owner":"project"}]),
+        json!([{"path":"out/project","owner":"project","tracked":"false"}]),
+        json!([{"path":"out/project","owner":"project","tracked":false},
+            {"path":"out/project","owner":"wrong","tracked":true}]),
+    ] {
+        let mut rows = bad.as_array().unwrap().clone();
+        rows.push(first.clone());
+        fs::write(
+            &registry,
+            serde_json::to_vec(&json!({"artifacts":rows})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            plan(root, &config, "check.one").unwrap_err(),
+            "E_CACHE_ARTIFACT: target requires one matching untracked, nonevidence artifact registration"
+        );
+    }
+    for path in ["out", "out/other/nested"] {
+        config["artifacts"]["target"]["path"] = json!(path);
+        register_artifacts(root, &config);
+        assert_eq!(
+            plan(root, &config, "check.one").unwrap_err(),
+            "E_CACHE_PATH: selected cache artifacts overlap"
+        );
+    }
+    // Component prefixes are distinct. An earlier output still protects against a later input.
+    config["artifacts"]["target"]["path"] = json!("out/other-two");
+    register_artifacts(root, &config);
+    let both = plan(root, &config, "check.one").unwrap();
+    assert_eq!(both["caches"].as_object().unwrap().len(), 2);
+    assert_eq!(both["caches"]["other"]["restore_keys"], json!([]));
+    assert_eq!(
+        both["caches"]["project"]["restore_keys"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(both["inputs"].as_object().unwrap().len(), 4);
+    fs::create_dir_all(root.join("out/other")).unwrap();
+    fs::write(root.join("out/other/build.json"), br#"{"ok":true}"#).unwrap();
+    config["inputs"]["profile"] =
+        json!({"kind":"json-value","path":"out/other/build.json","pointer":"/ok"});
+    assert_eq!(
+        plan(root, &config, "check.one").unwrap_err(),
+        "E_CACHE_PATH: registered input profile is inside a selected cache artifact"
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn save_policy_changes_the_entry_while_verification_and_freshness_change_compatibility() {
+    let (host, mut config) = fixture();
+    let root = host.path();
+    fs::create_dir(root.join(".git")).unwrap();
+    config["require_primary_checkout"] = json!(true);
+    config["recover_failed_restores"] = json!(true);
+    config["recover_unconfirmed_restores"] = json!(true);
+    let base = plan(root, &config, "check.one").unwrap();
+    let entry = |c: &Value| plan(root, c, "check.one").unwrap()["caches"]["project"].clone();
+    config["caches"]["project"]["verify_contents"] = json!(true);
+    let verified = entry(&config);
+    assert_ne!(
+        base["caches"]["project"]["restore_keys"],
+        verified["restore_keys"]
+    );
+    assert_eq!(verified["content_verification"], "producer-manifest/v1");
+    assert!(
+        verified.get("save_on_failure").is_none() && verified.get("source_freshness").is_none()
+    );
+    config["caches"]["project"]["save_on_failure"] = json!(true);
+    let mut save = entry(&config);
+    assert_eq!(
+        save.as_object_mut().unwrap().remove("save_on_failure"),
+        Some(json!(true))
+    );
+    assert_eq!(save, verified);
+    config["caches"]["project"]["refresh_sources"] = json!(true);
+    let fresh = entry(&config);
+    assert_ne!(verified["restore_keys"], fresh["restore_keys"]);
+    assert_eq!(
+        fresh["source_freshness"],
+        "mtime-after-compatible-restore/v1"
+    );
+    assert_eq!(fresh["save_on_failure"], true);
+    assert_eq!(fresh["content_verification"], "producer-manifest/v1");
+    fs::write(root.join(".git/commondir"), b"elsewhere").unwrap();
+    assert_eq!(
+        plan(root, &config, "check.one").unwrap_err(),
+        "E_CACHE_OWNERSHIP: this cache transport requires a primary Git checkout"
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn plan_excludes_both_probe_executable_and_reported_file_from_outputs() {
+    let (host, mut config) = fixture();
+    let root = fs::canonicalize(host.path()).unwrap();
+    fs::create_dir(root.join("tools")).unwrap();
+    let probe = root.join("tools/probe");
+    fs::hard_link(env!("CARGO_BIN_EXE_chrono-cache-test-probe"), &probe).unwrap();
+    config["inputs"]["compiler"] = json!({"kind":"command","command":{
+        "program":probe,"args":["file",root.join("compiler")],"env":{},
+        "timeout_seconds":2,"output_limit_bytes":4096},"inherit":[],"result":"file-path"});
+    for path in ["tools", "compiler"] {
+        config["artifacts"]["target"]["path"] = json!(path);
+        register_artifacts(&root, &config);
+        let err = plan(&root, &config, "check.one").unwrap_err();
+        assert!(
+            err.contains(
+                "E_CACHE_PATH: registered input compiler is inside a selected cache artifact"
+            ),
+            "{err}"
+        );
+    }
+    assert_eq!(fs::read(root.join("compiler")).unwrap(), b"compiler-one");
+}
