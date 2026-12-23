@@ -50,17 +50,6 @@ pub fn content_name(text: Option<&str>, link: bool) -> (out: Result<&str, String
     }
 }
 
-/// Only a sealed row extends the accumulated flags. Keep its full-plan index.
-fn seal_flags(mut text: String, prefix: &str, sealed: bool) -> (out: String)
-    ensures out@ == if sealed { text@ + prefix@ + "_sealed=true\n"@ } else { text@ },
-{
-    if sealed {
-        text.append(prefix);
-        text.append("_sealed=true\n");
-    }
-    text
-}
-
 fn seal_outcome<'a, F: FnOnce() -> String>(
     save_on_failure: bool, outcome: Option<&'a str>, reject: F,
 ) -> (out: Result<&'a str, String>)
@@ -481,6 +470,82 @@ pub open spec fn seal_output_result<S, W, E, H, P>(
     }
 }
 
+/// An invalid list has priority over a missing single-cache request.
+fn seal_scope(saves: bool, bootstrap: bool, requested: Option<bool>)
+    -> (out: Result<bool, &'static str>)
+    ensures if !saves || !bootstrap {
+        out matches Err(e) && e@ == "E_CACHE_CONTENT: invalid cache selection"@
+    } else if requested == Some(false) {
+        out matches Err(e) && e@ == "E_CACHE_CONTENT: unknown cache"@
+    } else { out == Ok::<bool,&str>(requested.is_none()) },
+{
+    if !saves || !bootstrap { return Err("E_CACHE_CONTENT: invalid cache selection"); }
+    if requested == Some(false) { return Err("E_CACHE_CONTENT: unknown cache"); }
+    Ok(requested.is_none())
+}
+
+/// Retain the row and use its index in the unfiltered plan, even after skips.
+fn record_seal<R,V,F,P>(report:R, mut outputs:String, index:usize, result:Result<Option<(V,bool)>,String>,
+    put:F, prefix:P) -> (out: ((R,String),Result<(),String>))
+    where F:FnOnce(R,V)->R, P:FnOnce(usize)->String,
+    requires forall|v:V| put.requires((report,v)), prefix.requires((index,)),
+    ensures match result {
+        Err(e) => out == ((report,outputs),Err::<(),String>(e)),
+        Ok(None) => out == ((report,outputs),Ok::<(),String>(())),
+        Ok(Some((row,sealed))) => out.1.is_ok() && put.ensures((report,row),out.0.0)
+            && if sealed { exists|name:String| #[trigger] prefix.ensures((index,),name)
+                && out.0.1@ == outputs@ + name@ + "_sealed=true\n"@ }
+            else { out.0.1 == outputs },
+    },
+{
+    match result {
+        Err(error) => ((report,outputs),Err(error)),
+        Ok(None) => ((report,outputs),Ok(())),
+        Ok(Some((row,sealed))) => {
+            let report = put(report,row);
+            if !sealed { return ((report,outputs),Ok(())); }
+            let name = prefix(index);
+            assert(prefix.ensures((index,),name));
+            outputs.append(&name);
+            outputs.append("_sealed=true\n");
+            ((report,outputs),Ok(()))
+        },
+    }
+}
+
+/// A failed traversal cannot publish a partial report. Retain the serialized
+/// report before publishing its pointer. Only then may the caller open flags.
+fn seal_receipt<B,O,E,C,R,P>(planned:Result<(),E>, encode:C, retain:R, publish:P)
+    -> (out:Result<O,E>)
+    where C:FnOnce()->Result<B,E>, R:FnOnce(B)->Result<O,E>, P:FnOnce(&O)->Result<(),E>,
+    requires encode.requires(()), forall|b:B| retain.requires((b,)),
+        forall|o:&O| publish.requires((o,)),
+    ensures match planned {
+        Err(e) => out == Err::<O,E>(e),
+        Ok(()) => exists|raw:Result<B,E>| #[trigger] encode.ensures((),raw) && match raw {
+            Err(e) => out == Err::<O,E>(e),
+            Ok(bytes) => exists|original:Result<O,E>| #[trigger] retain.ensures((bytes,),original)
+                && match original {
+                    Err(e) => out == Err::<O,E>(e),
+                    Ok(o) => match out {
+                        Err(e) => publish.ensures((&o,),Err(e)),
+                        Ok(v) => o == v && publish.ensures((&o,),Ok(())),
+                    },
+                },
+        },
+    },
+{
+    planned?;
+    let raw = encode();
+    assert(encode.ensures((),raw));
+    let bytes = raw?;
+    let kept = retain(bytes);
+    assert(retain.ensures((bytes,),kept));
+    let original = kept?;
+    publish(&original)?;
+    Ok(original)
+}
+
 /// An open error still precedes custody, and no save flags precede custody.
 pub fn publish_seal_outputs<S, W, E, H, P>(
     state: S, opened: Result<W, E>, complete: bool, handoff: H, publish: P,
@@ -695,7 +760,7 @@ pub(crate) fn verify(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 7f71f051ace33d282a70f70c9b4480a4b9b9eacad62c853deb615520d273837b Supply argv, plan and step JSON, cache membership and marker IO to parse_options, known_selection, seal_step, map_manifests, seal_flags and publish_seal_outputs.
+// verus-boundary 31e7dbbeb780115527d39a6c7a50e4cb25a0c0b1b15ff522e31c1dae3d42c272 Supply argv, step JSON, cache membership and marker IO to seal_scope, seal_step, record_seal, seal_receipt and publish_seal_outputs.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let options = super::parse_options(args, true)
         .ok_or("E_CACHE_CONTENT: invalid or duplicate seal option")?;
@@ -743,15 +808,12 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         .as_object()
         .ok_or("E_CACHE_CONTENT: caches missing")?;
     let known = |id: &String| caches.contains_key(id);
-    if !super::known_selection(saves.as_deref().unwrap_or_default(), &known)
-        || !super::known_selection(&bootstrap_saves, &known)
-    {
-        return Err("E_CACHE_CONTENT: invalid cache selection".into());
-    }
     let requested = options.get("--cache");
-    if requested.is_some_and(|id| !caches.contains_key(id)) {
-        return Err("E_CACHE_CONTENT: unknown cache".into());
-    }
+    let complete = seal_scope(
+        super::known_selection(saves.as_deref().unwrap_or_default(), &known),
+        super::known_selection(&bootstrap_saves, &known),
+        requested.map(|id| caches.contains_key(id)),
+    )?;
     let report = json!({"schema":"chrono-cache-seal/v1","plan":{"path":plan_path,"sha256":crate::sha256(&plan_raw)},
         "native_steps":super::retain_original(&root,&directory,"producer-steps",steps_raw.as_bytes())?,"caches":{}});
     let seal_cache = |id: &String, cache: &Value| -> Result<Option<(Value, bool)>, String> {
@@ -759,8 +821,8 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
             cache["content_verification"] == METHOD,
             requested,
             id,
-            saves.as_ref().map(|items| items.contains(id)),
-            bootstrap_saves.contains(id),
+            saves.as_ref().map(|items| super::for_consumer(items, id)),
+            super::for_consumer(&bootstrap_saves, id),
         ) else {
             return Ok(None);
         };
@@ -860,29 +922,38 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         result.map(Some)
     };
     // Use recovery's first-error traversal. Indices stay relative to the full plan.
-    let groups: Vec<_> = caches.iter().collect();
+    let groups = super::ordered_caches(caches);
     let ((report, outputs), status) = super::verified_planner::plan_recovery_caches(
         (report, String::new()),
         &groups,
-        &|(mut report, outputs), index, &(id, cache)| match seal_cache(id, cache) {
-            Err(error) => ((report, outputs), Err(error)),
-            Ok(None) => ((report, outputs), Ok(())),
-            Ok(Some((row, sealed))) => {
-                report["caches"][id] = row;
-                let flags = seal_flags(outputs, &format!("cache_{index}"), sealed);
-                ((report, flags), Ok(()))
-            }
+        &|(report, outputs), index, &(id, cache)| {
+            record_seal(
+                report,
+                outputs,
+                index,
+                seal_cache(id, cache),
+                |mut report, row| {
+                    report["caches"][id] = row;
+                    report
+                },
+                |index| format!("cache_{index}"),
+            )
         },
     );
-    status?;
-    let raw = serde_json::to_vec(&report).map_err(|e| e.to_string())?;
-    let original = super::retain_original(&root, &directory, "producer-seal", &raw)?;
-    let pointer = crate::files::prepare_publication(&root, &format!("{directory}seal.json"))?;
-    fs::write(
-        pointer,
-        serde_json::to_vec(&original).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let original = seal_receipt(
+        status,
+        || serde_json::to_vec(&report).map_err(|e| e.to_string()),
+        |raw| super::retain_original(&root, &directory, "producer-seal", &raw),
+        |original| {
+            let pointer =
+                crate::files::prepare_publication(&root, &format!("{directory}seal.json"))?;
+            fs::write(
+                pointer,
+                serde_json::to_vec(original).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())
+        },
+    )?;
     let opened = options
         .get("--github-output")
         .map(|output| {
@@ -896,7 +967,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     publish_seal_outputs(
         (),
         opened,
-        requested.is_none(),
+        complete,
         |()| {
             // Validate the enrolled plan before releasing its attempt reference.
             // The enclosing read scope keeps both originals live throughout.

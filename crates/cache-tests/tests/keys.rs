@@ -1351,6 +1351,8 @@ fn github_outputs_preserve_selected_paths_and_never_publish_a_failed_plan() {
     assert_eq!(values.len(), 6);
     assert_eq!(values["cache_0_key"], prepared["caches"]["other"]["key"]);
     assert_eq!(values["cache_1_key"], prepared["caches"]["project"]["key"]);
+    assert_eq!(values["cache_0_restore"], "");
+    assert_eq!(values["cache_0_paths"], "out/other");
     assert_eq!(values["cache_1_paths"], "outputs with spaces/target");
     assert_eq!(
         values["cache_1_restore"],
@@ -1459,6 +1461,37 @@ fn plan_replays_only_identical_bytes_and_rejects_unsafe_output_before_append() {
         "symlink path is not allowed",
     );
     assert_eq!(fs::read(target).unwrap(), &bytes[..bytes.len() - 1]);
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn stdout_keeps_non_utf8_bytes_and_hashes_the_receipt_environment() {
+    let (root, mut config) = fixture();
+    let private = "编译 profile";
+    config["inputs"]["compiler"] = json!({"kind":"command", "command":{
+        "program":env!("CARGO_BIN_EXE_chrono-cache-test-probe"), "args":["invalid-encoding"],
+        "env":{"CACHE_PRIVATE":private},"timeout_seconds":2,"output_limit_bytes":4096},
+        "inherit":[],"result":"stdout"});
+    let prepared = plan(root.path(), &config, "check.one").unwrap();
+    let input = &prepared["inputs"]["compiler"];
+    let observed = &input["observation"];
+    assert!(observed.get("file").is_none());
+    assert_eq!(observed["stdout_length"], 1);
+    assert_eq!(
+        observed["stdout_sha256"],
+        hex::encode(Sha256::digest([255u8]))
+    );
+    assert_eq!(
+        observed["environment"]["CACHE_PRIVATE"],
+        json!({"sha256":hex::encode(Sha256::digest(private.as_bytes())), "length":private.len()})
+    );
+    assert!(!observed.to_string().contains(private));
+    let original = &input["original"];
+    let raw = fs::read(root.path().join(original["path"].as_str().unwrap())).unwrap();
+    assert_eq!(original["sha256"], hex::encode(Sha256::digest(&raw)));
+    let receipt: Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(receipt["stdout_bytes"], json!([255]));
+    assert_eq!(receipt["environment"]["CACHE_PRIVATE"], private);
 }
 
 #[test]
