@@ -3163,7 +3163,7 @@ fn ordered_caches(caches: &serde_json::Map<String, Value>) -> Vec<(&String, &Val
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 838210f598834b921baffb5ea1079d890fd5d8a6266dfa32d2836c3025f5aa97 Supply argv, Git and file IO, sorted JSON fields and split lines to cache_command, index_command, index_digest, output_list, delimiter_collision and deliver_plan.
+// verus-boundary 3a15711b3ce46e3d233848e91a5520aca99235a85d48188a8567a206224f842f Supply argv, Git and file IO, sorted JSON fields and split lines to cache_command, index_command, index_digest, output_list, delimiter_collision and deliver_plan.
 pub fn dispatch(args: &[String]) -> Result<String, String> {
     use verified_planner::cli::CacheCommand::*;
     match verified_planner::cli::cache_command(args.first().map(String::as_str)) {
@@ -3191,11 +3191,18 @@ pub fn dispatch(args: &[String]) -> Result<String, String> {
             }
             let root = &args[2];
             let patterns = &args[3..];
-            let mut git = std::process::Command::new("git");
-            let git = git.current_dir(root);
-            let output = index_command(patterns, move |flags| git.args(flags), &|cmd, pathspec| {
-                cmd.arg(pathspec)
-            })
+            let output = index_command(
+                patterns,
+                |flags| {
+                    let mut git = std::process::Command::new("git");
+                    git.current_dir(root).args(flags);
+                    git
+                },
+                &|mut git: std::process::Command, pathspec: String| {
+                    git.arg(pathspec);
+                    git
+                },
+            )
             .output()
             .map_err(|error| format!("git ls-files: {error}"))?;
             let digest = index_digest(output.status.success(), output.stdout, |bytes| {
