@@ -50,6 +50,39 @@ fn main() {
             assert_eq!(args.len(), 1);
             println!("cache-test git mock");
         }
+        "ls-files" => {
+            // Only the cache CLI invokes this process. Reading the fixture relative
+            // to cwd also checks that --host-root was applied to Git.
+            use std::io::Read;
+            assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0);
+            assert_eq!(args[..4], ["ls-files", "--stage", "-z", "--"]);
+            if args[4..] == [":(glob)absent"] {
+                return;
+            }
+            assert_eq!(
+                args[4..],
+                [
+                    ":(glob)Directory.Build.*",
+                    ":(glob)absent",
+                    ":(glob)Directory.Build.*",
+                    ":(glob)other *"
+                ]
+            );
+            match std::fs::read("index.records") {
+                Ok(bytes) => {
+                    eprintln!("independent warning");
+                    std::io::stdout().write_all(&bytes).unwrap();
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    // Output written before a nonzero exit is not a valid listing.
+                    std::io::stdout().write_all(b"partial\0").unwrap();
+                    std::io::stdout().flush().unwrap();
+                    eprintln!("index unavailable");
+                    std::process::exit(128);
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
         "--literal-pathspecs" => {
             assert!(
                 args.last()

@@ -1116,53 +1116,67 @@ fn restore_policy_is_bound_without_consumer_list_order() {
 #[test]
 #[cfg(not(verus_keep_ghost))]
 fn index_digest_hashes_the_git_index_and_rejects_empty_selections() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Host::new();
     let root = dir.path();
-    let git = |args: &[&str]| {
-        let result = Command::new("git")
-            .current_dir(root)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(result.status.success(), "{:?}", result.stderr);
-        result.stdout
-    };
-    git(&["init", "-q"]);
-    let name = "Directory.Build.new\nprops";
-    std::fs::write(root.join(name), b"one").unwrap();
-    std::fs::write(root.join("other"), b"unrelated").unwrap();
-    git(&["add", "--", name, "other"]);
-
+    let tools = root.join("tools");
+    fs::create_dir(&tools).unwrap();
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_chrono-cache-test-probe"),
+        tools.join("git"),
+    )
+    .unwrap();
     let binary = std::env::var_os("CHRONO_CACHE_RELEASE_BINARY")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_chrono-cache-test-cli").into());
-    let invoke = |cwd: &std::path::Path, patterns: &[&str]| {
+    let invoke = |cwd: &Path, patterns: &[&str]| {
         Command::new(&binary)
+            .env("PATH", &tools)
+            .env("CHRONO_CLI_LOCALE", "en")
+            .env_remove("CACHE_PREPARATION_FIXTURE")
             .args(["index-digest", "--host-root"])
             .arg(cwd)
             .args(patterns)
             .output()
             .unwrap()
     };
-    let patterns = ["Directory.Build.*", "absent", "Directory.Build.*"];
-    let reference = git(&["ls-files", "-s", "-z", "--", ":(glob)Directory.Build.*"]);
+    let patterns = [
+        "Directory.Build.*",
+        "absent",
+        "Directory.Build.*",
+        "other *",
+    ];
+    let work_file = root.join("Directory.Build.new\nprops");
+    fs::write(&work_file, b"one").unwrap();
+    let listing = root.join("index.records");
+    let first = b"100644 1111111111111111111111111111111111111111 0\tDirectory.Build.new\nprops\x00100755 2222222222222222222222222222222222222222 2\tother \xff\0";
+    fs::write(&listing, first).unwrap();
+    let expected = |bytes: &[u8]| format!("{}\n", hex::encode(Sha256::digest(bytes))).into_bytes();
     let initial = invoke(root, &patterns);
-    assert!(initial.status.success());
-    assert_eq!(
-        initial.stdout,
-        format!("{}\n", hex::encode(Sha256::digest(reference))).as_bytes()
-    );
-    std::fs::write(root.join(name), b"two").unwrap();
+    assert!(initial.status.success(), "{initial:?}");
+    assert_eq!(initial.stdout, expected(first));
+    fs::write(work_file, b"two").unwrap();
     assert_eq!(invoke(root, &patterns).stdout, initial.stdout);
-    git(&["add", "--", name]);
-    assert_ne!(invoke(root, &patterns).stdout, initial.stdout);
-    let outside = tempfile::tempdir().unwrap();
-    for failed in [
-        invoke(root, &[]),
-        invoke(root, &["absent"]),
-        invoke(outside.path(), &patterns),
+    let mut changed = *first;
+    changed[7] = b'3';
+    fs::write(&listing, changed).unwrap();
+    let staged = invoke(root, &patterns);
+    assert!(staged.status.success(), "{staged:?}");
+    assert_eq!(staged.stdout, expected(&changed));
+    assert_ne!(staged.stdout, initial.stdout);
+    let outside = Host::new();
+    for (failed, reason) in [
+        (invoke(root, &[]), "expected index-digest"),
+        (invoke(root, &["absent"]), "patterns select no tracked file"),
+        (
+            invoke(outside.path(), &patterns),
+            "git ls-files: index unavailable",
+        ),
     ] {
-        assert_eq!(failed.status.code(), Some(2));
+        assert_eq!(failed.status.code(), Some(2), "{failed:?}");
         assert!(failed.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains(reason),
+            "{failed:?}"
+        );
     }
 }
 

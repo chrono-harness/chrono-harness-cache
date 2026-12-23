@@ -1150,6 +1150,44 @@ pub fn registered_name(raw: &[u8]) -> (valid: bool)
     true
 }
 
+#[verifier::prophetic]
+spec fn index_step<C,A:Fn(C,String)->C>(cmd:C, pattern:Seq<char>, append:&A, next:C) -> bool {
+    exists|arg:String| arg@ == ":(glob)"@ + pattern && #[trigger] append.ensures((cmd,arg),next)
+}
+
+/// Bind each host glob, including repeated arguments, to a separate Git
+/// pathspec. Build the command in order without retaining a second argv.
+fn index_command<C,I,A>(patterns:&[String], start:I, append:&A) -> (out:C)
+    where I:FnOnce([&'static str;4])->C, A:Fn(C,String)->C,
+    requires start.requires((["ls-files","--stage","-z","--"],)),
+        forall|c:C,p:String| append.requires((c,p)),
+    ensures exists|states:Seq<C>| states.len() == patterns.len()+1 && #[trigger] states.last() == out
+        && start.ensures((["ls-files","--stage","-z","--"],),states[0])
+        && forall|i:int| 0 <= i < patterns.len() ==>
+            #[trigger] index_step(states[i],patterns@[i]@,append,states[i+1]),
+{
+    let mut cmd = start(["ls-files","--stage","-z","--"]);
+    let ghost states = seq![cmd];
+    let mut i = 0usize;
+    while i < patterns.len()
+        invariant i <= patterns.len(), states.len() == i+1, states.last() == cmd,
+            start.ensures((["ls-files","--stage","-z","--"],),states[0]),
+            forall|c:C,p:String| append.requires((c,p)),
+            forall|j:int| 0 <= j < i ==>
+                #[trigger] index_step(states[j],patterns@[j]@,append,states[j+1]),
+        decreases patterns.len()-i,
+    {
+        let mut arg = ":(glob)".to_string();
+        arg.append(patterns[i].as_str());
+        cmd = append(cmd,arg);
+        assert(append.ensures((states[i as int],arg),cmd));
+        assert(index_step(states[i as int],patterns@[i as int]@,append,cmd));
+        proof { states = states.push(cmd); }
+        i += 1;
+    }
+    cmd
+}
+
 /// Hash exactly the selected index bytes after Git succeeds with at least one entry.
 pub fn index_digest<D, H: FnOnce(Vec<u8>) -> D>(
     success: bool, listing: Vec<u8>, hash: H,
@@ -3125,7 +3163,7 @@ fn ordered_caches(caches: &serde_json::Map<String, Value>) -> Vec<(&String, &Val
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 93f096db8eeede2490d499d2d0c6d6af8baaf5f6ba6d68fea3e2b11d0fa5dfbb Supply argv, Git and file IO, sorted JSON fields and split lines to cache_command, key_arguments, output_list, delimiter_collision and deliver_plan.
+// verus-boundary 838210f598834b921baffb5ea1079d890fd5d8a6266dfa32d2836c3025f5aa97 Supply argv, Git and file IO, sorted JSON fields and split lines to cache_command, index_command, index_digest, output_list, delimiter_collision and deliver_plan.
 pub fn dispatch(args: &[String]) -> Result<String, String> {
     use verified_planner::cli::CacheCommand::*;
     match verified_planner::cli::cache_command(args.first().map(String::as_str)) {
@@ -3153,12 +3191,13 @@ pub fn dispatch(args: &[String]) -> Result<String, String> {
             }
             let root = &args[2];
             let patterns = &args[3..];
-            let output = std::process::Command::new("git")
-                .current_dir(root)
-                .args(["ls-files", "--stage", "-z", "--"])
-                .args(patterns.iter().map(|pattern| format!(":(glob){pattern}")))
-                .output()
-                .map_err(|error| format!("git ls-files: {error}"))?;
+            let mut git = std::process::Command::new("git");
+            let git = git.current_dir(root);
+            let output = index_command(patterns, move |flags| git.args(flags), &|cmd, pathspec| {
+                cmd.arg(pathspec)
+            })
+            .output()
+            .map_err(|error| format!("git ls-files: {error}"))?;
             let digest = index_digest(output.status.success(), output.stdout, |bytes| {
                 sha256(&bytes)
             })
