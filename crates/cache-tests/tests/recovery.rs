@@ -1416,6 +1416,90 @@ fn recovery_preserves_marker_bytes_and_later_matches_cannot_repair_a_bad_row() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn provider_indices_bind_plan_restore_and_scoped_seal_to_the_same_rows() {
+    use super::cache_host::{plan_args, seal_command};
+    let (host, mut config) = fixture();
+    let root = host.path();
+    fs::create_dir(root.join(".git")).unwrap();
+    config["require_primary_checkout"] = json!(true);
+    config["recover_failed_restores"] = json!(true);
+    config["recover_unconfirmed_restores"] = json!(true);
+    config["caches"]["other"]["consumers"] = json!(["check.other", "check.one"]);
+    config["caches"]["other"]["source_inputs"] = json!(["source"]);
+    for id in ["project", "other"] {
+        config["caches"][id]["verify_contents"] = json!(true);
+        fs::create_dir_all(root.join("out").join(id)).unwrap();
+        fs::write(root.join("out").join(id).join("data"), id).unwrap();
+    }
+    fs::write(
+        root.join(".chrono-harness/operations.json"),
+        br#"{"build":["build.project","build.other"],"other":"build.other"}"#,
+    )
+    .unwrap();
+    fs::write(root.join(".chrono-harness/cache.json"), config.to_string()).unwrap();
+    let plan_path = ".chrono-harness/state/restore/plan.json";
+    let fields = root.join("fields");
+    let plan = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+        .args(plan_args(root, plan_path))
+        .arg("--github-output")
+        .arg(&fields)
+        .output()
+        .unwrap();
+    assert!(plan.status.success(), "{plan:?}");
+    let selected: Value = serde_json::from_slice(&fs::read(root.join(plan_path)).unwrap()).unwrap();
+    let text = fs::read_to_string(fields).unwrap();
+    assert!(text.starts_with("cache_recovery=discard-failed-host-restores\ncache_content_verification=producer-manifest/v1\n"));
+    for (index, id) in [(0, "other"), (1, "project")] {
+        let key = selected["caches"][id]["key"].as_str().unwrap();
+        let delimiter = format!("chrono_{}", hex::encode(Sha256::digest(key.as_bytes())));
+        assert!(text.contains(&format!(
+            "cache_{index}_key<<{delimiter}\n{key}\n{delimiter}\n"
+        )));
+    }
+    let steps = json!({"cache_1_restore":{"outcome":"failure","outputs":{}},
+                       "cache_0_restore":{"outcome":"skipped"}});
+    let recovered = recover(root, &steps);
+    assert!(recovered.status.success(), "{recovered:?}");
+    let report = result(root);
+    assert_eq!(report["status"], "recovered");
+    assert!(report["error"].is_null());
+    for (id, step, status) in [
+        ("other", "cache_0_restore", "not-required"),
+        ("project", "cache_1_restore", "discarded"),
+    ] {
+        assert_eq!(report["caches"][id]["restore"], steps[step]);
+        assert_eq!(report["caches"][id]["status"], status);
+    }
+    assert!(!root.join("out/project").exists());
+    assert_eq!(fs::read(root.join("out/other/data")).unwrap(), b"other");
+    fs::create_dir(root.join("out/project")).unwrap();
+    fs::write(root.join("out/project/rebuilt"), b"new").unwrap();
+    let flags = root.join("flags");
+    let sealed = seal_command(root, plan_path, Some("project"))
+        .args(["--save-after-bootstrap", r#"["other"]"#, "--github-output"])
+        .arg(&flags)
+        .output()
+        .unwrap();
+    assert!(sealed.status.success(), "{sealed:?}");
+    assert_eq!(fs::read(flags).unwrap(), b"cache_1_sealed=true\n");
+    let pointer: Value = serde_json::from_slice(
+        &fs::read(root.join(".chrono-harness/state/restore/seal.json")).unwrap(),
+    )
+    .unwrap();
+    let bytes = fs::read(root.join(pointer["path"].as_str().unwrap())).unwrap();
+    assert_eq!(pointer["sha256"], hex::encode(Sha256::digest(&bytes)));
+    let report: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(report["caches"].as_object().unwrap().len(), 1);
+    assert_eq!(report["caches"]["project"]["producer_step"], "build");
+    assert!(
+        !root
+            .join("out/other/.chrono-cache-content-v1.json")
+            .exists()
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn seal_keeps_plan_indices_and_does_not_append_flags_after_a_later_failure() {
     use super::cache_host::seal_command;
     let (host, mut config, _) = verified_host();

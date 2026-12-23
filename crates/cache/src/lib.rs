@@ -1994,6 +1994,96 @@ fn deliver_plan<P, R, W>(path: Option<&str>, github: Option<&str>, publish: P, r
     }
 }
 
+/// Both raw key commands require the host option in position one.
+/// Index accepts one or more patterns, while file-key accepts exactly one pair.
+fn key_arguments(args: &[String], file: bool) -> (ok: bool)
+    ensures ok == ((if file { args.len() == 5 } else { args.len() >= 4 })
+        && args@[1]@ == "--host-root"@),
+{
+    (if file { args.len() == 5 } else { args.len() >= 4 }) && args[1].as_str() == "--host-root"
+}
+
+spec fn field_text(parts: Seq<Option<&str>>, n: int) -> Seq<char>
+    recommends 0 <= n <= parts.len(),
+    decreases n,
+{
+    if n <= 0 { Seq::empty() }
+    else if n == 1 { parts[0].unwrap()@ }
+    else { field_text(parts, n-1) + "\n"@ + parts[n-1].unwrap()@ }
+}
+
+/// JSON supplies optional strings, including a slot for every malformed item.
+/// A missing object, bad member and empty list have distinct wire results.
+fn output_list(parts: Option<&[Option<&str>]>, missing: &str, invalid: &str)
+    -> (out: Result<String, String>)
+    ensures match parts {
+        None => out matches Err(e) && e@ == missing@,
+        Some(items) => match out {
+            Ok(text) => (forall|i:int| 0 <= i < items.len() ==> items@[i].is_some())
+                && text@ == field_text(items@, items.len() as int),
+            Err(e) => e@ == invalid@ && exists|i:int| 0 <= i < items.len() && items@[i].is_none(),
+        },
+    },
+{
+    let Some(items) = parts else { return Err(missing.to_string()); };
+    let mut text = String::new();
+    let mut i = 0usize;
+    while i < items.len()
+        invariant parts == Some(items), i <= items.len(), text@ == field_text(items@, i as int),
+            forall|j:int| 0 <= j < i ==> items@[j].is_some(),
+        decreases items.len()-i,
+    {
+        let Some(item) = items[i] else {
+            assert(items@[i as int].is_none());
+            return Err(invalid.to_string());
+        };
+        if i > 0 { text.append("\n"); }
+        text.append(item);
+        assert(items@[i as int] == Some(item));
+        reveal_with_fuel(field_text, 2);
+        assert(text@ == field_text(items@, i as int + 1));
+        i += 1;
+    }
+    Ok(text)
+}
+
+fn delimiter_collision(lines: &[&str], delimiter: &str) -> (found: bool)
+    ensures found == (exists|i:int| 0 <= i < lines.len() && lines@[i]@ == delimiter@),
+{
+    let mut i = 0usize;
+    while i < lines.len()
+        invariant i <= lines.len(), forall|j:int| 0 <= j < i ==> lines@[j]@ != delimiter@,
+        decreases lines.len()-i,
+    {
+        if lines[i] == delimiter { return true; }
+        i += 1;
+    }
+    false
+}
+
+fn has_verification<T,F: Fn(&T)->bool>(rows:&[T], present:&F) -> (yes:bool)
+    requires forall|row:&T| present.requires((row,)),
+    ensures if yes {
+        exists|i:int| 0 <= i < rows.len() && present.ensures((&rows@[i],),true)
+    } else {
+        forall|i:int| 0 <= i < rows.len() ==> present.ensures((&rows@[i],),false)
+    },
+{
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant i <= rows.len(), forall|row:&T| present.requires((row,)),
+            forall|j:int| 0 <= j < i ==> present.ensures((&rows@[j],),false),
+        decreases rows.len()-i,
+    {
+        if present(&rows[i]) {
+            assert(present.ensures((&rows@[i as int],),true));
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn output_header(recovery: bool, verified: bool, method: &str) -> (out: String)
     ensures ({
         let base = if recovery { "cache_recovery=discard-failed-host-restores\n"@ } else { Seq::empty() };
@@ -3027,7 +3117,15 @@ fn prepare_inputs(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary b54249d6fe5b4c568c9271fea2679c3ce458d57f70b50c530e55d1135184883a Supply argv, native command adapters, host Git, plan JSON, sorted cache fields and file IO to cache_command, parse_options, publish_unbound, append_field and deliver_plan.
+// verus-boundary 9476eb1002dccdf740b90b0c0b64f8bbc92e7fa3f520736cf88e73a9f4d01d24 Materialize the same lexical JSON cache order for provider outputs, restore steps and producer seals.
+fn ordered_caches(caches: &serde_json::Map<String, Value>) -> Vec<(&String, &Value)> {
+    let mut rows: Vec<_> = caches.iter().collect();
+    rows.sort_unstable_by_key(|(id, _)| *id);
+    rows
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 93f096db8eeede2490d499d2d0c6d6af8baaf5f6ba6d68fea3e2b11d0fa5dfbb Supply argv, Git and file IO, sorted JSON fields and split lines to cache_command, key_arguments, output_list, delimiter_collision and deliver_plan.
 pub fn dispatch(args: &[String]) -> Result<String, String> {
     use verified_planner::cli::CacheCommand::*;
     match verified_planner::cli::cache_command(args.first().map(String::as_str)) {
@@ -3050,12 +3148,11 @@ pub fn dispatch(args: &[String]) -> Result<String, String> {
             return archive::dispatch(&args[1..]);
         }
         Index => {
-            let [_, host, root, patterns @ ..] = args else {
-                return Err("expected index-digest --host-root DIR GLOB...".into());
-            };
-            if host != "--host-root" || patterns.is_empty() {
+            if !key_arguments(args, false) {
                 return Err("expected index-digest --host-root DIR GLOB...".into());
             }
+            let root = &args[2];
+            let patterns = &args[3..];
             let output = std::process::Command::new("git")
                 .current_dir(root)
                 .args(["ls-files", "--stage", "-z", "--"])
@@ -3078,12 +3175,10 @@ pub fn dispatch(args: &[String]) -> Result<String, String> {
             return Ok(format!("{digest}\n"));
         }
         FileKey => {
-            let [_, host, root, prefix, file] = args else {
-                return Err("expected file-key --host-root DIR PREFIX FILE".into());
-            };
-            if host != "--host-root" {
+            if !key_arguments(args, true) {
                 return Err("expected file-key --host-root DIR PREFIX FILE".into());
             }
+            let (root, prefix, file) = (&args[2], &args[3], &args[4]);
             let path = no_symlink_parents(Path::new(root), file)?;
             let (digest, _) = file_identity(&path)?;
             let key = raw_file_key(prefix, &digest).ok_or("invalid file-key prefix")?;
@@ -3166,14 +3261,12 @@ pub fn dispatch(args: &[String]) -> Result<String, String> {
             let caches = plan["caches"]
                 .as_object()
                 .ok_or("E_CACHE_OUTPUT: caches object")?;
-            // The provider uses the same lexical ordering of the exact selected set.
-            let mut selected: Vec<_> = caches.iter().collect();
-            selected.sort_unstable_by_key(|(id, _)| *id);
+            let selected = ordered_caches(caches);
             let header = output_header(
                 c.recover_failed_restores,
-                caches
-                    .values()
-                    .any(|cache| cache.get("content_verification").is_some()),
+                has_verification(&selected, &|(_, cache)| {
+                    cache.get("content_verification").is_some()
+                }),
                 content::METHOD,
             );
             let (text, status) = verified_planner::plan_recovery_caches(
@@ -3188,20 +3281,25 @@ pub fn dispatch(args: &[String]) -> Result<String, String> {
                         cache["save_on_failure"] == true,
                     );
                     let fields = (|| -> Result<_, String> {
-                        let paths = cache["artifacts"]
-                            .as_object()
-                            .ok_or("E_CACHE_OUTPUT: artifacts object")?
-                            .values()
-                            .map(|a| a["path"].as_str().ok_or("E_CACHE_OUTPUT: artifact path"))
-                            .collect::<Result<Vec<_>, _>>()?
-                            .join("\n");
+                        let paths = cache["artifacts"].as_object().map(|items| {
+                            items
+                                .values()
+                                .map(|a| a["path"].as_str())
+                                .collect::<Vec<_>>()
+                        });
+                        let paths = output_list(
+                            paths.as_deref(),
+                            "E_CACHE_OUTPUT: artifacts object",
+                            "E_CACHE_OUTPUT: artifact path",
+                        )?;
                         let restore = cache["restore_keys"]
                             .as_array()
-                            .ok_or("E_CACHE_OUTPUT: restore keys")?
-                            .iter()
-                            .map(|v| v.as_str().ok_or("E_CACHE_OUTPUT: restore key"))
-                            .collect::<Result<Vec<_>, _>>()?
-                            .join("\n");
+                            .map(|items| items.iter().map(Value::as_str).collect::<Vec<_>>());
+                        let restore = output_list(
+                            restore.as_deref(),
+                            "E_CACHE_OUTPUT: restore keys",
+                            "E_CACHE_OUTPUT: restore key",
+                        )?;
                         let key = cache["key"].as_str().ok_or("E_CACHE_OUTPUT: key")?;
                         Ok((key, paths, restore))
                     })();
@@ -3220,7 +3318,7 @@ pub fn dispatch(args: &[String]) -> Result<String, String> {
                                 suffix,
                                 value,
                                 &delimiter,
-                                value.lines().any(|line| line == delimiter),
+                                delimiter_collision(&value.lines().collect::<Vec<_>>(), &delimiter),
                             )
                         },
                     )

@@ -1416,6 +1416,58 @@ pub fn complete_recovery_cache(status: Option<&str>) -> (out: Option<&'static st
     if planner::same_attempt("pending", status) { Some("discarded") } else { None }
 }
 
+fn restore_shape(null: bool, object: bool, matched: Option<(bool,bool)>)
+    -> (out:(bool,bool))
+    ensures out.0 == (null || object),
+        out.1 == match matched { None => true, Some((n,s)) => n || s },
+{
+    (null || object, match matched { None => true, Some((n,s)) => n || s })
+}
+
+fn discard_warning(status:Option<&str>) -> (out:Option<&'static str>)
+    ensures out == if recovery_text(status) == Some("discarded"@) { Some("discarded") } else { None },
+{
+    if planner::same_attempt("discarded",status) { Some("discarded") } else { None }
+}
+
+/// Both passes keep the original order. An unmatched status must leave
+/// the accumulated report untouched and must not emit a per-cache event.
+fn report_rows<S,X,R,W>(initial:S, rows:&[X], read:&R, apply:&W) -> (out:S)
+    where R:Fn(&S,&X)->Option<&'static str>, W:Fn(S,&X,&'static str)->S,
+    requires forall|s:&S,x:&X| read.requires((s,x)),
+        forall|s:S,x:&X,status:&'static str| apply.requires((s,x,status)),
+    ensures exists|states:Seq<S>| states.len() == rows.len()+1 && states[0] == initial
+        && #[trigger] states.last() == out
+        && forall|i:int| 0 <= i < rows.len() ==> (
+            (#[trigger] read.ensures((&states[i],&rows@[i]),None) && states[i+1] == states[i])
+            || exists|status:&'static str| #[trigger] read.ensures((&states[i],&rows@[i]),Some(status))
+                && apply.ensures((states[i],&rows@[i],status),states[i+1])),
+{
+    let mut state = initial;
+    let ghost states = seq![initial];
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant i <= rows.len(), states.len() == i+1, states[0] == initial, states.last() == state,
+            forall|s:&S,x:&X| read.requires((s,x)),
+            forall|s:S,x:&X,status:&'static str| apply.requires((s,x,status)),
+            forall|j:int| 0 <= j < i ==> (
+                (#[trigger] read.ensures((&states[j],&rows@[j]),None) && states[j+1] == states[j])
+                || exists|status:&'static str| #[trigger] read.ensures((&states[j],&rows@[j]),Some(status))
+                    && apply.ensures((states[j],&rows@[j],status),states[j+1])),
+        decreases rows.len()-i,
+    {
+        let selected = read(&state,&rows[i]);
+        assert(read.ensures((&state,&rows@[i as int]),selected));
+        if let Some(status) = selected {
+            state = apply(state,&rows[i],status);
+            assert(apply.ensures((states[i as int],&rows@[i as int],status),state));
+        }
+        proof { states = states.push(state); }
+        i += 1;
+    }
+    state
+}
+
 pub struct RecoverySummary {
     changed: bool,
     warning_effect: bool,
@@ -1580,6 +1632,18 @@ impl RecoverySummary {
             else if self.changed() { "recovered"@ } else { "not-required"@ },
     {
         if failed { "failed" } else if self.changed { "recovered" } else { "not-required" }
+    }
+
+    fn report<'a>(&self, result:&'a Result<(),String>)
+        -> (out:(&'static str, Option<&'a String>, bool))
+        ensures out.0@ == if result.is_err() { "failed"@ }
+                else if self.changed() { "recovered"@ } else { "not-required"@ },
+            out.1 == match result { Ok(()) => None, Err(e) => Some(e) },
+            out.2 == (result.is_ok() && self.changed() && self.warning_effect()),
+    {
+        let status = self.status(result.is_err());
+        let error = match result { Ok(()) => None, Err(e) => Some(e) };
+        (status,error,self.warning(Some(status)))
     }
 
     pub fn warning(&self, status: Option<&str>) -> (out: bool)
@@ -2031,7 +2095,7 @@ fn restore_prefixes(cache: &Value) -> Vec<Option<&str>> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 0a67677bd40d36869da5c030b6f65494b6df3646b8c9347178bc8e065737c65e Supply JSON fields, owner requests and native filesystem operations for entry selection, retained replay, recovery planning, removals, refreshes and write-once publication.
+// verus-boundary 1c6da19067c74fbc0045e11bbf90621cace066905790417e4c50fae6aff67fe2 Supply JSON, owner and file IO to replay and recovery planning. Apply report_rows and RecoverySummary after removals and refreshes, then publish through finalize_recovery.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let options = parse_recovery_options(args)?;
     let root = fs::canonicalize(options.required(&RecoveryOption::HostRoot)?)
@@ -2156,11 +2220,11 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
             |(), steps: &Value| ((), steps.is_object()),
         )
         .1?;
-        let caches: Vec<_> = plan["caches"]
-            .as_object()
-            .ok_or("E_CACHE_RECOVERY: caches missing")?
-            .iter()
-            .collect();
+        let caches = super::ordered_caches(
+            plan["caches"]
+                .as_object()
+                .ok_or("E_CACHE_RECOVERY: caches missing")?,
+        );
         type PlanningState = (
             Value,
             Vec<(String, usize, String)>,
@@ -2170,18 +2234,22 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
             (std::mem::take(&mut report), vec![], vec![]),
             &caches,
             &|state, index, row: &(&String, &Value)| {
+                let restore = &steps[format!("cache_{index}_restore")];
                 plan_recovery_cache(
                     state,
                     index,
                     row,
-                    &|state, index, &(id, cache): &(&String, &Value)| {
-                        let restore = &steps[format!("cache_{index}_restore")];
+                    &|state, _, &(id, cache): &(&String, &Value)| {
                         let prefixes = restore_prefixes(cache);
                         let outputs = &restore["outputs"];
-                        let outputs_is_null_or_object = outputs.is_null() || outputs.is_object();
-                        let matched_key_is_null_or_string = outputs
-                            .get("cache-matched-key")
-                            .is_none_or(|key| key.is_null() || key.is_string());
+                        let (outputs_is_null_or_object, matched_key_is_null_or_string) =
+                            restore_shape(
+                                outputs.is_null(),
+                                outputs.is_object(),
+                                outputs
+                                    .get("cache-matched-key")
+                                    .map(|key| (key.is_null(), key.is_string())),
+                            );
                         let (_, reason, decision) = decide_recovery_cache(
                             (),
                             restore["outcome"].as_str(),
@@ -2206,12 +2274,12 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
                         (state, reason, decision)
                     },
                     &|(mut report, paths, refreshes): PlanningState,
-                      index,
+                      _,
                       &(id, _): &(&String, &Value),
                       reason,
                       status| {
                         report["caches"][id] = json!({
-                            "restore":steps[format!("cache_{index}_restore")],
+                            "restore":restore,
                             "reason":reason,"status":status,"artifacts":[]});
                         (report, paths, refreshes)
                     },
@@ -2329,13 +2397,18 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
             updated,
             removed,
             refreshes,
-            |mut report| {
-                for cache in report["caches"].as_object_mut().unwrap().values_mut() {
-                    if let Some(status) = complete_recovery_cache(cache["status"].as_str()) {
-                        cache["status"] = json!(status);
-                    }
-                }
-                report
+            |report| {
+                report_rows(
+                    report,
+                    &caches,
+                    &|report: &Value, &(id, _)| {
+                        complete_recovery_cache(report["caches"][id]["status"].as_str())
+                    },
+                    &|mut report: Value, &(id, _), status| {
+                        report["caches"][id]["status"] = json!(status);
+                        report
+                    },
+                )
             },
             &|mut report: Value, id: &String, refresh| {
                 let refreshed = super::freshness::apply(
@@ -2364,12 +2437,10 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         })
         .collect();
     let summary = summarize_recovery(&caches, |artifact| artifact["status"].as_str());
-    report["status"] = json!(summary.status(result.is_err()));
-    if let Err(error) = &result {
-        report["error"] = json!(error);
-    }
+    let (status, error, warn) = summary.report(&result);
+    report["status"] = json!(status);
+    report["error"] = json!(error);
     let raw = serde_json::to_vec(&report).map_err(|e| e.to_string())?;
-    let warn = summary.warning(report["status"].as_str());
     finalize_recovery(
         report,
         result,
@@ -2383,21 +2454,24 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
             (report, published)
         },
         |report, original| {
-            for (id, cache) in report["caches"].as_object().unwrap() {
-                if cache["status"] == "discarded" {
+            let rows = super::ordered_caches(report["caches"].as_object().unwrap());
+            report_rows(
+                (), &rows,
+                &|_,&(_,cache)| discard_warning(cache["status"].as_str()),
+                &|(),&(id,cache),status| {
                     tracing::warn!(
                         event_id = "cache.restore.recovered",
                         cache_id = id.as_str(),
                         restore_outcome = cache["restore"]["outcome"].as_str(),
                         reason = cache["reason"].as_str(),
                         verification = cache["verification"]["status"].as_str(),
-                        action = cache["status"].as_str(),
+                        action = status,
                         report_path = original.path.as_str(),
                         report_sha256 = original.sha256.as_str(),
                         "discarded unusable cache before registered build"
                     );
-                }
-            }
+                },
+            );
             eprintln!(
                 "W_CACHE_RESTORE_RECOVERED: unusable restore outputs cleared before registered build; original {}",
                 original.path

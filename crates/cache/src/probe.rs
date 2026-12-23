@@ -1,14 +1,72 @@
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
-use super::confirmed_probe;
+use super::{confirmed_probe, probe_path_end, single_absolute_path};
 #[cfg(not(verus_keep_ghost))]
-use crate::verified_planner::confirmed_probe;
+use crate::verified_planner::{confirmed_probe, probe_path_end};
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
+#[derive(Clone, Debug)]
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case"))]
+pub enum ResultKind {
+    Stdout,
+    FilePath,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Serialize))]
+struct EnvironmentValue<D> {
+    sha256: D,
+    length: usize,
+}
+
+fn environment_value<'a,D,H:FnOnce(&'a [u8])->D>(bytes:&'a [u8], hash:H)
+    -> (out: EnvironmentValue<D>)
+    requires hash.requires((bytes,)),
+    ensures hash.ensures((bytes,),out.sha256), out.length == bytes.len(),
+{
+    EnvironmentValue { sha256: hash(bytes), length: bytes.len() }
+}
+
+/// Only a file-path probe interprets stdout. Keep the receipt on every
+/// failure and pass the validated byte boundary to the native resolver.
+fn probe_output<'a,S,E,D,B,F>(kind:&ResultKind, observation:S, bytes:&'a [u8],
+    decode:D, bad_path:B, file:F) -> (out:Result<S,E>)
+    where D:FnOnce(&'a [u8])->Result<&'a str,E>, B:FnOnce()->E,
+        F:FnOnce(S,&'a str,usize)->Result<S,E>,
+    requires decode.requires((bytes,)), bad_path.requires(()),
+        forall|value:&'a str,end:usize| file.requires((observation,value,end)),
+    ensures match kind {
+        ResultKind::Stdout => out == Ok::<S,E>(observation),
+        ResultKind::FilePath => exists|decoded:Result<&'a str,E>|
+            #[trigger] decode.ensures((bytes,),decoded) && match decoded {
+                Err(e) => out == Err::<S,E>(e),
+                Ok(value) => (exists|end:usize| single_absolute_path(value.spec_bytes(),end as int)
+                    && #[trigger] file.ensures((observation,value,end),out))
+                    || ((forall|i:int| !single_absolute_path(value.spec_bytes(),i))
+                        && (out matches Err(e) && bad_path.ensures((),e))),
+            },
+    },
+{
+    if matches!(kind,ResultKind::Stdout) { return Ok(observation); }
+    let decoded = decode(bytes);
+    assert(decode.ensures((bytes,),decoded));
+    let value = decoded?;
+    match probe_path_end(value.as_bytes()) {
+        Some(end) => {
+            let result = file(observation,value,end);
+            assert(file.ensures((observation,value,end),result));
+            result
+        },
+        None => Err(bad_path()),
+    }
+}
+
 /// The engine cannot acquire a command until its invocation is on record.
 /// An engine error still counts as dispatched for recovery.
 pub fn dispatch_probe<C, T, E, R, X>(command: Result<C, E>, record: R, execute: X)
@@ -133,15 +191,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
 #[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ResultKind {
-    Stdout,
-    FilePath,
-}
-
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary aae8b2207f35a12bd3bf4c38f0558fc4a777bca7d2ca1bdb0ec06951a3285f7b Supply environment, process and owner IO to collect_inputs, dispatch_probe, dispatch_result and check_receipt. Encode observed values and resolve paths checked by probe_path_end.
+// verus-boundary 53cf50488c10c623cfe150c841ffae2518b6d85bd5b8c8be270a5dbac957298a Supply process and owner IO to dispatch_probe and check_receipt. Encode environment_value, resolve the path selected by probe_output and publish the original digest.
 pub fn observe(
     root: &Path,
     command: &CommandSpec,
@@ -268,29 +318,30 @@ pub fn observe(
     let environment: BTreeMap<_, _> = process
         .environment
         .iter()
-        .map(|(name, value)| {
-            (
-                name,
-                json!({"sha256":sha256(value.as_bytes()),"length":value.len()}),
-            )
-        })
+        .map(|(name, value)| (name, environment_value(value.as_bytes(), sha256)))
         .collect();
-    let mut observed = json!({"executable":process.executable,"executable_sha256":process.sha256,
+    let observed = json!({"executable":process.executable,"executable_sha256":process.sha256,
         "argv":process.argv,"environment":environment,"exit_code":process.exit_code,
         "stdout_sha256":process.stdout_sha256,"stdout_length":process.stdout_bytes.len(),
         "stderr_sha256":process.stderr_sha256,"stderr_length":process.stderr_bytes.len()});
-    if matches!(result, ResultKind::FilePath) {
-        let value = std::str::from_utf8(&process.stdout_bytes)
-            .map_err(|e| format!("E_CACHE_PROBE: path encoding: {e}; original {original}"))?;
-        let end = super::verified_planner::probe_path_end(value.as_bytes()).ok_or_else(|| {
-            format!("E_CACHE_PROBE: expected one absolute file path; original {original}")
-        })?;
-        let actual = fs::canonicalize(&value[..end])
-            .map_err(|e| format!("E_CACHE_PROBE: {e}; original {original}"))?;
-        let (digest, length) = file_identity(&actual)
-            .map_err(|e| format!("E_CACHE_PROBE: {e}; original {original}"))?;
-        observed["file"] = json!({"path":actual,"sha256":digest,"length":length});
-    }
+    let observed = probe_output(
+        result,
+        observed,
+        &process.stdout_bytes,
+        |bytes| {
+            std::str::from_utf8(bytes)
+                .map_err(|e| format!("E_CACHE_PROBE: path encoding: {e}; original {original}"))
+        },
+        || format!("E_CACHE_PROBE: expected one absolute file path; original {original}"),
+        |mut observed, value, end| {
+            let actual = fs::canonicalize(&value[..end])
+                .map_err(|e| format!("E_CACHE_PROBE: {e}; original {original}"))?;
+            let (digest, length) = file_identity(&actual)
+                .map_err(|e| format!("E_CACHE_PROBE: {e}; original {original}"))?;
+            observed["file"] = json!({"path":actual,"sha256":digest,"length":length});
+            Ok(observed)
+        },
+    )?;
     Ok((
         observed,
         json!({"path":original,"sha256":original_digest,"attempt_id":attempt.publication.id()}),
