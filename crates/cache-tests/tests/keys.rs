@@ -1070,11 +1070,18 @@ fn cli_observes_only_explicit_child_environment_without_exposing_values() {
             "length":b"first-private-value".len()})
     );
     config["inputs"]["profile"]["presence"] = json!("absent");
-    fs::write(root.path().join(".chrono-harness/cache.json"), config.to_string()).unwrap();
+    fs::write(
+        root.path().join(".chrono-harness/cache.json"),
+        config.to_string(),
+    )
+    .unwrap();
     let absent = run(None);
     assert!(absent.status.success(), "{absent:?}");
     let absent: Value = serde_json::from_slice(&absent.stdout).unwrap();
-    assert_eq!(absent["inputs"]["profile"]["observation"], json!({"presence":"absent"}));
+    assert_eq!(
+        absent["inputs"]["profile"]["observation"],
+        json!({"presence":"absent"})
+    );
     use std::os::unix::ffi::OsStrExt;
     for (bytes, reason) in [
         (b"".as_slice(), "expected absent variable"),
@@ -1083,7 +1090,10 @@ fn cli_observes_only_explicit_child_environment_without_exposing_values() {
         let failure = run(Some(std::ffi::OsStr::from_bytes(bytes)));
         assert_eq!(failure.status.code(), Some(2));
         assert!(failure.stdout.is_empty());
-        assert_eq!(failure.stderr, format!("E_CACHE_INPUT: {reason} CHRONO_CACHE_TEST_PROFILE\n").as_bytes());
+        assert_eq!(
+            failure.stderr,
+            format!("E_CACHE_INPUT: {reason} CHRONO_CACHE_TEST_PROFILE\n").as_bytes()
+        );
     }
 }
 

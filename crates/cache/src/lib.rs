@@ -2289,7 +2289,7 @@ fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value,
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary fda72e01b5b93ebd91f24958ee01550b7d1b43f8e5ef72dbe2a0a36c893719cd Supply file, environment, JSON and command observations to read_input and serialize the value and provenance.
+// verus-boundary 180f87048f4960303690a7262f2acf46cbd413133253be3532b3ed769063690e Supply file, environment, JSON and command observations to read_input and serialize the value and provenance.
 fn observe(
     root: &Path,
     input: &Input,
@@ -2318,12 +2318,14 @@ fn observe(
             Ok(json!(observed_bytes(checked, |_| file_identity(&file))?))
         },
         |value, pointer| {
-            let raw = fs::read(path(root, value)?)
-                .map_err(|e| format!("E_CACHE_INPUT: {value}: {e}"))?;
+            let raw =
+                fs::read(path(root, value)?).map_err(|e| format!("E_CACHE_INPUT: {value}: {e}"))?;
             let document: Value = decode(&raw)?;
             let selected = selected_json(value, pointer, |key| document.pointer(key))?;
-            Ok((json!({"sha256":digest(selected)?}),
-                json!({"sha256":sha256(&raw),"length":raw.len()})))
+            Ok((
+                json!({"sha256":digest(selected)?}),
+                json!({"sha256":sha256(&raw),"length":raw.len()}),
+            ))
         },
         |name, present| {
             let observed = std::env::var(name).map_err(|e| match e {
@@ -2350,11 +2352,15 @@ fn observe(
         },
         |registry, node, edges| registered_files(root, registry, node, edges),
     )?;
-    serde_json::to_value(Receipt { declaration: input, reading }).map_err(|e| e.to_string())
+    serde_json::to_value(Receipt {
+        declaration: input,
+        reading,
+    })
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 880219bf59f6547cb2ddd277e8471235f7b2d181dbd7de4c499c40c30240c7c7 Decode FILEMAP rows, supply selected memberships and file identities to record_file and serialize the least closed graph in sorted sets.
+// verus-boundary a04cb44d95b60915181d95a6b09aa1c1392668b6ec9fdc45be47309371f47cf1 Decode FILEMAP rows, supply selected memberships and file identities to record_file and serialize the least closed graph in sorted sets.
 fn registered_files(
     root: &Path,
     registry: &str,
@@ -2369,7 +2375,13 @@ fn registered_files(
     )?;
     let links = declared
         .iter()
-        .map(|edge| project_edge(edge["kind"].as_str(), edge["from"].as_str(), edge["to"].as_str()))
+        .map(|edge| {
+            project_edge(
+                edge["kind"].as_str(),
+                edge["from"].as_str(),
+                edge["to"].as_str(),
+            )
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let reached = registered_nodes(node, &links, kinds);
     let edges: BTreeSet<_> = links
@@ -2380,27 +2392,28 @@ fn registered_files(
         .chain(edges.iter().map(|edge| edge.0))
         .collect();
 
-    let rows = registry["files"].as_array().ok_or("E_CACHE_INPUT: files missing")?;
-    let (files, status) = plan_recovery_caches(
-        BTreeMap::new(),
-        rows,
-        &|files, _, file| {
-            let selected = file["edges"].as_array().map(|memberships| {
-                memberships.iter().filter_map(|edge| {
+    let rows = registry["files"]
+        .as_array()
+        .ok_or("E_CACHE_INPUT: files missing")?;
+    let (files, status) = plan_recovery_caches(BTreeMap::new(), rows, &|files, _, file| {
+        let selected = file["edges"].as_array().map(|memberships| {
+            memberships
+                .iter()
+                .filter_map(|edge| {
                     file_edge(edge["kind"].as_str(), edge["to"].as_str(), kinds, &reached)
-                }).collect::<BTreeSet<_>>()
+                })
+                .collect::<BTreeSet<_>>()
+        });
+        let count = selected.as_ref().map(BTreeSet::len);
+        record_file(files, count, file["path"].as_str(), |mut files, name| {
+            let read = || file_identity(&no_symlink_parents(root, name)?);
+            let inserted = read().map(|(digest, length)| {
+                let row = json!({"sha256":digest,"length":length,"edges":selected});
+                files.insert(name.to_owned(), row)
             });
-            let count = selected.as_ref().map(BTreeSet::len);
-            record_file(files, count, file["path"].as_str(), |mut files, name| {
-                let read = || file_identity(&no_symlink_parents(root, name)?);
-                let inserted = read().map(|(digest, length)| {
-                    let row = json!({"sha256":digest,"length":length,"edges":selected});
-                    files.insert(name.to_owned(), row)
-                });
-                (files, inserted)
-            })
-        },
-    );
+            (files, inserted)
+        })
+    });
     finish_files(status, files.is_empty(), node)?;
     Ok(json!({"nodes":nodes,"edges":edges,"files":files}))
 }
@@ -2542,7 +2555,10 @@ fn prepare_inputs(
             ids.iter()
                 .map(|id| {
                     let value = key_observation(observations[id].clone(), |mut value, field| {
-                        value.as_object_mut().expect("validated observation").remove(field);
+                        value
+                            .as_object_mut()
+                            .expect("validated observation")
+                            .remove(field);
                         value
                     });
                     (id.clone(), value)
