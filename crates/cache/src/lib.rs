@@ -7,11 +7,15 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 use super::{
-    accepts_relative, host_relative, plan_recovery_caches, recovery_plan_prefix, restore_prefix,
-    restore_prefix_matches,
+    accepts_relative, host_relative, json_pointer, plan_recovery_caches, recovery_plan_prefix,
+    restore_prefix, restore_prefix_matches,
+    retention_service::{command_field, safe_field},
+    valid_pointer_escape,
 };
 #[cfg(not(verus_keep_ghost))]
-use verified_planner::{accepts_relative, plan_recovery_caches, restore_prefix};
+use retention::command_field;
+#[cfg(not(verus_keep_ghost))]
+use verified_planner::{accepts_relative, json_pointer, plan_recovery_caches, restore_prefix};
 use vstd::hash_set::StringHashSet;
 use vstd::string::StringExecFns;
 #[cfg(verus_keep_ghost)]
@@ -27,6 +31,394 @@ pub enum RegistrationError {
     RefreshSources,
     VerifyContents,
     MissingCacheInputs,
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub struct Cache {
+    pub owner: String,
+    pub producer: String,
+    pub consumers: Vec<String>,
+    pub artifacts: Vec<String>,
+    pub compatibility_inputs: Vec<String>,
+    pub source_inputs: Vec<String>,
+    pub restore: Restore,
+    #[cfg_attr(not(verus_keep_ghost), serde(default, skip_serializing_if = "std::ops::Not::not"))]
+    pub verify_contents: bool,
+    #[cfg_attr(not(verus_keep_ghost), serde(default, skip_serializing_if = "std::ops::Not::not"))]
+    pub save_on_failure: bool,
+    #[cfg_attr(not(verus_keep_ghost), serde(default, skip_serializing_if = "std::ops::Not::not"))]
+    pub refresh_sources: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case"))]
+pub enum Restore {
+    Exact,
+    Compatible,
+}
+
+type Validation = Result<(), String>;
+
+/// No declaration is inspected before validating the registration and its operation contracts.
+fn registration_order<F,G,N,P>(current: bool, populated: bool, primary: bool,
+    failed: bool, unconfirmed: bool, namespace: &str, registry: &str,
+    contracts: F, declarations: G, name: N, path: P) -> (out: Validation)
+    where F: FnOnce() -> Validation, G: FnOnce() -> Validation,
+        N: FnOnce(&str) -> Validation, P: FnOnce(&str) -> Validation,
+    requires contracts.requires(()), declarations.requires(()),
+        name.requires((namespace,)), path.requires((registry,)),
+    ensures match registration_error(current,populated,primary,failed,unconfirmed) {
+        Some(e) => out matches Err(s) && s@ == registration_message(e,""@),
+        None => (out.is_err() && contracts.ensures((),out))
+            || (contracts.ensures((),Ok(())) && ((out.is_err() && name.ensures((namespace,),out))
+            || (name.ensures((namespace,),Ok(())) && if !restore_prefix_matches(registry,Some(".chrono-harness/")) {
+                out matches Err(e) && e@ == "E_CACHE_CONFIG: artifact registry must belong to host .chrono-harness"@
+            } else {
+                (out.is_err() && path.ensures((registry,),out))
+                    || (path.ensures((registry,),Ok(())) && declarations.ensures((),out))
+            }))),
+    },
+{
+    if let Some(e) = check_registration(current,populated,primary,failed,unconfirmed) {
+        return Err(registration_diagnostic(e,""));
+    }
+    contracts()?;
+    name(namespace)?;
+    if !restore_prefix(registry,Some(".chrono-harness/")) {
+        return Err("E_CACHE_CONFIG: artifact registry must belong to host .chrono-harness".to_string());
+    }
+    path(registry)?;
+    declarations()
+}
+
+fn input_kind<V,C,R,P,U,D,E>(input: &InputDeclaration<V,C,R>, path: P, unique: U,
+    command_ok: D, environment: E) -> (out: Validation)
+    where P: FnOnce(&String) -> Validation, U: FnOnce(&Vec<String>) -> Validation,
+        D: FnOnce(&C) -> Validation, E: FnOnce(&C,&Vec<String>) -> bool,
+    requires forall|s:&String| path.requires((s,)), forall|v:&Vec<String>| unique.requires((v,)),
+        forall|c:&C| command_ok.requires((c,)), forall|c:&C,v:&Vec<String>| environment.requires((c,v)),
+    ensures match input {
+        InputDeclaration::File { .. } | InputDeclaration::Literal { .. } => out == Ok::<(),String>(()),
+        InputDeclaration::JsonValue { pointer, .. } => {
+            exists|p:&str| #[trigger] p@ == pointer@ && out.is_ok() == ((p.spec_bytes().len() == 0 || p.spec_bytes()[0] == 47)
+                && forall|i:int| 0 <= i < p.spec_bytes().len() ==>
+                    valid_pointer_escape(p.spec_bytes(),i))
+        },
+        InputDeclaration::Environment { name, .. } => exists|n:&str| #[trigger] n@ == name@ && out.is_ok() == safe_field(n.spec_bytes(),true),
+        InputDeclaration::RegisteredFiles { registry, node, edges } =>
+            (out.is_err() && path.ensures((registry,),out))
+            || (path.ensures((registry,),Ok(()))
+                && exists|r:&str,n:&str| #[trigger] r@ == registry@ && #[trigger] n@ == node@ && if restore_prefix_matches(r,Some(".chrono-harness/"))
+                    && n.spec_bytes().len() > 0 && edges.len() > 0 {
+                    unique.ensures((edges,),out)
+                } else { out matches Err(e) && e@ == "E_CACHE_CONFIG: registered file inputs need a host registry, node and edge kinds"@ }),
+        InputDeclaration::Command { command,inherit,.. } =>
+            (out.is_err() && command_ok.ensures((command,),out))
+            || (command_ok.ensures((command,),Ok(())) && environment.ensures((command,inherit),out.is_ok())
+                && (out matches Err(e) ==> e@ == "E_CACHE_CONFIG: invalid or ambiguous probe environment"@)),
+    },
+{
+    match input {
+        InputDeclaration::JsonValue { pointer, .. } => {
+            if !json_pointer(pointer.as_str().as_bytes()) {
+                return Err("E_CACHE_CONFIG: json-value requires an RFC 6901 pointer".to_string());
+            }
+        }
+        InputDeclaration::RegisteredFiles { registry,node,edges } => {
+            path(registry)?;
+            if !registered_file_fields(registry.as_str(),node.as_str(),edges.as_slice()) {
+                return Err("E_CACHE_CONFIG: registered file inputs need a host registry, node and edge kinds".to_string());
+            }
+            unique(edges)?;
+        }
+        InputDeclaration::Command {command, inherit,..} => {
+            command_ok(command)?;
+            if !environment(command,inherit) {
+                return Err("E_CACHE_CONFIG: invalid or ambiguous probe environment".to_string());
+            }
+        }
+        InputDeclaration::Environment { name, .. } => {
+            if !command_field(name.as_str().as_bytes(),true) {
+                return Err("E_CACHE_CONFIG: invalid environment name".to_string());
+            }
+        }
+        InputDeclaration::File { .. } | InputDeclaration::Literal { .. } => {}
+    }
+    Ok(())
+}
+
+/// A failing check supplies the exact diagnostic. Otherwise the remaining steps decide.
+#[verifier::prophetic]
+spec fn passes<T,F: Fn(T) -> Validation>(check:&F, value:T, out:Validation, rest:bool) -> bool {
+    (out.is_err() && check.ensures((value,),out)) || (check.ensures((value,),Ok(())) && rest)
+}
+
+fn cache_registration<N,U,I,A>(id:&String, cache:&Cache, failed:bool, unconfirmed:bool,
+    name:N, unique:U, inputs:I, owners:A) -> (out: Validation)
+    where N: Fn(&String) -> Validation, U: Fn(&Vec<String>) -> Validation,
+        I: FnOnce(&Vec<String>,&Vec<String>) -> Validation, A: FnOnce(&Vec<String>,&String) -> Validation,
+    requires forall|s:&String| name.requires((s,)), forall|v:&Vec<String>| unique.requires((v,)),
+        forall|a:&Vec<String>,b:&Vec<String>| inputs.requires((a,b)),
+        forall|a:&Vec<String>,s:&String| owners.requires((a,s)),
+    ensures match cache_recovery_error(cache.save_on_failure,cache.verify_contents,cache.refresh_sources,failed,unconfirmed) {
+        Some(e) => out matches Err(s) && s@ == registration_message(e,id@),
+        None => {
+            let owner = &cache.owner;
+            let producer = &cache.producer;
+            let c = &cache.consumers;
+            let a = &cache.artifacts;
+            let k = &cache.compatibility_inputs;
+            let s = &cache.source_inputs;
+            passes(&name,id,out,
+            passes(&name,owner,out,
+            passes(&name,producer,out,
+                if c.len() == 0 || a.len() == 0 || k.len() == 0 || s.len() == 0 {
+                    out matches Err(msg) && msg@ == registration_message(RegistrationError::MissingCacheInputs,id@)
+                } else {
+                    passes(&unique,c,out,
+                    passes(&unique,a,out,
+                    passes(&unique,k,out,
+                    passes(&unique,s,out,
+                        (out.is_err() && inputs.ensures((k,s),out)) ||
+                        (inputs.ensures((k,s),Ok(())) && owners.ensures((a,owner),out))))))
+                })))
+        }
+    },
+{
+    if let Some(e) = check_cache_recovery(cache.save_on_failure,cache.verify_contents,
+        cache.refresh_sources,failed,unconfirmed) {
+        return Err(registration_diagnostic(e,id.as_str()));
+    }
+    name(id)?;
+    name(&cache.owner)?;
+    name(&cache.producer)?;
+    if let Some(e) = check_cache_inputs(cache.consumers.len()>0,cache.artifacts.len()>0,
+        cache.compatibility_inputs.len()>0,cache.source_inputs.len()>0) {
+        return Err(registration_diagnostic(e,id));
+    }
+    unique(&cache.consumers)?;
+    unique(&cache.artifacts)?;
+    unique(&cache.compatibility_inputs)?;
+    unique(&cache.source_inputs)?;
+    inputs(&cache.compatibility_inputs,&cache.source_inputs)?;
+    owners(&cache.artifacts,&cache.owner)
+}
+
+fn checkout<F:FnOnce() -> Result<(bool,bool),String>>(required:bool, observe:F)
+    -> (out:Validation)
+    requires observe.requires(()),
+    ensures if !required { out.is_ok() } else {
+        exists|r:Result<(bool,bool),String>| #[trigger] observe.ensures((),r) && match r {
+            Err(e) => out == Err::<(),String>(e),
+            Ok(facts) => if facts.0 && !facts.1 { out.is_ok() }
+                else { out matches Err(e) && e@ == "E_CACHE_OWNERSHIP: this cache transport requires a primary Git checkout"@ },
+        }
+    },
+{
+    if !required { return Ok(()); }
+    let facts = observe();
+    assert(observe.ensures((),facts));
+    let (directory,shared) = facts?;
+    if !use_primary_checkout(directory,shared) {
+        return Err("E_CACHE_OWNERSHIP: this cache transport requires a primary Git checkout".to_string());
+    }
+    Ok(())
+}
+
+fn recovery_fields<T,F,G>(plan:T, enabled:bool, unconfirmed:bool, bind:F, mark:G)
+    -> (out:Result<T,String>)
+    where F:FnOnce(T) -> Result<T,String>, G:FnOnce(T) -> T,
+    requires bind.requires((plan,)), forall|p:T| mark.requires((p,)),
+    ensures if !enabled { out == Ok::<T,String>(plan) } else {
+        match out {
+            Err(e) => bind.ensures((plan,),Err(e)),
+            Ok(v) => exists|bound:T| #[trigger] bind.ensures((plan,),Ok(bound))
+                && (if unconfirmed { mark.ensures((bound,),v) } else { v == bound }),
+        }
+    },
+{
+    if !enabled { return Ok(plan); }
+    let bound = bind(plan)?;
+    Ok(if unconfirmed { mark(bound) } else { bound })
+}
+
+type CacheRow<'a> = (&'a String, &'a Cache);
+
+spec fn consumes(row: CacheRow, consumer: &str) -> bool {
+    exists|i:int| 0 <= i < row.1.consumers.len() && row.1.consumers@[i]@ == consumer@
+}
+
+/// Preserve registration order and multiplicity. An empty selection has no fallback.
+fn selected_caches<'a>(rows: &[CacheRow<'a>], consumer: &str)
+    -> (out: Result<Vec<CacheRow<'a>>,String>)
+    ensures ({
+        let wanted = rows@.filter(|row:CacheRow| consumes(row,consumer));
+        match out {
+            Ok(selected) => selected@ == wanted && selected.len() > 0,
+            Err(e) => wanted.len() == 0 && e@ == "E_CACHE_CONSUMER: no registration for "@ + consumer@,
+        }
+    }),
+{
+    let mut selected = Vec::new();
+    let ghost wants = |row:CacheRow| consumes(row,consumer);
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant i <= rows.len(), selected@ == rows@.take(i as int).filter(wants),
+            wants == (|row:CacheRow| consumes(row,consumer)),
+        decreases rows.len() - i,
+    {
+        let row = rows[i];
+        if for_consumer(row.1.consumers.as_slice(),consumer) { selected.push(row); }
+        assert(rows@.take(i+1) =~= rows@.take(i as int).push(row));
+        proof { rows@.take(i as int).lemma_filter_push(row,wants); }
+        i += 1;
+    }
+    assert(rows@.take(i as int) =~= rows@);
+    if selected.len() == 0 {
+        Err("E_CACHE_CONSUMER: no registration for ".to_string().concat(consumer))
+    } else { Ok(selected) }
+}
+
+/// Match path first. Two registrations for the path are ambiguous even when only one is eligible.
+fn binding<'a,T>(rows: &[(&'a T,bool,Option<bool>,bool)]) -> (out: Option<&'a T>)
+    ensures out == if rows.len() == 1 && rows@[0].1
+        && rows@[0].2 == Some(false) && !rows@[0].3 { Some(rows@[0].0) } else { None },
+{
+    if rows.len() != 1 { return None; }
+    let (row, owner, tracked, evidence) = rows[0];
+    if admit_artifact_binding(Some((owner, matches!(tracked,Some(false)), evidence))) {
+        Some(row)
+    } else { None }
+}
+
+/// Output trees must be pairwise disjoint. For read-only inputs only containment in an output matters.
+fn overlaps<P,F: Fn(&P,&P) -> bool>(path:&P, roots:&[P], both:bool, inside:F) -> (bad:bool)
+    requires forall|a:&P,b:&P| inside.requires((a,b)),
+    ensures if bad {
+        exists|i:int| 0 <= i < roots.len() && (inside.ensures((path,&roots@[i]),true)
+            || (both && inside.ensures((&roots@[i],path),true)))
+    } else {
+        forall|i:int| 0 <= i < roots.len() ==> inside.ensures((path,&roots@[i]),false)
+            && (!both || inside.ensures((&roots@[i],path),false))
+    },
+{
+    let mut i = 0usize;
+    while i < roots.len()
+        invariant i <= roots.len(), forall|a:&P,b:&P| inside.requires((a,b)),
+            forall|j:int| 0 <= j < i ==> inside.ensures((path,&roots@[j]),false)
+                && (!both || inside.ensures((&roots@[j],path),false)),
+        decreases roots.len()-i,
+    {
+        let root = &roots[i];
+        let forward = inside(path,root);
+        let reverse = both && inside(root,path);
+        if conflicting_paths(forward,reverse) {
+            assert(inside.ensures((path,&roots@[i as int]),true)
+                || (both && inside.ensures((&roots@[i as int],path),true)));
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn destination<F: FnOnce() -> bool,G: FnOnce() -> bool>(in_host:bool,protected:F,used:G)
+    -> (out:Validation)
+    requires protected.requires(()), used.requires(()),
+    ensures if !in_host {
+        out matches Err(e) && e@ == "E_CACHE_PATH: host artifact escaped its root"@
+    } else {
+        (protected.ensures((),true) && (out matches Err(e) &&
+            e@ == "E_CACHE_PATH: Git metadata and execution state cannot be cached"@))
+        || (protected.ensures((),false) && ((used.ensures((),true) &&
+            (out matches Err(e) && e@ == "E_CACHE_PATH: selected cache artifacts overlap"@))
+            || (used.ensures((),false) && out.is_ok())))
+    },
+{
+    if !in_host { return Err("E_CACHE_PATH: host artifact escaped its root".to_string()); }
+    if protected() { return Err("E_CACHE_PATH: Git metadata and execution state cannot be cached".to_string()); }
+    if used() { return Err("E_CACHE_PATH: selected cache artifacts overlap".to_string()); }
+    Ok(())
+}
+
+fn input_paths<V,C,R,P,F,G,H>(input:&InputDeclaration<V,C,R>, file:F, command:G, members:H)
+    -> (out:Result<Vec<P>,String>)
+    where F: FnOnce(&String) -> Result<P,String>, G: FnOnce() -> Result<Vec<P>,String>,
+        H: FnOnce() -> Result<Vec<P>,String>,
+    requires forall|s:&String| file.requires((s,)), command.requires(()), members.requires(()),
+    ensures match input {
+        InputDeclaration::File {path,..} | InputDeclaration::JsonValue {path,..} => match out {
+            Ok(v) => v.len() == 1 && file.ensures((path,),Ok(v@[0])),
+            Err(e) => file.ensures((path,),Err(e)),
+        },
+        InputDeclaration::Command {..} => command.ensures((),out),
+        InputDeclaration::RegisteredFiles {..} => members.ensures((),out),
+        _ => out matches Ok(v) && v.len() == 0,
+    },
+{
+    match input {
+        InputDeclaration::File {path,..} | InputDeclaration::JsonValue {path,..} => {
+            let mut paths = Vec::new();
+            paths.push(file(path)?);
+            Ok(paths)
+        }
+        InputDeclaration::Command {..} => command(),
+        InputDeclaration::RegisteredFiles {..} => members(),
+        _ => Ok(Vec::new()),
+    }
+}
+
+#[verifier::prophetic]
+spec fn updated<V,F: FnOnce(V) -> V>(before:V, after:V, enabled:bool, update:F) -> bool {
+    if enabled { update.ensures((before,),after) } else { after == before }
+}
+
+spec fn publishes(entry:bool,row:&Cache) -> bool { entry && row.save_on_failure }
+
+/// Saving a failed build affects publication, not compatibility. Verification and
+/// freshness affect both the compatibility domain and the restore instructions.
+fn plan_fields<V,F,G,H>(row:&Cache, value:V, entry:bool, verify:F, save:G, refresh:H) -> (out:V)
+    where F: FnOnce(V) -> V, G: FnOnce(V) -> V, H: FnOnce(V) -> V,
+    requires forall|v:V| verify.requires((v,)) && save.requires((v,)) && refresh.requires((v,)),
+    ensures exists|checked:V,marked:V|
+        #[trigger] updated(value,checked,row.verify_contents,verify)
+        && #[trigger] updated(checked,marked,publishes(entry,row),save)
+        && updated(marked,out,row.refresh_sources,refresh),
+{
+    let checked = if row.verify_contents { verify(value) } else { value };
+    assert(updated(value,checked,row.verify_contents,verify));
+    let marked = if entry && row.save_on_failure { save(checked) } else { checked };
+    assert(updated(checked,marked,publishes(entry,row),save));
+    if row.refresh_sources { refresh(marked) } else { marked }
+}
+
+fn cache_keys<A,B>(cache:&Cache, compatibility:A, sources:B)
+    -> (out: Result<(String,Vec<String>),String>)
+    where A: FnOnce(&Vec<String>) -> Result<String,String>,
+        B: FnOnce(&Vec<String>) -> Result<String,String>,
+    requires compatibility.requires((&cache.compatibility_inputs,)),
+        sources.requires((&cache.source_inputs,)),
+    ensures match out {
+        Err(e) => compatibility.ensures((&cache.compatibility_inputs,),Err(e))
+            || ((exists|digest:String| #[trigger] compatibility.ensures((&cache.compatibility_inputs,),Ok(digest)))
+                && sources.ensures((&cache.source_inputs,),Err(e))),
+        Ok(pair) => exists|a:String,b:String|
+            #[trigger] compatibility.ensures((&cache.compatibility_inputs,),Ok(a))
+            && #[trigger] sources.ensures((&cache.source_inputs,),Ok(b))
+            && pair.0@ == "chrono-v2-"@ + a@ + "-"@ + b@
+            && (if cache.restore == Restore::Compatible {
+                pair.1.len() == 1 && pair.1@[0]@ == "chrono-v2-"@ + a@ + "-"@
+            } else { pair.1.len() == 0 }),
+    },
+{
+    let a = compatibility(&cache.compatibility_inputs)?;
+    let b = sources(&cache.source_inputs)?;
+    let prefix = "chrono-v2-".to_string().concat(a.as_str()).concat("-");
+    let key = prefix.as_str().to_string().concat(b.as_str());
+    Ok((key,compatible_keys(prefix,matches!(cache.restore,Restore::Compatible))))
 }
 
 pub open spec fn literal_byte(byte: u8) -> bool {
@@ -1126,8 +1518,8 @@ pub fn admit_operation_ids<'a>(values: &[Option<&'a str>])
     Ok(selected)
 }
 
-fn registration_diagnostic(error: RegistrationError, id: &str) -> (out: String)
-    ensures out@ == match error {
+spec fn registration_message(error: RegistrationError, id: Seq<char>) -> Seq<char> {
+    match error {
         RegistrationError::Empty =>
             "E_CACHE_CONFIG: expected nonempty chrono-cache/v2 registration"@,
         RegistrationError::FailedRestore =>
@@ -1141,8 +1533,12 @@ fn registration_diagnostic(error: RegistrationError, id: &str) -> (out: String)
         RegistrationError::VerifyContents =>
             "E_CACHE_CONTENT: content verification requires primary-checkout restore recovery"@,
         RegistrationError::MissingCacheInputs =>
-            "E_CACHE_CONFIG: cache "@ + id@ + " requires consumers, artifacts and both input classes"@,
-    },
+            "E_CACHE_CONFIG: cache "@ + id + " requires consumers, artifacts and both input classes"@,
+    }
+}
+
+fn registration_diagnostic(error: RegistrationError, id: &str) -> (out: String)
+    ensures out@ == registration_message(error,id@),
 {
     match error {
         RegistrationError::Empty =>
@@ -1210,6 +1606,11 @@ spec fn owns_prefix<'b, F: Fn(&String) -> Option<&'b str>>(ids: Seq<String>, own
         #[trigger] owner_matches(&ids[j], owner, lookup)
 }
 
+#[verifier::prophetic]
+spec fn wrong_owner<'b,F:Fn(&String)->Option<&'b str>>(id:&String, owner:&str, lookup:&F) -> bool {
+    exists|actual:&str| #[trigger] lookup.ensures((id,),Some(actual)) && actual@ != owner@
+}
+
 /// A missing registration and an owner mismatch have distinct diagnostics.
 fn artifact_owners<'a, 'b, F>(ids: &'a [String], owner: &str, lookup: &F)
     -> (out: Result<(), OwnerFault<'a>>)
@@ -1217,11 +1618,10 @@ fn artifact_owners<'a, 'b, F>(ids: &'a [String], owner: &str, lookup: &F)
     requires forall|id:&String| lookup.requires((id,)),
     ensures match out {
         Ok(()) => owns_prefix(ids@, owner, lookup, ids.len() as int),
-        Err(error) => exists|i:int| 0 <= i < ids.len() && owns_prefix(ids@, owner, lookup, i)
+        Err(error) => exists|i:int| 0 <= i < ids.len() && #[trigger] owns_prefix(ids@, owner, lookup, i)
             && match error {
                 OwnerFault::Unknown(id) => id == &ids@[i] && lookup.ensures((id,), None),
-                OwnerFault::Mismatch(id) => id == &ids@[i] && exists|actual:&str|
-                    #[trigger] lookup.ensures((id,), Some(actual)) && actual@ != owner@,
+                OwnerFault::Mismatch(id) => id == &ids@[i] && wrong_owner(id,owner,lookup),
             },
     },
 {
@@ -1232,12 +1632,17 @@ fn artifact_owners<'a, 'b, F>(ids: &'a [String], owner: &str, lookup: &F)
         decreases ids.len() - i,
     {
         let id = &ids[i];
+        assert(owns_prefix(ids@, owner, lookup, i as int));
         let found = lookup(id);
         assert(lookup.ensures((&ids@[i as int],), found));
         match found {
             None => return Err(OwnerFault::Unknown(id)),
             Some(actual) => {
-                if actual != owner { return Err(OwnerFault::Mismatch(id)); }
+                if actual != owner {
+                    assert(lookup.ensures((id,),Some(actual)));
+                    assert(wrong_owner(id,owner,lookup));
+                    return Err(OwnerFault::Mismatch(id));
+                }
             },
         }
         assert(owner_matches(&ids@[i as int], owner, lookup));
@@ -1990,33 +2395,6 @@ pub struct Artifact {
 }
 
 #[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Cache {
-    pub owner: String,
-    pub producer: String,
-    pub consumers: Vec<String>,
-    pub artifacts: Vec<String>,
-    pub compatibility_inputs: Vec<String>,
-    pub source_inputs: Vec<String>,
-    pub restore: Restore,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub verify_contents: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub save_on_failure: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub refresh_sources: bool,
-}
-
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Restore {
-    Exact,
-    Compatible,
-}
-
-#[cfg(not(verus_keep_ghost))]
 // verus-boundary 6832318d10d3ca721ad82e288d33b76b12f96ee03a1092d992d4234a18efcbc0 Render the failing registered_name input in the host diagnostic.
 fn name(value: &str) -> Result<(), String> {
     if !registered_name(value.as_bytes()) {
@@ -2058,97 +2436,62 @@ fn path(root: &Path, value: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e1f479a223ea0c91f9834bbacb3677e936cf35fbe800dd9c549fb305c98a5dc8 Project the registration maps, source pair insertions, input kinds and ownership facts for check_contracts, validate_declarations, command_allowed, first_bad_reference and artifact_owners.
+// verus-boundary 8df52aab6364546e458645df1e0f76dc6ef761f2300c86bcb70dd81d0a91bc71 Project ordered maps, ownership and environment lookups for registration_order, check_contracts, input_kind, cache_registration and validate_declarations. Render the original diagnostic.
 pub fn validate(c: &Config) -> Result<(), String> {
-    if let Some(error) = check_registration(
-        verified_planner::current_registration(&c.schema),
-        !c.caches.is_empty(),
-        c.require_primary_checkout,
-        c.recover_failed_restores,
-        c.recover_unconfirmed_restores,
-    ) {
-        return Err(registration_diagnostic(error, ""));
-    }
-    let consumers: BTreeSet<_> = c.caches.values().flat_map(|c| &c.consumers).collect();
-    let counts: Vec<_> = consumers
-        .iter()
-        .map(|&name| (name, c.consumer_operations.get(name).map(Vec::len)))
-        .collect();
-    if let Some(consumer) = missing_contract(&counts) {
-        return Err(format!(
-            "E_CACHE_CONSUMER: missing operation contract for {consumer}"
-        ));
-    }
-    let contracts: Vec<_> = c
-        .consumer_operations
-        .iter()
-        .map(|(consumer, sources)| {
-            let mut seen = BTreeSet::new();
-            DeclaredContract {
-                consumer,
-                referenced: consumers.contains(consumer),
-                sources: sources
-                    .iter()
-                    .map(|source| DeclaredSource {
-                        registry: &source.registry,
-                        pointer: &source.pointer,
-                        first: seen.insert((&source.registry, &source.pointer)),
-                    })
-                    .collect(),
+    let contracts = || {
+        let consumers: BTreeSet<_> = c.caches.values().flat_map(|c| &c.consumers).collect();
+        let counts: Vec<_> = consumers
+            .iter()
+            .map(|&name| (name, c.consumer_operations.get(name).map(Vec::len)))
+            .collect();
+        if let Some(consumer) = missing_contract(&counts) {
+            return Err(format!(
+                "E_CACHE_CONSUMER: missing operation contract for {consumer}"
+            ));
+        }
+        let contracts: Vec<_> = c
+            .consumer_operations
+            .iter()
+            .map(|(consumer, sources)| {
+                let mut seen = BTreeSet::new();
+                DeclaredContract {
+                    consumer,
+                    referenced: consumers.contains(consumer),
+                    sources: sources
+                        .iter()
+                        .map(|source| DeclaredSource {
+                            registry: &source.registry,
+                            pointer: &source.pointer,
+                            first: seen.insert((&source.registry, &source.pointer)),
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        check_contracts(&contracts).map_err(|error| match error {
+            ContractFault::Name(id) => format!("E_CACHE_CONFIG: invalid registered name {id:?}"),
+            ContractFault::UnusedOrEmpty(id) => {
+                format!("E_CACHE_CONSUMER: unused or empty operation contract for {id}")
+            }
+            ContractFault::Path(path) => format!("invalid relative path: {path:?}"),
+            ContractFault::Source(id) => {
+                format!("E_CACHE_CONSUMER: invalid operation source for {id}")
             }
         })
-        .collect();
-    check_contracts(&contracts).map_err(|error| match error {
-        ContractFault::Name(id) => format!("E_CACHE_CONFIG: invalid registered name {id:?}"),
-        ContractFault::UnusedOrEmpty(id) => {
-            format!("E_CACHE_CONSUMER: unused or empty operation contract for {id}")
-        }
-        ContractFault::Path(path) => format!("invalid relative path: {path:?}"),
-        ContractFault::Source(id) => format!("E_CACHE_CONSUMER: invalid operation source for {id}"),
-    })?;
-    name(&c.namespace)?;
-    if !verified_planner::restore_prefix(&c.artifact_registry, Some(".chrono-harness/")) {
-        return Err("E_CACHE_CONFIG: artifact registry must belong to host .chrono-harness".into());
-    }
-    files::relative_path(&c.artifact_registry)?;
-    let validate_input = |(id, input): &(&String, &Input)| -> Result<(), String> {
+    };
+    let validate_input = |&(id, input): &(&String, &Input)| -> Result<(), String> {
         name(id)?;
-        match input {
-            Input::JsonValue { pointer, .. } => {
-                if !verified_planner::json_pointer(pointer.as_bytes()) {
-                    return Err("E_CACHE_CONFIG: json-value requires an RFC 6901 pointer".into());
-                }
-            }
-            Input::RegisteredFiles {
-                registry,
-                node,
-                edges,
-            } => {
-                files::relative_path(registry)?;
-                if !registered_file_fields(registry, node, edges) {
-                    return Err("E_CACHE_CONFIG: registered file inputs need a host registry, node and edge kinds".into());
-                }
-                unique(edges)?;
-            }
-            Input::Command {
-                command, inherit, ..
-            } => {
-                command.validate()?;
-                if !known_selection(inherit, &|name| {
-                    retention::command_field(name.as_bytes(), true)
-                        && !command.env.contains_key(name)
-                }) {
-                    return Err("E_CACHE_CONFIG: invalid or ambiguous probe environment".into());
-                }
-            }
-            Input::Environment { name, .. } => {
-                if !retention::command_field(name.as_bytes(), true) {
-                    return Err("E_CACHE_CONFIG: invalid environment name".into());
-                }
-            }
-            Input::File { .. } | Input::Literal { .. } => {}
-        }
-        Ok(())
+        input_kind(
+            input,
+            |p| files::relative_path(p),
+            |u| unique(u),
+            |command| command.validate(),
+            |command, inherit| {
+                known_selection(inherit, &|name| {
+                    command_field(name.as_bytes(), true) && !command.env.contains_key(name)
+                })
+            },
+        )
     };
     let validate_artifact = |(id, artifact): &(&String, &Artifact)| -> Result<(), String> {
         name(id)?;
@@ -2156,65 +2499,70 @@ pub fn validate(c: &Config) -> Result<(), String> {
         files::relative_path(&artifact.path)
             .map_err(|e| format!("E_CACHE_PATH: artifact {id} must be relative to the host: {e}"))
     };
-    let validate_cache = |&(id, cache): &(&String, &Cache)| -> Result<(), String> {
-        if let Some(error) = check_cache_recovery(
-            cache.save_on_failure,
-            cache.verify_contents,
-            cache.refresh_sources,
+    let validate_cache = |&(id, cache): &(&String, &Cache)| {
+        cache_registration(
+            id,
+            cache,
             c.recover_failed_restores,
             c.recover_unconfirmed_restores,
-        ) {
-            return Err(registration_diagnostic(error, id));
-        }
-        name(id)?;
-        name(&cache.owner)?;
-        name(&cache.producer)?;
-        if let Some(error) = check_cache_inputs(
-            !cache.consumers.is_empty(),
-            !cache.artifacts.is_empty(),
-            !cache.compatibility_inputs.is_empty(),
-            !cache.source_inputs.is_empty(),
-        ) {
-            return Err(registration_diagnostic(error, id));
-        }
-        unique(&cache.consumers)?;
-        unique(&cache.artifacts)?;
-        unique(&cache.compatibility_inputs)?;
-        unique(&cache.source_inputs)?;
-        let inputs: Vec<_> = cache
-            .compatibility_inputs
-            .iter()
-            .chain(&cache.source_inputs)
-            .collect();
-        verified_planner::plan_recovery_caches(BTreeSet::new(), &inputs, &|mut seen, _, &input| {
-            let admitted = unique_known_input(c.inputs.contains_key(input), seen.insert(input));
-            let result = if admitted {
-                Ok(())
-            } else {
-                Err(format!(
-                    "E_CACHE_CONFIG: missing or repeated input {input} in {id}"
-                ))
-            };
-            (seen, result)
-        })
-        .1?;
-        artifact_owners(&cache.artifacts, &cache.owner, &|artifact| {
-            c.artifacts.get(artifact).map(|a| a.owner.as_str())
-        })
-        .map_err(|error| match error {
-            OwnerFault::Unknown(artifact) => format!("E_CACHE_CONFIG: unknown artifact {artifact}"),
-            OwnerFault::Mismatch(artifact) => {
-                format!("E_CACHE_CONFIG: artifact {artifact} owner differs from cache {id}")
-            }
-        })
+            |n| name(n),
+            |u| unique(u),
+            |compatibility, source| {
+                let inputs: Vec<_> = compatibility.iter().chain(source).collect();
+                verified_planner::plan_recovery_caches(
+                    BTreeSet::new(),
+                    &inputs,
+                    &|mut seen, _, &input| {
+                        let admitted =
+                            unique_known_input(c.inputs.contains_key(input), seen.insert(input));
+                        let result = if admitted {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "E_CACHE_CONFIG: missing or repeated input {input} in {id}"
+                            ))
+                        };
+                        (seen, result)
+                    },
+                )
+                .1
+            },
+            |ids, owner| {
+                artifact_owners(ids, owner, &|artifact| {
+                    c.artifacts.get(artifact).map(|a| a.owner.as_str())
+                })
+                .map_err(|error| match error {
+                    OwnerFault::Unknown(artifact) => {
+                        format!("E_CACHE_CONFIG: unknown artifact {artifact}")
+                    }
+                    OwnerFault::Mismatch(artifact) => {
+                        format!("E_CACHE_CONFIG: artifact {artifact} owner differs from cache {id}")
+                    }
+                })
+            },
+        )
     };
-    validate_declarations(
-        &c.inputs.iter().collect::<Vec<_>>(),
-        &c.artifacts.iter().collect::<Vec<_>>(),
-        &c.caches.iter().collect::<Vec<_>>(),
-        &|(), _, row| ((), validate_input(row)),
-        &|(), _, row| ((), validate_artifact(row)),
-        &|(), _, row| ((), validate_cache(row)),
+    registration_order(
+        verified_planner::current_registration(&c.schema),
+        !c.caches.is_empty(),
+        c.require_primary_checkout,
+        c.recover_failed_restores,
+        c.recover_unconfirmed_restores,
+        &c.namespace,
+        &c.artifact_registry,
+        contracts,
+        || {
+            validate_declarations(
+                &c.inputs.iter().collect::<Vec<_>>(),
+                &c.artifacts.iter().collect::<Vec<_>>(),
+                &c.caches.iter().collect::<Vec<_>>(),
+                &|(), _, row| ((), validate_input(row)),
+                &|(), _, row| ((), validate_artifact(row)),
+                &|(), _, row| ((), validate_cache(row)),
+            )
+        },
+        name,
+        files::relative_path,
     )
 }
 
@@ -2438,7 +2786,7 @@ fn prepare_with_inputs(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2dbcc18c4f26653c89f8628b1c5f55e88d34b4d91682aabbc8252b7beb81614f Read checkout, artifact and path facts for use_primary_checkout, admit_artifact_binding and conflicting_paths. Supply selected inputs to collect_plan_inputs, select_plan_input and key_observation and encode cache identities and compatible_keys.
+// verus-boundary c6a270553c4bd47371987084e99ebd9fbbf06bc03a1a85459c19a552735cfaaf Supply Git metadata to checkout, JSON and filesystem observations to selected_caches, binding, destination, input_paths and overlaps. Traverse rows with plan_recovery_caches and encode cache_keys, plan_fields and recovery_fields.
 fn prepare_inputs(
     root: &Path,
     c: &Config,
@@ -2449,7 +2797,7 @@ fn prepare_inputs(
     validate(c)?;
     name(consumer)?;
     let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
-    if c.require_primary_checkout {
+    checkout(c.require_primary_checkout, || {
         let git = root.join(".git");
         let metadata = fs::symlink_metadata(&git).map_err(|e| format!("E_CACHE_OWNERSHIP: {e}"))?;
         let shared = match fs::symlink_metadata(git.join("commondir")) {
@@ -2457,20 +2805,9 @@ fn prepare_inputs(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(format!("E_CACHE_OWNERSHIP: {error}")),
         };
-        if !use_primary_checkout(metadata.is_dir(), shared) {
-            return Err(
-                "E_CACHE_OWNERSHIP: this cache transport requires a primary Git checkout".into(),
-            );
-        }
-    }
-    let selected: BTreeMap<_, _> = c
-        .caches
-        .iter()
-        .filter(|(_, cache)| crate::for_consumer(&cache.consumers, consumer))
-        .collect();
-    if selected.is_empty() {
-        return Err(format!("E_CACHE_CONSUMER: no registration for {consumer}"));
-    }
+        Ok((metadata.is_dir(), shared))
+    })?;
+    let selected = selected_caches(&c.caches.iter().collect::<Vec<_>>(), consumer)?;
     let operation_contract = consumer_operations(&root, c, consumer)?;
     let registry: Value = decode(
         &fs::read(no_symlink_parents(&root, &c.artifact_registry)?).map_err(|e| e.to_string())?,
@@ -2478,56 +2815,57 @@ fn prepare_inputs(
     let registered = registry["artifacts"]
         .as_array()
         .ok_or("E_CACHE_CONFIG: artifact registry needs an artifacts array")?;
-    let mut observations: BTreeMap<String, Value> = BTreeMap::new();
-    let mut paths = BTreeSet::new();
-    let mut entries = BTreeMap::new();
-    for (id, cache) in selected {
-        let mut artifacts = BTreeMap::new();
-        let mut bindings = BTreeMap::new();
-        for artifact_id in &cache.artifacts {
-            let artifact = &c.artifacts[artifact_id];
-            let found: Vec<_> = registered
-                .iter()
-                .filter(|row| row["path"] == artifact.path)
-                .collect();
-            let binding = match found.as_slice() {
-                [row] => Some((
+    let protected = [root.join(".git"), root.join(".chrono-harness/state")];
+    let inside = |item: &PathBuf, dir: &PathBuf| item.starts_with(dir);
+    let select_artifact = |paths: &mut Vec<PathBuf>, artifact_id: &String| {
+        let (id, artifact) = c
+            .artifacts
+            .get_key_value(artifact_id)
+            .expect("validated artifact");
+        let matched: Vec<_> = registered
+            .iter()
+            .filter(|row| row["path"] == artifact.path)
+            .map(|row| {
+                (
+                    row,
                     row["owner"] == artifact.owner,
-                    row["tracked"] == false,
+                    row["tracked"].as_bool(),
                     row["kind"] == "execution-evidence",
-                )),
-                _ => None,
-            };
-            if !admit_artifact_binding(binding) {
-                return Err(format!(
-                    "E_CACHE_ARTIFACT: {artifact_id} requires one matching untracked, nonevidence artifact registration"
-                ));
-            }
-            bindings.insert(artifact_id, found[0]);
-            let absolute = path(&root, &artifact.path)?;
-            if !absolute.starts_with(&root) {
-                return Err("E_CACHE_PATH: host artifact escaped its root".into());
-            }
-            for protected in [root.join(".git"), root.join(".chrono-harness/state")] {
-                if conflicting_paths(
-                    absolute.starts_with(&protected),
-                    protected.starts_with(&absolute),
-                ) {
-                    return Err(
-                        "E_CACHE_PATH: Git metadata and execution state cannot be cached".into(),
-                    );
-                }
-            }
-            if paths.iter().any(|p: &PathBuf| {
-                conflicting_paths(p.starts_with(&absolute), absolute.starts_with(p))
-            }) {
-                return Err("E_CACHE_PATH: selected cache artifacts overlap".into());
-            }
-            paths.insert(absolute);
-            artifacts.insert(artifact_id, artifact);
-        }
+                )
+            })
+            .collect();
+        let found = binding(&matched).ok_or_else(|| format!(
+            "E_CACHE_ARTIFACT: {artifact_id} requires one matching untracked, nonevidence artifact registration"
+        ))?;
+        let absolute = path(&root, &artifact.path)?;
+        destination(
+            absolute.starts_with(&root),
+            || overlaps(&absolute, &protected, true, inside),
+            || overlaps(&absolute, paths, true, inside),
+        )?;
+        paths.push(absolute);
+        Ok::<_, String>((id, artifact, found))
+    };
+
+    let prepare_cache = |paths: Vec<PathBuf>,
+                         observations: &mut BTreeMap<String, Value>,
+                         id: &String,
+                         cache: &Cache| {
+        let ((paths, artifacts, bindings), status) = plan_recovery_caches(
+            (paths, BTreeMap::new(), BTreeMap::new()),
+            &cache.artifacts,
+            &|(mut paths, mut artifacts, mut bindings), _, artifact_id| {
+                let result =
+                    select_artifact(&mut paths, artifact_id).map(|(id, artifact, found)| {
+                        artifacts.insert(id, artifact);
+                        bindings.insert(id, found);
+                    });
+                ((paths, artifacts, bindings), result)
+            },
+        );
+        status?;
         let (next, checked) = collect_plan_inputs(
-            observations,
+            std::mem::take(observations),
             &cache.compatibility_inputs,
             &cache.source_inputs,
             &|seen, id| seen.contains_key(id),
@@ -2550,7 +2888,7 @@ fn prepare_inputs(
             },
         );
         checked?;
-        observations = next;
+        *observations = next;
         let values = |ids: &[String]| -> BTreeMap<_, _> {
             ids.iter()
                 .map(|id| {
@@ -2565,92 +2903,127 @@ fn prepare_inputs(
                 })
                 .collect()
         };
-        let mut identity = json!({"schema":c.schema,"namespace":c.namespace,"cache":id,
-            "owner":cache.owner,"producer":cache.producer,
-            "restore":cache.restore,"artifacts":artifacts,
-            "artifact_registry":c.artifact_registry,"artifact_bindings":bindings,
-            "inputs":values(&cache.compatibility_inputs)});
-        if cache.verify_contents {
-            identity["content_verification"] = json!(content::METHOD);
-        }
-        if cache.refresh_sources {
-            identity["source_freshness"] = json!(freshness::METHOD);
-        }
-        let compatibility = digest(&identity)?;
-        let source = digest(&values(&cache.source_inputs))?;
-        let prefix = format!("chrono-v2-{compatibility}-");
-        entries.insert(
-            id,
-            json!({"owner":cache.owner,"producer":cache.producer,
-            "artifacts":artifacts,"key":format!("{prefix}{source}"),
-            "restore_keys":compatible_keys(prefix, cache.restore == Restore::Compatible),
-            "handling":"registered-build-required","status":"prepared-unrestored"}),
-        );
-        if cache.verify_contents {
-            entries.get_mut(id).unwrap()["content_verification"] = json!(content::METHOD);
-        }
-        if cache.save_on_failure {
-            entries.get_mut(id).unwrap()["save_on_failure"] = json!(true);
-        }
-        if cache.refresh_sources {
-            entries.get_mut(id).unwrap()["source_freshness"] = json!(freshness::METHOD);
-        }
-    }
-    for source in &c.consumer_operations[consumer] {
+        let fields = |value, entry| {
+            plan_fields(
+                cache,
+                value,
+                entry,
+                |mut v: Value| {
+                    v["content_verification"] = json!(content::METHOD);
+                    v
+                },
+                |mut v| {
+                    v["save_on_failure"] = json!(true);
+                    v
+                },
+                |mut v| {
+                    v["source_freshness"] = json!(freshness::METHOD);
+                    v
+                },
+            )
+        };
+        let (key, restore_keys) = cache_keys(
+            cache,
+            |ids| {
+                let identity = json!({"schema":c.schema,"namespace":c.namespace,"cache":id,
+                    "owner":cache.owner,"producer":cache.producer,
+                    "restore":cache.restore,"artifacts":artifacts,
+                    "artifact_registry":c.artifact_registry,"artifact_bindings":bindings,
+                    "inputs":values(ids)});
+                digest(&fields(identity, false))
+            },
+            |ids| digest(&values(ids)),
+        )?;
+        let entry = json!({"owner":cache.owner,"producer":cache.producer,
+            "artifacts":artifacts,"key":key,"restore_keys":restore_keys,
+            "handling":"registered-build-required","status":"prepared-unrestored"});
+        Ok::<_, String>((paths, fields(entry, true)))
+    };
+    let ((paths, observations, entries), prepared) = plan_recovery_caches(
+        (Vec::new(), BTreeMap::new(), BTreeMap::new()),
+        &selected,
+        &|(mut paths, mut observations, mut entries), _, &(id, cache)| {
+            let result = prepare_cache(std::mem::take(&mut paths), &mut observations, id, cache)
+                .map(|(next, entry)| {
+                    paths = next;
+                    entries.insert(id, entry);
+                });
+            ((paths, observations, entries), result)
+        },
+    );
+    prepared?;
+
+    let check_registry = |source: &OperationSource| {
         let input = no_symlink_parents(&root, &source.registry)?;
-        if paths.iter().any(|artifact| input.starts_with(artifact)) {
+        if overlaps(&input, &paths, false, inside) {
             return Err(format!(
                 "E_CACHE_PATH: consumer registry {} is inside a selected cache artifact",
                 source.registry
             ));
         }
-    }
-    for id in observations.keys() {
-        let mut inputs = Vec::new();
-        if let Input::File { path: input, .. } | Input::JsonValue { path: input, .. } =
-            &c.inputs[id]
-        {
-            inputs.push(path(&root, input)?);
-        }
-        if matches!(c.inputs[id], Input::Command { .. }) {
-            for value in [
-                &observations[id]["observation"]["executable"],
-                &observations[id]["observation"]["file"]["path"],
-            ] {
-                if let Some(value) = value.as_str() {
-                    inputs.push(fs::canonicalize(value).map_err(|e| e.to_string())?);
-                }
-            }
-        }
-        if matches!(c.inputs[id], Input::RegisteredFiles { .. }) {
-            for name in observations[id]["observation"]["files"]
-                .as_object()
-                .ok_or("E_CACHE_INPUT: file observations")?
-                .keys()
-            {
-                inputs.push(path(&root, name)?);
-            }
-        }
-        for input in inputs {
-            if paths.iter().any(|artifact| input.starts_with(artifact)) {
-                return Err(format!(
+        Ok(())
+    };
+    plan_recovery_caches((), &c.consumer_operations[consumer], &|(), _, source| {
+        ((), check_registry(source))
+    })
+    .1?;
+    let check_input = |id: &String| {
+        let observation = &observations[id]["observation"];
+        let inputs = input_paths(
+            &c.inputs[id],
+            |name| path(&root, name),
+            || {
+                [&observation["executable"], &observation["file"]["path"]]
+                    .into_iter()
+                    .filter_map(Value::as_str)
+                    .map(|p| fs::canonicalize(p).map_err(|e| e.to_string()))
+                    .collect()
+            },
+            || {
+                observation["files"]
+                    .as_object()
+                    .ok_or("E_CACHE_INPUT: file observations")?
+                    .keys()
+                    .map(|name| path(&root, name))
+                    .collect()
+            },
+        )?;
+        plan_recovery_caches((), &inputs, &|(), _, input| {
+            let result = if overlaps(input, &paths, false, inside) {
+                Err(format!(
                     "E_CACHE_PATH: registered input {id} is inside a selected cache artifact"
-                ));
-            }
-        }
-    }
-    let mut plan = json!({"schema":"chrono-cache-plan/v2",
+                ))
+            } else {
+                Ok(())
+            };
+            ((), result)
+        })
+        .1
+    };
+    plan_recovery_caches(
+        (),
+        &observations.keys().collect::<Vec<_>>(),
+        &|(), _, id| ((), check_input(id)),
+    )
+    .1?;
+    let plan = json!({"schema":"chrono-cache-plan/v2",
         "consumer":consumer,"caches":entries,"inputs":observations,
         "input_completeness_proven":false,"execution":"not-started",
         "planner":current_executable_identity()?,"consumer_operations":operation_contract});
-    if c.recover_failed_restores {
-        plan["recovery"] = json!({"method":"discard-failed-host-restores","host_root":root,
-            "registration_sha256":digest(c)?});
-        if c.recover_unconfirmed_restores {
+    recovery_fields(
+        plan,
+        c.recover_failed_restores,
+        c.recover_unconfirmed_restores,
+        |mut plan| {
+            plan["recovery"] = json!({"method":"discard-failed-host-restores","host_root":root,
+                "registration_sha256":digest(c)?});
+            Ok(plan)
+        },
+        |mut plan| {
             plan["recovery"]["unconfirmed"] = json!(true);
-        }
-    }
-    Ok(plan)
+            plan
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
