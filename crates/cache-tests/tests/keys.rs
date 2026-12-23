@@ -1025,7 +1025,7 @@ fn cli_observes_only_explicit_child_environment_without_exposing_values() {
     let path = root.path().join(".chrono-harness/cache.json");
     fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
     let binary = Path::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"));
-    let run = |value: Option<&str>| {
+    let run = |value: Option<&std::ffi::OsStr>| {
         let mut command = Command::new(&binary);
         command.args([
             "plan",
@@ -1045,7 +1045,7 @@ fn cli_observes_only_explicit_child_environment_without_exposing_values() {
     let missing = run(None);
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("E_CACHE_INPUT"));
-    let first = run(Some("first-private-value"));
+    let first = run(Some("first-private-value".as_ref()));
     assert!(
         first.status.success(),
         "{}",
@@ -1056,13 +1056,45 @@ fn cli_observes_only_explicit_child_environment_without_exposing_values() {
     assert_eq!(first["schema"], "chrono-cache-plan/v2");
     assert_eq!(first["consumer"], "check.one");
     assert_eq!(first["execution"], "not-started");
-    let next = run(Some("second-private-value"));
+    let next = run(Some("second-private-value".as_ref()));
     assert!(next.status.success());
     let next: Value = serde_json::from_slice(&next.stdout).unwrap();
     assert_ne!(
         first["caches"]["project"]["restore_keys"],
         next["caches"]["project"]["restore_keys"]
     );
+    assert_eq!(
+        first["inputs"]["profile"]["observation"],
+        json!({"presence":"present",
+            "sha256":hex::encode(Sha256::digest(b"first-private-value")),
+            "length":b"first-private-value".len()})
+    );
+    config["inputs"]["profile"]["presence"] = json!("absent");
+    fs::write(
+        root.path().join(".chrono-harness/cache.json"),
+        config.to_string(),
+    )
+    .unwrap();
+    let absent = run(None);
+    assert!(absent.status.success(), "{absent:?}");
+    let absent: Value = serde_json::from_slice(&absent.stdout).unwrap();
+    assert_eq!(
+        absent["inputs"]["profile"]["observation"],
+        json!({"presence":"absent"})
+    );
+    use std::os::unix::ffi::OsStrExt;
+    for (bytes, reason) in [
+        (b"".as_slice(), "expected absent variable"),
+        (b"\xff".as_slice(), "non-UTF8 variable"),
+    ] {
+        let failure = run(Some(std::ffi::OsStr::from_bytes(bytes)));
+        assert_eq!(failure.status.code(), Some(2));
+        assert!(failure.stdout.is_empty());
+        assert_eq!(
+            failure.stderr,
+            format!("E_CACHE_INPUT: {reason} CHRONO_CACHE_TEST_PROFILE\n").as_bytes()
+        );
+    }
 }
 
 #[test]
@@ -1625,6 +1657,136 @@ fn failed_and_bounded_probes_retain_original_results_and_stop_planning() {
             assert_eq!(evidence["failure"], expected, "{evidence}");
         }
     }
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn registered_closure_is_minimal_order_independent_and_retains_cycle_edges() {
+    let (host, mut config) = fixture();
+    let root = host.path();
+    config["inputs"]["source"] = json!({"kind":"registered-files",
+        "registry":".chrono-harness/FILEMAP.json","node":"app","edges":["compile","build"]});
+    let mut registry = json!({"schema_version":2,"project_edges":[
+        {"from":"leaf","kind":"build","to":"mid"},
+        {"from":"mid","kind":"compile","to":"leaf"},
+        {"from":"mid","kind":"compile","to":"app"},
+        {"from":"mid","kind":"compile","to":"app"},
+        {"from":"app","kind":"compile","to":"app"},
+        {"from":"other","kind":"test","to":"leaf"},
+        {"from":"other","kind":"compile","to":"other"},
+        {"from":"app","kind":"compile","to":"downstream"}],
+        "files":[
+            {"edges":[{"kind":"compile","to":"other"},{"to":"app"},{"kind":"compile"}]},
+            {"path":"missing","edges":[{"kind":"compile","to":"downstream"}]},
+            {"path":"source","edges":[{"kind":"build","to":"leaf"},{"kind":"test","to":"app"},
+                {"kind":"compile","to":"app"},{"kind":"build","to":"leaf"}]},
+            {"path":"leaf.rs","edges":[{"kind":"compile","to":"leaf"}]}]});
+    fs::write(root.join("leaf.rs"), b"one").unwrap();
+    let read = |registry: &Value| {
+        fs::write(
+            root.join(".chrono-harness/FILEMAP.json"),
+            serde_json::to_vec(registry).unwrap(),
+        )
+        .unwrap();
+        plan(root, &config, "check.one").unwrap()
+    };
+    let first = read(&registry);
+    assert_eq!(
+        first["inputs"]["source"]["observation"],
+        json!({
+            "nodes":["app","leaf","mid"],
+            "edges":[["app","compile","app"],["leaf","build","mid"],
+                     ["mid","compile","app"],["mid","compile","leaf"]],
+            "files":{
+                "source":{"sha256":hex::encode(Sha256::digest(b"source-one")),"length":10,
+                    "edges":[["build","leaf"],["compile","app"]]},
+                "leaf.rs":{"sha256":hex::encode(Sha256::digest(b"one")),"length":3,
+                    "edges":[["compile","leaf"]]}
+            }
+        })
+    );
+    registry["project_edges"].as_array_mut().unwrap().reverse();
+    registry["files"].as_array_mut().unwrap().reverse();
+    assert_eq!(first, read(&registry));
+    fs::write(root.join("leaf.rs"), b"two").unwrap();
+    let changed = read(&registry);
+    let cache = &first["caches"]["project"];
+    assert_eq!(
+        cache["restore_keys"],
+        changed["caches"]["project"]["restore_keys"]
+    );
+    assert_ne!(cache["key"], changed["caches"]["project"]["key"]);
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn registered_inputs_preserve_first_fault_and_reject_duplicates_and_empty_membership() {
+    let (host, mut config) = fixture();
+    let root = host.path();
+    config["inputs"]["source"] = json!({"kind":"registered-files",
+        "registry":".chrono-harness/FILEMAP.json","node":"app","edges":["compile"]});
+    let reject = |registry: Value, reason: &str| {
+        fs::write(
+            root.join(".chrono-harness/FILEMAP.json"),
+            serde_json::to_vec(&registry).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            plan(root, &config, "check.one").unwrap_err(),
+            format!("E_CACHE_INPUT: {reason}")
+        );
+    };
+    reject(
+        json!({"schema_version":1}),
+        "registered files require FILEMAP v2",
+    );
+    reject(json!({"schema_version":2}), "project edges missing");
+    for (invalid, reason) in [
+        (json!({}), "edge kind"),
+        (json!({"kind":"excluded"}), "edge source"),
+        (json!({"kind":"compile","from":"leaf"}), "edge destination"),
+    ] {
+        reject(
+            json!({"schema_version":2,"project_edges":[invalid,{}]}),
+            reason,
+        );
+    }
+    reject(
+        json!({"schema_version":2,"project_edges":[]}),
+        "files missing",
+    );
+    let link = json!({"kind":"compile","to":"app"});
+    let row = json!({"path":"source","edges":[link]});
+    for (files, reason) in [
+        (json!([]), "no registered files for app"),
+        (
+            json!([{"edges":[{"kind":"compile","to":"other"}]}]),
+            "no registered files for app",
+        ),
+        (json!([{}, row]), "file edges missing"),
+        (json!([{"edges":[link]},{}]), "file path"),
+        (json!([row, row, {}]), "duplicate selected file"),
+    ] {
+        reject(
+            json!({"schema_version":2,"project_edges":[],"files":files}),
+            reason,
+        );
+    }
+    fs::create_dir_all(root.join("out/project")).unwrap();
+    fs::write(root.join("out/project/member"), b"input").unwrap();
+    fs::write(
+        root.join(".chrono-harness/FILEMAP.json"),
+        serde_json::to_vec(&json!({
+            "schema_version":2,"project_edges":[],
+            "files":[{"path":"out/project/member","edges":[link]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        plan(root, &config, "check.one").unwrap_err(),
+        "E_CACHE_PATH: registered input source is inside a selected cache artifact"
+    );
 }
 
 #[test]
