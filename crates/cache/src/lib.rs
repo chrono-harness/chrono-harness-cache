@@ -103,6 +103,356 @@ pub fn selected_edge(kinds: &[String], kind: Option<&str>, reached: bool) -> (fo
     reached && matches!(kind,Some(k) if for_consumer(kinds,k))
 }
 
+fn project_rows<T>(v2: bool, rows: Option<T>) -> (out: Result<T, &'static str>)
+    ensures out == if !v2 { Err("E_CACHE_INPUT: registered files require FILEMAP v2") }
+        else { match rows { Some(r) => Ok(r), None => Err("E_CACHE_INPUT: project edges missing") } },
+{
+    if !v2 { return Err("E_CACHE_INPUT: registered files require FILEMAP v2"); }
+    rows.ok_or("E_CACHE_INPUT: project edges missing")
+}
+
+type ProjectEdge<'a> = (&'a str, &'a str, &'a str);
+
+fn project_edge<'a>(kind: Option<&'a str>, from: Option<&'a str>, to: Option<&'a str>)
+    -> (out: Result<ProjectEdge<'a>, &'static str>)
+    ensures out == match (kind, from, to) {
+        (None, _, _) => Err("E_CACHE_INPUT: edge kind"),
+        (_, None, _) => Err("E_CACHE_INPUT: edge source"),
+        (_, _, None) => Err("E_CACHE_INPUT: edge destination"),
+        (Some(k), Some(f), Some(t)) => Ok((f, k, t)),
+    },
+{
+    let k = kind.ok_or("E_CACHE_INPUT: edge kind")?;
+    let f = from.ok_or("E_CACHE_INPUT: edge source")?;
+    let t = to.ok_or("E_CACHE_INPUT: edge destination")?;
+    Ok((f, k, t))
+}
+
+spec fn follows(edge: ProjectEdge, kinds: Seq<String>, nodes: Set<Seq<char>>) -> bool {
+    nodes.contains(edge.2@) && exists|i:int| 0 <= i < kinds.len() && kinds[i]@ == edge.1@
+}
+
+spec fn closed(root: Seq<char>, edges: Seq<ProjectEdge>, kinds: Seq<String>,
+    nodes: Set<Seq<char>>) -> bool
+{
+    nodes.contains(root) && forall|i:int| 0 <= i < edges.len()
+        && follows(#[trigger] edges[i], kinds, nodes) ==> nodes.contains(edges[i].0@)
+}
+
+spec fn minimal(root: Seq<char>, edges: Seq<ProjectEdge>, kinds: Seq<String>,
+    nodes: Set<Seq<char>>) -> bool
+{
+    forall|other:Set<Seq<char>>| #[trigger] closed(root, edges, kinds, other)
+        ==> nodes.subset_of(other)
+}
+
+fn follow(edge: ProjectEdge, kinds: &[String], nodes: &StringHashSet) -> (yes: bool)
+    requires nodes.well_formed(),
+    ensures yes == follows(edge, kinds@, nodes@),
+{
+    selected_edge(kinds, Some(edge.1), nodes.contains(edge.2))
+}
+
+/// The start-of-pass nodes must all be expanded, even for reverse-ordered
+/// declarations. Every addition is forced in any closed set containing root.
+fn registered_nodes(root: &str, edges: &[ProjectEdge], kinds: &[String])
+    -> (out: StringHashSet)
+    ensures out.well_formed(), closed(root@, edges@, kinds@, out@),
+        minimal(root@, edges@, kinds@, out@),
+{
+    let mut nodes = StringHashSet::new();
+    nodes.insert(root.to_string());
+    assert(minimal(root@, edges@, kinds@, nodes@));
+    loop
+        invariant nodes.well_formed(), nodes@.contains(root@),
+            minimal(root@, edges@, kinds@, nodes@),
+        decreases usize::MAX - nodes@.len(),
+    {
+        let before = nodes.len();
+        let ghost start = nodes@;
+        let mut i = 0usize;
+        while i < edges.len()
+            invariant i <= edges.len(), nodes.well_formed(),
+                start.subset_of(nodes@), minimal(root@, edges@, kinds@, nodes@),
+                forall|j:int| 0 <= j < i && follows(#[trigger] edges@[j], kinds@, start)
+                    ==> nodes@.contains(edges@[j].0@),
+            decreases edges.len() - i,
+        {
+            let edge = edges[i];
+            if follow(edge, kinds, &nodes) {
+                let ghost previous = nodes@;
+                if !nodes.contains(edge.0) {
+                    nodes.insert(edge.0.to_string());
+                }
+                assert forall|other:Set<Seq<char>>| #[trigger] closed(root@, edges@, kinds@, other)
+                    implies nodes@.subset_of(other) by {
+                    assert(previous.subset_of(other));
+                    assert(follows(edges@[i as int], kinds@, other));
+                    assert(other.contains(edge.0@));
+                }
+            }
+            i += 1;
+        }
+        proof { vstd::set_lib::lemma_len_subset(start, nodes@); }
+        if before == nodes.len() {
+            proof { vstd::set_lib::lemma_subset_equality(start, nodes@); }
+            assert(closed(root@, edges@, kinds@, nodes@));
+            return nodes;
+        }
+    }
+}
+
+fn file_edge<'a>(kind: Option<&'a str>, to: Option<&'a str>, kinds: &[String],
+    nodes: &StringHashSet) -> (out: Option<(&'a str, &'a str)>)
+    requires nodes.well_formed(),
+    ensures out == match (kind, to) {
+        (Some(k), Some(t)) if nodes@.contains(t@)
+            && (exists|i:int| 0 <= i < kinds.len() && kinds@[i]@ == k@) => Some((k,t)),
+        _ => None,
+    },
+{
+    match (kind, to) {
+        (Some(k), Some(t)) if selected_edge(kinds, Some(k), nodes.contains(t)) => Some((k,t)),
+        _ => None,
+    }
+}
+
+/// An unselected row does not require a path. For selected rows retain
+/// the first IO error before diagnosing a duplicate observation.
+fn record_file<S, T, F>(files: S, selected: Option<usize>, path: Option<&str>, read: F)
+    -> (out: (S, Result<(), String>))
+    where F: FnOnce(S, &str) -> (S, Result<Option<T>, String>),
+    requires forall|p:&str| read.requires((files,p)),
+    ensures if selected.is_none() {
+        out.0 == files && (out.1 matches Err(e) && e@ == "E_CACHE_INPUT: file edges missing"@)
+    } else if selected == Some(0) { out == (files, Ok::<(),String>(())) }
+        else { match path {
+            None => out.0 == files && (out.1 matches Err(e) && e@ == "E_CACHE_INPUT: file path"@),
+            Some(p) => exists|result:Result<Option<T>,String>| #[trigger] read.ensures((files,p),(out.0,result))
+                && match result {
+                    Err(e) => out.1 == Err::<(),String>(e),
+                    Ok(None) => out.1.is_ok(),
+                    Ok(Some(_)) => out.1 matches Err(e) && e@ == "E_CACHE_INPUT: duplicate selected file"@,
+                },
+        } },
+{
+    let Some(count) = selected else { return (files, Err("E_CACHE_INPUT: file edges missing".to_string())); };
+    if count == 0 { return (files, Ok(())); }
+    let Some(name) = path else { return (files, Err("E_CACHE_INPUT: file path".to_string())); };
+    let ghost initial = files;
+    let (files, result) = read(files, name);
+    let ghost reply = result;
+    let status = match result {
+        Err(error) => Err(error),
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err("E_CACHE_INPUT: duplicate selected file".to_string()),
+    };
+    let out = (files, status);
+    assert(read.ensures((initial,name),(out.0,reply)));
+    out
+}
+
+fn finish_files(status: Result<(),String>, empty: bool, node: &str) -> (out: Result<(),String>)
+    ensures match status {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(()) if empty => out matches Err(e) && e@ == "E_CACHE_INPUT: no registered files for "@ + node@,
+        Ok(()) => out.is_ok(),
+    },
+{
+    status?;
+    if empty {
+        return Err("E_CACHE_INPUT: no registered files for ".to_string().concat(node));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename = "Input", tag = "kind", rename_all = "kebab-case", deny_unknown_fields))]
+pub enum InputDeclaration<V,C,R> {
+    File {
+        path: String,
+        presence: Presence,
+    },
+    JsonValue {
+        path: String,
+        pointer: String,
+    },
+    Environment {
+        name: String,
+        presence: Presence,
+    },
+    Literal {
+        value: V,
+    },
+    Command {
+        command: C,
+        inherit: Vec<String>,
+        result: R,
+    },
+    RegisteredFiles {
+        registry: String,
+        node: String,
+        edges: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case"))]
+pub enum Presence {
+    Present,
+    Absent,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(untagged))]
+enum Reading<V> {
+    Plain { observation: V },
+    Projected { observation: V, source_file: V },
+    Probe { observation: V, original: V },
+}
+
+spec fn plain<V>(value: Result<V,String>) -> Result<Reading<V>,String> {
+    match value {
+        Ok(observation) => Ok(Reading::Plain { observation }),
+        Err(e) => Err(e),
+    }
+}
+
+spec fn with_evidence<V>(value: Result<(V,V),String>, probe: bool) -> Result<Reading<V>,String> {
+    match value {
+        Ok((observation, side)) => if probe {
+            Ok(Reading::Probe { observation, original: side })
+        } else { Ok(Reading::Projected { observation, source_file: side }) },
+        Err(e) => Err(e),
+    }
+}
+
+fn plain_reading<V>(value: Result<V,String>) -> (out: Result<Reading<V>,String>)
+    ensures out == plain(value),
+{
+    Ok(Reading::Plain { observation: value? })
+}
+
+/// The deserialized declaration selects the reader. Opaque JSON, command
+/// and result types are supplied by the native host.
+fn read_input<V,C,R,F,J,E,L,P,G>(input: &InputDeclaration<V,C,R>,
+    file: F, json: J, env: E, literal: L, probe: P, registered: G) -> (out: Result<Reading<V>,String>)
+    where F: FnOnce(&String,bool) -> Result<V,String>, J: FnOnce(&String,&String) -> Result<(V,V),String>,
+        E: FnOnce(&String,bool) -> Result<V,String>, L: FnOnce(&V) -> Result<V,String>,
+        P: FnOnce(&C,&Vec<String>,&R) -> Result<(V,V),String>, G: FnOnce(&String,&String,&Vec<String>) -> Result<V,String>,
+    requires
+        forall|s:&String, b:bool| file.requires((s,b)) && env.requires((s,b)),
+        forall|s:&String,t:&String| json.requires((s,t)), forall|v:&V| literal.requires((v,)),
+        forall|c:&C,i:&Vec<String>,r:&R| probe.requires((c,i,r)),
+        forall|s:&String,n:&String,k:&Vec<String>| registered.requires((s,n,k)),
+    ensures match input {
+        InputDeclaration::File { path, presence } => {
+            let present = *presence == Presence::Present;
+            exists|r:Result<V,String>| #[trigger] file.ensures((path, present), r)
+                && out == plain(r)
+        },
+        InputDeclaration::JsonValue { path, pointer } =>
+            exists|r:Result<(V,V),String>| #[trigger] json.ensures((path,pointer),r)
+                && out == with_evidence(r,false),
+        InputDeclaration::Environment { name, presence } => {
+            let present = *presence == Presence::Present;
+            exists|r:Result<V,String>| #[trigger] env.ensures((name, present), r)
+                && out == plain(r)
+        },
+        InputDeclaration::Literal { value } =>
+            exists|r:Result<V,String>| #[trigger] literal.ensures((value,),r) && out == plain(r),
+        InputDeclaration::Command { command, inherit, result } =>
+            exists|r:Result<(V,V),String>| #[trigger] probe.ensures((command,inherit,result),r)
+                && out == with_evidence(r,true),
+        InputDeclaration::RegisteredFiles { registry,node,edges } =>
+            exists|r:Result<V,String>| #[trigger] registered.ensures((registry,node,edges),r)
+                && out == plain(r),
+    },
+{
+    match input {
+        InputDeclaration::File { path, presence } =>
+            plain_reading(file(path, matches!(presence, Presence::Present))),
+        InputDeclaration::JsonValue { path, pointer } => {
+            let read = json(path,pointer);
+            assert(json.ensures((path,pointer),read));
+            let (observation,source_file) = read?;
+            Ok(Reading::Projected { observation, source_file })
+        },
+        InputDeclaration::Environment { name, presence } =>
+            plain_reading(env(name, matches!(presence, Presence::Present))),
+        InputDeclaration::Literal { value } => plain_reading(literal(value)),
+        InputDeclaration::Command { command,inherit,result } => {
+            let read = probe(command,inherit,result);
+            assert(probe.ensures((command,inherit,result),read));
+            let (observation,original) = read?;
+            Ok(Reading::Probe { observation, original })
+        },
+        InputDeclaration::RegisteredFiles { registry,node,edges } =>
+            plain_reading(registered(registry,node,edges)),
+    }
+}
+
+/// JSON null is a selected value. Only absence of the pointer is an error.
+fn selected_json<T,F: FnOnce(&str) -> Option<T>>(path: &str, pointer: &str, select: F)
+    -> (out: Result<T,String>)
+    requires select.requires((pointer,)),
+    ensures exists|v:Option<T>| #[trigger] select.ensures((pointer,),v) && match v {
+        Some(value) => out == Ok::<T,String>(value),
+        None => out matches Err(e) && e@ == "E_CACHE_INPUT: missing JSON value "@ + path@ + "#"@ + pointer@,
+    },
+{
+    let v = select(pointer);
+    assert(select.ensures((pointer,), v));
+    match v {
+        Some(value) => Ok(value),
+        None => Err("E_CACHE_INPUT: missing JSON value ".to_string().concat(path).concat("#").concat(pointer)),
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(tag = "presence", rename_all = "lowercase"))]
+enum ObservedBytes {
+    Absent,
+    Present { sha256: String, length: u64 },
+}
+
+/// A missing optional input is recorded without asking for a digest.
+/// A failed identity check must still stop planning.
+fn observed_bytes<T,F: FnOnce(T) -> Result<(String,u64),String>>(
+    checked: Result<Option<T>,String>, identity: F,
+) -> (out: Result<ObservedBytes,String>)
+    requires forall|v:T| identity.requires((v,)),
+    ensures match checked {
+        Err(e) => out == Err::<ObservedBytes,String>(e),
+        Ok(None) => out == Ok::<ObservedBytes,String>(ObservedBytes::Absent),
+        Ok(Some(v)) => exists|r:Result<(String,u64),String>| #[trigger] identity.ensures((v,),r)
+            && match r {
+                Err(e) => out == Err::<ObservedBytes,String>(e),
+                Ok((sha256,length)) => out == Ok::<ObservedBytes,String>(ObservedBytes::Present {sha256,length}),
+            },
+    },
+{
+    let Some(v) = checked? else { return Ok(ObservedBytes::Absent); };
+    let result = identity(v);
+    assert(identity.ensures((v,),result));
+    let (sha256,length) = result?;
+    Ok(ObservedBytes::Present {sha256,length})
+}
+
+/// Whole-file and command provenance stay in the receipt. Neither belongs
+/// to the key, including on replay of previously observed inputs.
+fn key_observation<T,F: Fn(T,&'static str) -> T>(value: T, omit: F) -> (out: T)
+    requires forall|v:T,k:&'static str| omit.requires((v,k)),
+    ensures exists|projected:T| #[trigger] omit.ensures((value,"original"),projected)
+        && omit.ensures((projected,"source_file"),out),
+{
+    let projected = omit(value, "original");
+    assert(omit.ensures((value,"original"),projected));
+    omit(projected, "source_file")
+}
+
 pub open spec fn known_option(key: Seq<char>, seal: bool) -> bool {
     (key == "--host-root"@ || key == "--config"@
         || key == "--github-output"@ || (if seal {
@@ -1629,43 +1979,7 @@ pub struct OperationSource {
 }
 
 #[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Input {
-    File {
-        path: String,
-        presence: Presence,
-    },
-    JsonValue {
-        path: String,
-        pointer: String,
-    },
-    Environment {
-        name: String,
-        presence: Presence,
-    },
-    Literal {
-        value: Value,
-    },
-    Command {
-        command: retention::CommandSpec,
-        inherit: Vec<String>,
-        result: probe::ResultKind,
-    },
-    RegisteredFiles {
-        registry: String,
-        node: String,
-        edges: Vec<String>,
-    },
-}
-
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Presence {
-    Present,
-    Absent,
-}
+pub type Input = InputDeclaration<Value, retention::CommandSpec, probe::ResultKind>;
 
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1975,44 +2289,22 @@ fn consumer_operations(root: &Path, c: &Config, consumer: &str) -> Result<Value,
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6d798832bc5118daf9bd3a0565ba3c47f9a2fca3bb3a9d42dc0087c3eea142f4 Supply file and environment observations to input_presence and a native owner to observe_command. Resolve registered files and JSON pointers and encode their provenance.
+// verus-boundary fda72e01b5b93ebd91f24958ee01550b7d1b43f8e5ef72dbe2a0a36c893719cd Supply file, environment, JSON and command observations to read_input and serialize the value and provenance.
 fn observe(
     root: &Path,
     input: &Input,
     attempt: Option<&attempt::Attempt>,
     input_id: &str,
 ) -> Result<Value, String> {
-    if let Input::JsonValue {
-        path: value,
-        pointer,
-    } = input
-    {
-        let raw =
-            fs::read(path(root, value)?).map_err(|e| format!("E_CACHE_INPUT: {value}: {e}"))?;
-        let document: Value = decode(&raw)?;
-        let selected = document
-            .pointer(pointer)
-            .ok_or_else(|| format!("E_CACHE_INPUT: missing JSON value {value}#{pointer}"))?;
-        return Ok(json!({"declaration":input,
-            "observation":{"sha256":digest(selected)?},
-            "source_file":{"sha256":sha256(&raw),"length":raw.len()}}));
+    #[derive(Serialize)]
+    struct Receipt<'a> {
+        declaration: &'a Input,
+        #[serde(flatten)]
+        reading: Reading<Value>,
     }
-    if let Input::Command {
-        command,
-        inherit,
-        result,
-    } = input
-    {
-        let (observation, original) = observe_command(attempt, |owner| {
-            probe::observe(root, command, inherit, result, owner, input_id)
-        })?;
-        return Ok(json!({"declaration":input,"observation":observation,"original":original}));
-    }
-    let observation = match input {
-        Input::File {
-            path: value,
-            presence,
-        } => {
+    let reading = read_input(
+        input,
+        |value, present| {
             let file = path(root, value)?;
             let metadata = fs::symlink_metadata(&file).map_err(|e| {
                 (
@@ -2020,17 +2312,20 @@ fn observe(
                     format!("E_CACHE_INPUT: {value}: {e}"),
                 )
             });
-            match input_presence(*presence == Presence::Present, metadata, || {
+            let checked = input_presence(present, metadata, || {
                 format!("E_CACHE_INPUT: expected absent file {value}")
-            })? {
-                None => json!({"presence":"absent"}),
-                Some(_) => {
-                    let (digest, length) = file_identity(&file)?;
-                    json!({"presence":"present","sha256":digest,"length":length})
-                }
-            }
-        }
-        Input::Environment { name, presence } => {
+            });
+            Ok(json!(observed_bytes(checked, |_| file_identity(&file))?))
+        },
+        |value, pointer| {
+            let raw = fs::read(path(root, value)?)
+                .map_err(|e| format!("E_CACHE_INPUT: {value}: {e}"))?;
+            let document: Value = decode(&raw)?;
+            let selected = selected_json(value, pointer, |key| document.pointer(key))?;
+            Ok((json!({"sha256":digest(selected)?}),
+                json!({"sha256":sha256(&raw),"length":raw.len()})))
+        },
+        |name, present| {
             let observed = std::env::var(name).map_err(|e| match e {
                 std::env::VarError::NotPresent => {
                     (true, format!("E_CACHE_INPUT: missing variable {name}"))
@@ -2039,30 +2334,27 @@ fn observe(
                     (false, format!("E_CACHE_INPUT: non-UTF8 variable {name}"))
                 }
             });
-            match input_presence(*presence == Presence::Present, observed, || {
+            let checked = input_presence(present, observed, || {
                 format!("E_CACHE_INPUT: expected absent variable {name}")
-            })? {
-                None => json!({"presence":"absent"}),
-                Some(value) => {
-                    json!({"presence":"present","sha256":sha256(value.as_bytes()),"length":value.len()})
-                }
-            }
-        }
-        Input::Literal { value } => json!({"declaration_sha256":digest(value)?}),
-        Input::RegisteredFiles {
-            registry,
-            node,
-            edges,
-        } => registered_files(root, registry, node, edges)?,
-        Input::Command { .. } | Input::JsonValue { .. } => {
-            unreachable!("command and JSON inputs return their observations above")
-        }
-    };
-    Ok(json!({"declaration":input,"observation":observation}))
+            });
+            let bytes = observed_bytes(checked, |value| {
+                Ok((sha256(value.as_bytes()), value.len() as u64))
+            })?;
+            Ok(json!(bytes))
+        },
+        |value| Ok(json!({"declaration_sha256":digest(value)?})),
+        |command, inherit, result| {
+            observe_command(attempt, |owner| {
+                probe::observe(root, command, inherit, result, owner, input_id)
+            })
+        },
+        |registry, node, edges| registered_files(root, registry, node, edges),
+    )?;
+    serde_json::to_value(Receipt { declaration: input, reading }).map_err(|e| e.to_string())
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 15b01da785848f3acaad35fe789d844c79a3415a086a055e19c28d58f73eded6 Read FILEMAP JSON and follow selected_edge in the native ordered sets before reading file identities.
+// verus-boundary 880219bf59f6547cb2ddd277e8471235f7b2d181dbd7de4c499c40c30240c7c7 Decode FILEMAP rows, supply selected memberships and file identities to record_file and serialize the least closed graph in sorted sets.
 fn registered_files(
     root: &Path,
     registry: &str,
@@ -2071,73 +2363,45 @@ fn registered_files(
 ) -> Result<Value, String> {
     let registry: Value =
         decode(&fs::read(no_symlink_parents(root, registry)?).map_err(|e| e.to_string())?)?;
-    if registry["schema_version"] != 2 {
-        return Err("E_CACHE_INPUT: registered files require FILEMAP v2".into());
-    }
-    let declared = registry["project_edges"]
-        .as_array()
-        .ok_or("E_CACHE_INPUT: project edges missing")?;
-    let mut nodes = BTreeSet::from([node.to_owned()]);
-    let mut edges = BTreeSet::new();
-    loop {
-        let before = nodes.len();
-        for edge in declared {
-            let kind = edge["kind"].as_str().ok_or("E_CACHE_INPUT: edge kind")?;
-            let from = edge["from"].as_str().ok_or("E_CACHE_INPUT: edge source")?;
-            let to = edge["to"]
-                .as_str()
-                .ok_or("E_CACHE_INPUT: edge destination")?;
-            if selected_edge(kinds, Some(kind), nodes.contains(to)) {
-                nodes.insert(from.to_owned());
-                edges.insert((from.to_owned(), kind.to_owned(), to.to_owned()));
-            }
-        }
-        if before == nodes.len() {
-            break;
-        }
-    }
-    let mut files = BTreeMap::new();
-    for file in registry["files"]
-        .as_array()
-        .ok_or("E_CACHE_INPUT: files missing")?
-    {
-        let file_edges = file["edges"]
-            .as_array()
-            .ok_or("E_CACHE_INPUT: file edges missing")?;
-        let selected = file_edges
-            .iter()
-            .filter(|edge| {
-                selected_edge(
-                    kinds,
-                    edge["kind"].as_str(),
-                    edge["to"].as_str().is_some_and(|n| nodes.contains(n)),
-                )
+    let declared = project_rows(
+        registry["schema_version"] == 2,
+        registry["project_edges"].as_array(),
+    )?;
+    let links = declared
+        .iter()
+        .map(|edge| project_edge(edge["kind"].as_str(), edge["from"].as_str(), edge["to"].as_str()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let reached = registered_nodes(node, &links, kinds);
+    let edges: BTreeSet<_> = links
+        .into_iter()
+        .filter(|edge| follow(*edge, kinds, &reached))
+        .collect();
+    let nodes: BTreeSet<_> = std::iter::once(node)
+        .chain(edges.iter().map(|edge| edge.0))
+        .collect();
+
+    let rows = registry["files"].as_array().ok_or("E_CACHE_INPUT: files missing")?;
+    let (files, status) = plan_recovery_caches(
+        BTreeMap::new(),
+        rows,
+        &|files, _, file| {
+            let selected = file["edges"].as_array().map(|memberships| {
+                memberships.iter().filter_map(|edge| {
+                    file_edge(edge["kind"].as_str(), edge["to"].as_str(), kinds, &reached)
+                }).collect::<BTreeSet<_>>()
+            });
+            let count = selected.as_ref().map(BTreeSet::len);
+            record_file(files, count, file["path"].as_str(), |mut files, name| {
+                let read = || file_identity(&no_symlink_parents(root, name)?);
+                let inserted = read().map(|(digest, length)| {
+                    let row = json!({"sha256":digest,"length":length,"edges":selected});
+                    files.insert(name.to_owned(), row)
+                });
+                (files, inserted)
             })
-            .map(|edge| {
-                (
-                    edge["kind"].as_str().unwrap().to_owned(),
-                    edge["to"].as_str().unwrap().to_owned(),
-                )
-            })
-            .collect::<BTreeSet<_>>();
-        if selected.is_empty() {
-            continue;
-        }
-        let name = file["path"].as_str().ok_or("E_CACHE_INPUT: file path")?;
-        let (digest, length) = file_identity(&no_symlink_parents(root, name)?)?;
-        if files
-            .insert(
-                name.to_owned(),
-                json!({"sha256":digest,"length":length,"edges":selected}),
-            )
-            .is_some()
-        {
-            return Err("E_CACHE_INPUT: duplicate selected file".into());
-        }
-    }
-    if files.is_empty() {
-        return Err(format!("E_CACHE_INPUT: no registered files for {node}"));
-    }
+        },
+    );
+    finish_files(status, files.is_empty(), node)?;
     Ok(json!({"nodes":nodes,"edges":edges,"files":files}))
 }
 
@@ -2161,7 +2425,7 @@ fn prepare_with_inputs(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e9f6e82ae99a1792f73e7874f544998da16dc7930751bb84ca52dcb97a9765bd Read checkout, artifact and path facts for use_primary_checkout, admit_artifact_binding and conflicting_paths. Supply selected inputs to collect_plan_inputs and select_plan_input and encode cache identities and compatible_keys.
+// verus-boundary 2dbcc18c4f26653c89f8628b1c5f55e88d34b4d91682aabbc8252b7beb81614f Read checkout, artifact and path facts for use_primary_checkout, admit_artifact_binding and conflicting_paths. Supply selected inputs to collect_plan_inputs, select_plan_input and key_observation and encode cache identities and compatible_keys.
 fn prepare_inputs(
     root: &Path,
     c: &Config,
@@ -2277,11 +2541,10 @@ fn prepare_inputs(
         let values = |ids: &[String]| -> BTreeMap<_, _> {
             ids.iter()
                 .map(|id| {
-                    let mut value = observations[id].clone();
-                    value.as_object_mut().unwrap().remove("original");
-                    // Whole-file provenance is retained in the plan, while an
-                    // explicit JSON pointer binds only its selected value.
-                    value.as_object_mut().unwrap().remove("source_file");
+                    let value = key_observation(observations[id].clone(), |mut value, field| {
+                        value.as_object_mut().expect("validated observation").remove(field);
+                        value
+                    });
                     (id.clone(), value)
                 })
                 .collect()

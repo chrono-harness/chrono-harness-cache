@@ -135,6 +135,52 @@ fn source_refresh_is_local_to_compatible_hits_and_replay_keeps_later_timestamps(
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn changed_transitive_member_stops_refresh_before_the_first_source_is_touched() {
+    let (host, mut config, _) = recovery_host();
+    let root = host.path();
+    config["inputs"]["source"] = json!({"kind":"registered-files",
+        "registry":".chrono-harness/FILEMAP.json","node":"app","edges":["compile"]});
+    let registry = json!({"schema_version":2,"project_edges":[
+        {"from":"dep","to":"lib","kind":"compile"},
+        {"from":"lib","to":"app","kind":"compile"}],
+        "files":[
+            {"path":"source","edges":[{"kind":"compile","to":"app"}]},
+            {"path":"transitive","edges":[{"kind":"compile","to":"dep"}]}]});
+    fs::write(
+        root.join(".chrono-harness/FILEMAP.json"),
+        registry.to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("transitive"), b"before").unwrap();
+    let prepared = adopt_source_refresh(root, &mut config);
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    let first = root.join("source");
+    fs::File::open(&first).unwrap().set_modified(old).unwrap();
+    fs::write(root.join("transitive"), b"after!").unwrap();
+    let prefix = prepared["caches"]["project"]["restore_keys"][0]
+        .as_str()
+        .unwrap();
+    let output = recover(
+        root,
+        &json!({"cache_0_restore":{"outcome":"success",
+        "outputs":{"cache-matched-key":format!("{prefix}older-source")}}}),
+    );
+    assert!(!output.status.success(), "{output:?}");
+    let report = result(root);
+    let error = report["error"].as_str().unwrap();
+    assert!(
+        error.contains("current input differs") && error.contains("transitive"),
+        "{error}"
+    );
+    assert_eq!(fs::metadata(first).unwrap().modified().unwrap(), old);
+    assert_eq!(
+        fs::read(root.join("out/project/partial")).unwrap(),
+        b"partial archive"
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn registered_source_refresh_rejects_changed_inputs_before_any_mutation() {
     for changed in [false, true] {
         let (root, mut config, _) = recovery_host();
