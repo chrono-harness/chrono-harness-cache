@@ -18,7 +18,7 @@ runs:
     - id: judge-routes
       uses: chrono-harness/chrono-harness-judge-routes@dbe831d246ee7a2cf933f6dcd05a890fbd237d64
     - id: judge-registration
-      uses: chrono-harness/chrono-harness-judge-registration@395019c118bfec95facc880d27c6417f69b92d79
+      uses: chrono-harness/chrono-harness-judge-registration@d895e2f0b1b8366ba1ab766d4d13aedb2aaa27a8
     - id: judge-projects
       uses: chrono-harness/chrono-harness-judge-projects@38700c73e9f595033d6eb4f7e69a3f469a5c9371
     - id: judge-filemap
