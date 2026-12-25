@@ -22,7 +22,7 @@ runs:
     - id: judge-projects
       uses: chrono-harness/chrono-harness-judge-projects@ca20d58997512c8f4f4b94e8bc16b3c84ff55202
     - id: judge-filemap
-      uses: chrono-harness/chrono-harness-judge-filemap@bc8af3c70f6bec0772062f8518c92bb56491d954
+      uses: chrono-harness/chrono-harness-judge-filemap@28de71cd1040357cf050c94d644c47340b69f099
     - id: judge-cost
       uses: chrono-harness/chrono-harness-judge-cost@f54a2a046e87f718f3a3f6ee46c9e41b082c99cb
     - id: judge-mixed
