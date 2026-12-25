@@ -33,4 +33,4 @@ mise run harness-setup
 
 
 
-[同一版本的完整中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json) · [英文根指南](CLAUDE.md) · [中文来源说明](docs/licenses/methodology-attribution.zh-CN.md) · [English attribution](docs/licenses/methodology-attribution.md) · [Apache-2.0](docs/licenses/trureturing-Apache-2.0.txt)
+[同一版本的完整中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8dcd13aca90e4ec070799c7b94e22cfcf90b0835/rules.json) · [英文根指南](CLAUDE.md) · [中文来源说明](docs/licenses/methodology-attribution.zh-CN.md) · [English attribution](docs/licenses/methodology-attribution.md) · [Apache-2.0](docs/licenses/trureturing-Apache-2.0.txt)
