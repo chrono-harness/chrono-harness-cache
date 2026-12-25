@@ -8,7 +8,7 @@ runs:
     - id: host-bootstrap
       uses: chrono-harness/chrono-harness-host-bootstrap@80e1872b999f728b905936ae71cd47add10e69c3
     - id: runner
-      uses: chrono-harness/chrono-harness-runner@6824d973479d41c420d4614ad84b8ea89c88376c
+      uses: chrono-harness/chrono-harness-runner@9aec8050873e65d84eb35dc3cf9db270e2aed4de
     - id: worktree
       uses: chrono-harness/chrono-harness-worktree@27e03acb989702fd3581b946b91a9826274d72e5
     - id: diagnostics
