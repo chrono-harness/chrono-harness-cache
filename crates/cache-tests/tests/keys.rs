@@ -2873,46 +2873,56 @@ fn staged_records_remember_conflicts_and_enforce_snapshot_limits() {
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn write_zip_record(file: rawzip::ZipFileBuilder<'_, '_, Vec<u8>>, contents: &[u8]) {
+    use std::io::Write;
+    let (mut entry, config) = file.start().unwrap();
+    let mut writer = config.wrap(&mut entry);
+    writer.write_all(contents).unwrap();
+    let (_, descriptor) = writer.finish().unwrap();
+    entry.finish(descriptor).unwrap();
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn unpack_zip_records(
+    archive: &Path,
+    parent: &Path,
+    max_record_bytes: u64,
+    max_bytes: u64,
+    max_records: usize,
+) -> std::process::Output {
+    let spec = json!({
+        "max_archive_bytes": 2048, "max_record_bytes": max_record_bytes,
+        "max_bytes": max_bytes, "max_records": max_records
+    });
+    record_request(["unpack-zip-records", "--archive"], archive, parent, &spec)
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn assert_record_refusal(out: &std::process::Output, reason: &str) {
+    assert_eq!(out.status.code(), Some(2), "expected {reason}: {out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(reason),
+        "expected {reason}: {out:?}"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn reads_bounded_flat_zip_records_and_discards_incomplete_output() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let archive = root.join("input.zip");
     let parent = root.join("output");
     fs::create_dir(&parent).unwrap();
     let fixture = |items: &[(&str, &[u8])]| {
-        let mut bytes = Vec::new();
-        let mut zip = rawzip::ZipArchiveWriter::new(&mut bytes);
+        let mut zip = rawzip::ZipArchiveWriter::new(Vec::new());
         for (name, contents) in items {
-            let (mut entry, config) = zip.new_file(*name).start().unwrap();
-            let mut writer = config.wrap(&mut entry);
-            writer.write_all(contents).unwrap();
-            let (_, descriptor) = writer.finish().unwrap();
-            entry.finish(descriptor).unwrap();
+            write_zip_record(zip.new_file(*name), contents);
         }
-        zip.finish().unwrap();
-        fs::write(&archive, bytes).unwrap();
+        fs::write(&archive, zip.finish().unwrap()).unwrap();
     };
-    let run = |byte_limit: u64, count: usize| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
-            .args(["unpack-zip-records", "--archive"])
-            .arg(&archive)
-            .arg("--stage-parent")
-            .arg(&parent)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let spec = json!({
-            "max_archive_bytes": 2048, "max_record_bytes": 5,
-            "max_bytes": byte_limit, "max_records": count
-        });
-        serde_json::to_writer(child.stdin.take().unwrap(), &spec).unwrap();
-        child.wait_with_output().unwrap()
-    };
+    let run = |limit, count| unpack_zip_records(&archive, &parent, 5, limit, count);
     fixture(&[("first", b"one"), ("second", b"two")]);
     let output = run(6, 2);
     assert!(
@@ -2964,13 +2974,7 @@ fn reads_bounded_flat_zip_records_and_discards_incomplete_output() {
         let mut changed = deflated.clone();
         changed[index] ^= 1;
         fs::write(&archive, changed).unwrap();
-        let out = run(5, 1);
-        assert_eq!(out.status.code(), Some(2), "{out:?}");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains(message),
-            "{out:?}"
-        );
-        assert!(out.stdout.is_empty());
+        assert_record_refusal(&run(5, 1), message);
         assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
     }
     fixture(&[("z", b"1"), ("a", b"22")]);
@@ -2980,28 +2984,155 @@ fn reads_bounded_flat_zip_records_and_discards_incomplete_output() {
     assert_eq!(receipt["names"], json!(["z", "a"]));
     fs::remove_dir_all(receipt["path"].as_str().unwrap()).unwrap();
     fixture(&[("wide", b"123456")]);
-    let too_wide = run(6, 1);
-    assert_eq!(too_wide.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&too_wide.stderr)
-            .contains("invalid ZIP record type, method or size")
-    );
-    fs::write(&archive, vec![0; 2049]).unwrap();
-    let too_large = run(6, 1);
-    assert_eq!(too_large.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&too_large.stderr).contains("invalid ZIP source type or size"));
+    assert_record_refusal(&run(6, 1), "invalid ZIP record type, method or size");
     assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
-    for (names, limit, count) in [
-        (["a", "b"], 5, 2),
-        (["a", "b"], 6, 1),
-        (["a", "a"], 6, 2),
-        (["a", "nested/file"], 6, 2),
+    fs::write(&archive, vec![0; 2049]).unwrap();
+    assert_record_refusal(&run(6, 1), "invalid ZIP source type or size");
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    let duplicate = std::io::Error::from_raw_os_error(libc::EEXIST).to_string();
+    for (names, limit, count, reason) in [
+        (["a", "b"], 5, 2, "ZIP records exceed capacity"),
+        (["a", "b"], 6, 1, "ZIP records exceed capacity"),
+        (["a", "a"], 6, 2, duplicate.as_str()),
+        (
+            ["a", "nested/file"],
+            6,
+            2,
+            "expected a flat ZIP record name",
+        ),
     ] {
         fixture(&[(names[0], b"one"), (names[1], b"two")]);
-        let refused = run(limit, count);
-        assert!(!refused.status.success());
-        assert!(refused.stdout.is_empty());
+        assert_record_refusal(&run(limit, count), reason);
         assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn invalid_zip_members_discard_only_their_own_stage_in_either_order() {
+    use rawzip::{ZipArchiveWriter, path::EntryPath};
+    let tmp = Host::new();
+    let root = tmp.path();
+    let good = root.join("good.zip");
+    let bad = root.join("bad.zip");
+    let absolute = root.canonicalize().unwrap().join("outside.json");
+    let duplicate = std::io::Error::from_raw_os_error(libc::EEXIST).to_string();
+    let mut zip = ZipArchiveWriter::new(Vec::new());
+    write_zip_record(zip.new_file("producer.json"), b"{}");
+    write_zip_record(zip.new_file("second.json"), b"good");
+    fs::write(&good, zip.finish().unwrap()).unwrap();
+
+    for (name, reason) in [
+        ("../escape.json", "invalid relative path"),
+        (absolute.to_str().unwrap(), "invalid relative path"),
+        ("subdir/", "non-canonical archive path"),
+        ("producer.json", duplicate.as_str()),
+        ("first.json", duplicate.as_str()),
+        ("second.json", "invalid ZIP record type, method or size"),
+    ] {
+        let mut zip = ZipArchiveWriter::new(Vec::new());
+        write_zip_record(zip.new_file("producer.json"), b"{}");
+        write_zip_record(zip.new_file("first.json"), b"partial");
+        match name {
+            "subdir/" => {
+                zip.new_dir(name).create().unwrap();
+            }
+            "second.json" => {
+                write_zip_record(zip.new_file(name).unix_permissions(0o120777), b"first.json");
+            }
+            // The default writer normalizes parent and absolute paths.
+            _ => write_zip_record(zip.new_file(EntryPath::verbatim(name.as_bytes())), b"bad"),
+        }
+        fs::write(&bad, zip.finish().unwrap()).unwrap();
+        for good_first in [false, true] {
+            let parent = tempfile::tempdir_in(root).unwrap();
+            let unpack = |path| unpack_zip_records(path, parent.path(), 16, 32, 3);
+            let reject = || {
+                assert_record_refusal(&unpack(&bad), reason);
+                assert!(!absolute.exists());
+                assert_eq!(
+                    fs::read_dir(parent.path()).unwrap().count(),
+                    usize::from(good_first),
+                    "{name}, good first: {good_first}"
+                );
+            };
+            let out = if good_first {
+                let out = unpack(&good);
+                reject();
+                out
+            } else {
+                reject();
+                unpack(&good)
+            };
+            assert!(out.status.success(), "{out:?}");
+            let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(receipt["names"], json!(["producer.json", "second.json"]));
+            assert_eq!(receipt["bytes"], 6);
+            let stage = Path::new(receipt["path"].as_str().unwrap());
+            assert_eq!(stage.parent(), Some(parent.path()));
+            assert_eq!(fs::read_dir(stage).unwrap().count(), 2);
+            assert_eq!(fs::read(stage.join("producer.json")).unwrap(), b"{}");
+            assert_eq!(fs::read(stage.join("second.json")).unwrap(), b"good");
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn expanded_record_limits_apply_to_both_zip_and_snapshot_writes() {
+    use std::io::Write;
+    let tmp = Host::new();
+    let root = tmp.path();
+    let parent = root.join("uploads");
+    fs::create_dir(&parent).unwrap();
+    let archive = root.join("input.zip");
+    let data = [b'a'; 500];
+    let mut zip = rawzip::ZipArchiveWriter::new(Vec::new());
+    let (mut entry, _) = zip
+        .new_file("record")
+        .compression_method(rawzip::CompressionMethod::DEFLATE)
+        .start()
+        .unwrap();
+    // Raw DEFLATE stream for 500 copies of 'a'.
+    entry
+        .write_all(&[0x4b, 0x4c, 0x1c, 0x05, 0x23, 0x0d, 0, 0])
+        .unwrap();
+    entry
+        .finish(rawzip::DataDescriptorOutput::new(rawzip::crc32(&data), 500))
+        .unwrap();
+    fs::write(&archive, zip.finish().unwrap()).unwrap();
+    fs::write(root.join("record"), data).unwrap();
+    let stage = |member, total, count| {
+        records_cli(
+            root,
+            "stage-records",
+            &json!({
+                "records":[{"path":"record"}], "max_record_bytes":member,
+                "max_bytes":total, "max_records":count
+            }),
+        )
+    };
+    let unpack = |member, total, count| unpack_zip_records(&archive, &parent, member, total, count);
+    let refused = |out: std::process::Output, reason: &str| {
+        assert_record_refusal(&out, reason);
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    };
+    refused(
+        unpack(499, 500, 1),
+        "invalid ZIP record type, method or size",
+    );
+    refused(stage(499, 500, 1), "invalid record type or size");
+    for (total, count) in [(500, 0), (499, 1)] {
+        refused(unpack(500, total, count), "ZIP records exceed capacity");
+        refused(stage(500, total, count), "record stage exceeds capacity");
+    }
+    for out in [unpack(500, 500, 1), stage(500, 500, 1)] {
+        assert!(out.status.success(), "{out:?}");
+        let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(receipt["bytes"], 500);
+        let path = Path::new(receipt["path"].as_str().unwrap());
+        assert_eq!(path.parent(), Some(parent.as_path()));
+        assert_eq!(fs::read(path.join("record")).unwrap(), data);
     }
 }
 
@@ -3065,12 +3196,27 @@ fn combines_only_whole_record_batches_that_fit_remaining_live_capacity() {
 
 #[cfg(not(verus_keep_ghost))]
 fn records_cli(root: &Path, command: &str, request: &Value) -> std::process::Output {
+    record_request(
+        [command, "--host-root"],
+        root,
+        &root.join("uploads"),
+        request,
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn record_request(
+    args: [&str; 2],
+    source: &Path,
+    parent: &Path,
+    request: &Value,
+) -> std::process::Output {
     use std::process::Stdio;
     let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
-        .args([command, "--host-root"])
-        .arg(root)
+        .args(args)
+        .arg(source)
         .arg("--stage-parent")
-        .arg(root.join("uploads"))
+        .arg(parent)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3173,6 +3319,49 @@ fn record_snapshot_compares_the_final_partial_block_and_keeps_the_first_error() 
         );
     }
     assert_eq!(fs::read_dir(root.join("uploads")).unwrap().count(), 0);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn wrong_index_digest_rejects_the_whole_batch_and_preserves_valid_records() {
+    let tmp = Host::new();
+    let root = tmp.path();
+    for name in ["uploads", "a", "b"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    fs::write(root.join("a/index"), b"wrong").unwrap();
+    fs::write(root.join("a/peer"), b"partial").unwrap();
+    fs::write(root.join("b/index"), b"right").unwrap();
+    fs::write(root.join("b/peer"), b"good").unwrap();
+    let digest = hex::encode(Sha256::digest(b"right"));
+    let bad = json!([{"path":"a/peer"},{"path":"a/index","sha256":digest}]);
+    let good = json!([{"path":"b/index","sha256":digest},{"path":"b/peer"}]);
+    for (batches, rejected) in [(json!([bad, good]), 0), (json!([good, bad]), 1)] {
+        let out = records_cli(
+            root,
+            "combine-record-batches",
+            &json!({
+                "batches":batches, "max_records":4, "max_record_bytes":7, "max_bytes":21
+            }),
+        );
+        assert!(out.status.success(), "{out:?}");
+        let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            receipt["rejected"],
+            json!([{"batch":rejected,"error":"record content digest differs"}])
+        );
+        assert_eq!(receipt["conflicts"], 0);
+        assert_eq!(
+            receipt["first_seen"],
+            json!([{"name":"index","kept":true},{"name":"peer","kept":true}])
+        );
+        assert_eq!(receipt["records"], 2);
+        assert_eq!(receipt["bytes"], 9);
+        let stage = Path::new(receipt["path"].as_str().unwrap());
+        assert_eq!(fs::read_dir(stage).unwrap().count(), 2);
+        assert_eq!(fs::read(stage.join("index")).unwrap(), b"right");
+        assert_eq!(fs::read(stage.join("peer")).unwrap(), b"good");
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]
