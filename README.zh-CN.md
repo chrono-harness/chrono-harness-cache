@@ -32,6 +32,10 @@ mise exec -- chrono-cache file-key --host-root . cargo crates/cache/Cargo.lock
 
 ## 打包和安装文件
 
+`pack-files`、`unpack-files`、`install-groups`、`stage-records`、`combine-record-batches` 和 `unpack-zip-records` 都能使用锁定的 [chrono-bulk](https://github.com/chrono-harness/chrono-harness-runner/tree/6987f8bd72036b7e46fa0acec9380b03c667067d/crates/bulk)。调用方用准确的命令名创建一次 `Exchange`，只向目标进程传递 `CHRONO_BULK_V1`。将 `input` 写入标准输入，确认成功退出且输出流完整后才把标准输出传给 `finish`。无协商时保留原来的标准输入和输出。
+
+协商后请求和响应分别最多 256 MiB。小于 64 MiB 且未超过调用方管道预算时直接传输，否则使用私有文件，管道需容纳 80 字节回执。接收方核对命令、文件身份、长度和 SHA-256。归档、暂存路径和业务限额保持不变。退出 2 时核对原错误和目标目录。回执失败时安装或归档发布可能已完成，不能自动重试。
+
 用 `chrono-cache pack-files --host-root DIR --output ARCHIVE` 传送已经选定的缓存文件。标准输入为 JSON，`fingerprint` 是写入 gzip 文件名的 64 位小写十六进制摘要，`manifest_path` 和 `manifest` 指定 tar 的首个条目及其 UTF-8 正文。`groups` 按顺序提供 `{"id":"group","paths":["relative/file"]}`。成员保留正文与权限。成功后 stdout 返回归档 `bytes`、`sha256` 和各组刷新压缩流后的 `group_sizes`。归档写入已存在的输出目录，输入或封装失败时保留旧归档。
 
 用 `chrono-cache unpack-files --archive ARCHIVE --output DIRECTORY` 将已核对的归档展开到新的暂存目录。标准输入 JSON 的 `bytes` 和 `sha256` 指定压缩包身份，`manifest_path` 和 `manifest_max_bytes` 指定首个常规成员及其大小上限。其余常规成员保留相对路径、字节和权限。成功后返回包含清单在内的 `members` 数量、压缩字节数和摘要。调用方提供已存在的父目录。提交整个暂存目录时保全同名的已有目的地。
@@ -50,7 +54,7 @@ mise exec -- chrono-cache file-key --host-root . cargo crates/cache/Cargo.lock
 
 使用 `cargo build --locked --manifest-path crates/cache/Cargo.toml` 构建。完成安装后执行 `mise exec -- ./check.sh`，根据 Git 变更选择已登记的格式、构建、测试及证明。
 
-本仓可从 crates.io 和本仓源码分别构建产品与测试。只读取文件或声明值的规划可直接运行。命令探测、原件保管和恢复使用已安装的 `chrono-harness retained-artifacts-v1`；启用宿主日志时，`chrono-diagnostics cli-events-v1` 将本命令的 PID、业务事件、原始错误与退出码写入同一个滚动日志。
+产品与测试分别用本仓源码、crates.io 和固定 Git 提交的 chrono-bulk 构建。只读取文件或声明值的规划可直接运行。命令探测、原件保管和恢复使用已安装的 `chrono-harness retained-artifacts-v1`。启用宿主日志时，`chrono-diagnostics cli-events-v1` 将本命令的 PID、业务事件、原始错误与退出码写入同一个滚动日志。
 
 缓存库测试用 Rust 替身驱动保管与日志协议，覆盖声明的消费者、动作参数变化、源文件刷新和恢复。旧组合 CI 的检测、Verus 下载及发布配方对应的六项采用检查归实际宿主，新组合采用缓存时需按其配方验收。
 

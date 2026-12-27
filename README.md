@@ -33,6 +33,10 @@ This repository's [macOS job](.github/actions/native-check/action.yml) starts wi
 
 Provide JSON on stdin. Keep a private staging area until verification succeeds.
 
+For `pack-files`, `unpack-files`, `install-groups`, `stage-records`, `combine-record-batches` and `unpack-zip-records`, a caller can use the pinned [chrono-bulk](https://github.com/chrono-harness/chrono-harness-runner/tree/6987f8bd72036b7e46fa0acec9380b03c667067d/crates/bulk) library. Create one `Exchange` with the exact command name and pass `CHRONO_BULK_V1` only to that process. Send `input` on stdin, then call `finish` with stdout only after a successful exit and complete streams. Without an offer the CLI keeps its original stdin and stdout.
+
+Each negotiated direction carries up to 256 MiB. Below 64 MiB and within the caller's pipe budget, the bytes travel directly. Otherwise the pipe must fit an 80-byte receipt for a private file. The receiver checks the operation, file identity, length and SHA-256. Archive and staging paths and limits stay in effect. On exit 2 inspect the original error and destination. A reply failure can follow a completed installation or archive publication. Never replay such a command automatically.
+
 - `chrono-cache pack-files --host-root DIR --output ARCHIVE` writes a gzip tar in an existing output directory. Set `fingerprint` to the 64-digit lowercase hexadecimal digest for the gzip filename. `manifest_path` and `manifest` define the first tar entry and its UTF-8 body. Supply ordered `groups` such as `[{"id":"group","paths":["relative/file"]}]`. Members keep contents and permissions. stdout reports archive `bytes`, `sha256` and `group_sizes` after flushing each compressed group. Input or packing failure preserves the old archive.
 - `chrono-cache unpack-files --archive ARCHIVE --output DIRECTORY` extracts a verified archive to a fresh staging directory under an existing parent. Supply compressed `bytes` and `sha256`, then `manifest_path` and `manifest_max_bytes` for the first regular member. Other regular files retain paths, bytes and permissions. Success returns `members` including the manifest, compressed size and digest. Publishing the entire directory preserves an existing destination.
 - `chrono-cache install-groups --stage STAGED --host-root LIVE [--try-lock]` installs verified regular files into an existing cache on the same filesystem. Supply `{"groups":[{"id":"module","paths":["out/a","out/a.hash"]}]}`. By default the command waits for the exclusive destination lock. A final `--try-lock` exits 2 immediately on contention with empty stdout and both directories intact. Retry once the lock is released. Under the lock it compares existing files, links missing members of compatible groups and preserves conflicting local content. On failure it removes new links and empty directories by identity. Results list usable groups in `restored` and new files in `installed`.
@@ -47,7 +51,7 @@ Provide JSON on stdin. Keep a private staging area until verification succeeds.
 
 ## Build, verify and release
 
-Build with `cargo build --locked --manifest-path crates/cache/Cargo.toml`. After setup, run `mise exec -- ./check.sh`. Git changes select registered formatting, builds, tests and proofs. Product and test builds use this checkout and crates.io.
+Build with `cargo build --locked --manifest-path crates/cache/Cargo.toml`. After setup, run `mise exec -- ./check.sh`. Git changes select registered formatting, builds, tests and proofs. Product and test builds use this checkout, crates.io and the fixed Git revision of chrono-bulk.
 
 Plans reading only files or declared values run directly. Command probes, custody of originals and recovery use the installed `chrono-harness retained-artifacts-v1`. With host logging, `chrono-diagnostics cli-events-v1` records the PID, business events, original errors and exit code in one rolling log.
 

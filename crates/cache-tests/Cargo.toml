@@ -15,6 +15,7 @@ sha2 = "0.11"
 verus_builtin_macros = "=0.0.0-2026-12-06-0432"
 
 [dev-dependencies]
+chrono-bulk = { git = "https://github.com/chrono-harness/chrono-harness-runner", rev = "6987f8bd72036b7e46fa0acec9380b03c667067d" }
 serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 libc = "0.2"

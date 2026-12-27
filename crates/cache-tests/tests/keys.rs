@@ -2192,6 +2192,203 @@ fn invalid_native_argument_in_an_unadopted_host_retains_its_original_bytes() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn archive_and_record_transfers_bind_both_directions_before_use() {
+    use chrono_bulk::{Exchange, MAX_BYTES, RECEIPT_PREFIX};
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let call = |args: [&str; 5], body: &[u8], request: u64, response: u64, fault: &str| {
+        let start = std::time::Instant::now();
+        let limit = if fault == "response" { 1 } else { MAX_BYTES };
+        let operation = if fault == "operation" {
+            "install-groups"
+        } else {
+            args[0]
+        };
+        let link = Exchange::new(operation, body, request, response, MAX_BYTES, limit).unwrap();
+        let mut env = std::collections::BTreeMap::new();
+        link.configure(&mut env);
+        let offer: Value = serde_json::from_str(&env[chrono_bulk::ENV]).unwrap();
+        let directory = Path::new(offer["directory"].as_str().unwrap());
+        let input = link.input(body);
+        let via_file = body.len() >= 67_108_864 || body.len() as u64 > request;
+        assert_eq!(input.len(), if via_file { 80 } else { body.len() });
+        if fault == "offer" {
+            env.insert(chrono_bulk::ENV.into(), "{}".into());
+        }
+        if matches!(fault, "truncated" | "missing" | "replaced") {
+            let source = fs::read_dir(directory)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            match fault {
+                "missing" => fs::remove_file(source).unwrap(),
+                "replaced" => {
+                    fs::rename(&source, directory.join("old")).unwrap();
+                    fs::write(&source, body).unwrap();
+                }
+                _ => fs::write(source, b"{}").unwrap(),
+            }
+        }
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .args(args)
+            .envs(env)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let sent = input.len();
+        let out = child.wait_with_output().unwrap();
+        if !fault.is_empty() {
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(out.stdout.is_empty());
+            let reason = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                reason.contains(match fault {
+                    "operation" => "bulk operation mismatch",
+                    "response" => "bulk payload exceeds negotiated limit",
+                    _ => "bulk",
+                }),
+                "{reason}"
+            );
+            drop(link);
+            assert!(!directory.exists());
+            return Value::Null;
+        }
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let received = out.stdout.len();
+        let marker = out.stdout.starts_with(RECEIPT_PREFIX);
+        let files = fs::read_dir(directory)
+            .unwrap()
+            .map(|f| f.unwrap().metadata().unwrap().len())
+            .sum::<u64>();
+        let bytes = link.finish(out.stdout).unwrap();
+        assert_eq!(marker, bytes.len() as u64 > response);
+        assert_eq!(
+            files,
+            u64::from(via_file) * body.len() as u64 + u64::from(marker) * bytes.len() as u64
+        );
+        assert!(!directory.exists());
+        eprintln!(
+            "{} {}/{} B, pipe {sent}/{received} B, files {files} B, {:?}",
+            args[0],
+            body.len(),
+            bytes.len(),
+            start.elapsed()
+        );
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    fs::write(root.join("a"), b"one").unwrap();
+    let groups = json!([{"id":"bundle","paths":["a"]}]);
+    let pack = ["pack-files", "--host-root", ".", "--output", "save.tgz"];
+    let body = serde_json::to_vec(&json!({"fingerprint":"a".repeat(64),"manifest_path":"index.json","manifest":"{}","groups":groups})).unwrap();
+    fs::write(root.join("save.tgz"), b"previous").unwrap();
+    for failure in ["offer", "operation", "truncated", "missing", "replaced"] {
+        call(pack, &body, 80, 80, failure);
+        assert_eq!(fs::read(root.join("save.tgz")).unwrap(), b"previous");
+    }
+    let receipt = call(pack, &body, body.len() as u64, 4096, "");
+    assert_eq!(
+        receipt["sha256"],
+        hex::encode(Sha256::digest(fs::read(root.join("save.tgz")).unwrap()))
+    );
+    for (req, rep) in [(80, 4096), (4096, 80), (80, 80)] {
+        assert_eq!(receipt, call(pack, &body, req, rep, ""));
+    }
+    // A failed reply cannot roll back a published archive or justify a second pack.
+    fs::remove_file(root.join("save.tgz")).unwrap();
+    call(pack, &body, 80, 80, "response");
+    assert_eq!(
+        receipt["sha256"],
+        hex::encode(Sha256::digest(fs::read(root.join("save.tgz")).unwrap()))
+    );
+    let unpack = [
+        "unpack-files",
+        "--archive",
+        "save.tgz",
+        "--output",
+        "restored",
+    ];
+    let id = json!({"bytes":receipt["bytes"],"sha256":receipt["sha256"],"manifest_path":"index.json","manifest_max_bytes":2});
+    assert_eq!(
+        call(unpack, &serde_json::to_vec(&id).unwrap(), 80, 80, "")["members"],
+        2
+    );
+    fs::create_dir(root.join("live")).unwrap();
+    let mut installation = serde_json::to_vec(&json!({"groups":groups})).unwrap();
+    installation.resize(100, b' ');
+    let install = [
+        "install-groups",
+        "--stage",
+        "restored",
+        "--host-root",
+        "live",
+    ];
+    assert_eq!(call(install, &installation, 80, 80, "")["installed"], 1);
+    assert_eq!(fs::read(root.join("live/a")).unwrap(), b"one");
+    fs::create_dir(root.join("private")).unwrap();
+    let stage = [
+        "stage-records",
+        "--host-root",
+        ".",
+        "--stage-parent",
+        "private",
+    ];
+    let mut spec =
+        json!({"records":[{"path":"a"}],"max_record_bytes":3,"max_bytes":3,"max_records":1});
+    let data = serde_json::to_vec(&spec).unwrap();
+    call(stage, &data, 80, 80, "response");
+    assert_eq!(fs::read_dir(root.join("private")).unwrap().count(), 0);
+    assert_eq!(call(stage, &data, 80, 80, "")["records"], 1);
+    let combine = [
+        "combine-record-batches",
+        "--host-root",
+        ".",
+        "--stage-parent",
+        "private",
+    ];
+    let batches =
+        json!({"batches":[[{"path":"a"}]],"max_record_bytes":3,"max_bytes":3,"max_records":1});
+    assert_eq!(
+        call(combine, &serde_json::to_vec(&batches).unwrap(), 80, 80, "")["first_seen"],
+        json!([{"name":"a","kept":true}])
+    );
+    let mut writer = rawzip::ZipArchiveWriter::new(Vec::new());
+    write_zip_record(writer.new_file("a"), b"one");
+    fs::write(root.join("records.zip"), writer.finish().unwrap()).unwrap();
+    let zip = [
+        "unpack-zip-records",
+        "--archive",
+        "records.zip",
+        "--stage-parent",
+        "private",
+    ];
+    let limits =
+        json!({"max_archive_bytes":2048,"max_records":1,"max_record_bytes":3,"max_bytes":3});
+    assert_eq!(
+        call(zip, &serde_json::to_vec(&limits).unwrap(), 80, 80, "")["names"],
+        json!(["a"])
+    );
+    spec["records"] = json!([]);
+    let mut large = serde_json::to_vec(&spec).unwrap();
+    for length in [67_108_863, 67_108_864, 67_108_865] {
+        large.resize(length, b' ');
+        assert_eq!(
+            call(stage, &large, 67_108_864, 80, ""),
+            json!({"bytes":0,"records":0,"path":null})
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn archive_arguments_are_checked_before_stdin_and_publication() {
     for (command, flag) in [("pack-files", "--host-root"), ("unpack-files", "--archive")] {
         for args in [

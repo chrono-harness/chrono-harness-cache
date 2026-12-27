@@ -137,7 +137,8 @@
         "stage-records verifies each source path, regular file type, size and supplied SHA-256. Select identical names and contents once. Exclude names with conflicting contents throughout the batch. Reclaim unfinished staging when byte or name limits are exceeded.",
         "unpack-zip-records accepts flat ZIP files within input byte, member count and expanded size limits. Reclaim incomplete output on member identity, integrity or capacity failures.",
         "combine-record-batches validates inputs and remaining capacity per whole batch. A rejected batch produces no partial output. Report first-seen order and final members after conflicts.",
-        "install-groups waits for an exclusive destination directory lock by default. With --try-lock last, a held lock immediately returns exit 2 and preserves staged and destination files. Retry with identical inputs after release."
+        "install-groups waits for an exclusive destination directory lock by default. With --try-lock last, a held lock immediately returns exit 2 and preserves staged and destination files. Retry with identical inputs after release.",
+        "In 0.1.15 all six archive and record commands preserve plain JSON pipes and independently negotiate verified request and reply files at 64 MiB or above a smaller stream budget. Reject mismatched or altered transfers, preserve archive and staging limits and never replay side effects on a reply failure."
       ],
       "requires": [],
       "evidence": [
