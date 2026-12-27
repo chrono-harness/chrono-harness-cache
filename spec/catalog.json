@@ -156,6 +156,18 @@
         "https://github.com/chrono-harness/chrono-harness-cache/pull/122",
         "https://github.com/chrono-harness/chrono-harness-cache/actions/runs/46647683133"
       ]
+    },
+    {
+      "requirement": "cache/grouped-file-archive",
+      "tag": "v0.1.15",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-cache/pull/285",
+        "https://github.com/chrono-harness/chrono-harness-cache/actions/runs/52097855045",
+        "https://github.com/chrono-harness/chrono-harness-cache/actions/runs/52097855004",
+        "https://github.com/chrono-harness/chrono-harness-cache/issues/284"
+      ]
     }
   ]
 }
