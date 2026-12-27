@@ -25,7 +25,7 @@ The [template answers](.chrono-harness/template-answers.yml) select stable Chron
 
 [Rule selection](.chrono-harness/rules.json) uses `{"mode":"all"}` for current and future rules. Use `exclude` in all mode, `only` with `include` for an allowlist, or `{"mode":"off"}` to disable inheritance. Run `mise run harness-setup` when starting work and reread this guide. Failed upstream reads leave the existing text in place. Keep local guidance outside the generated block.
 
-[English rules](https://github.com/chrono-harness/chrono-harness-instructions/blob/8dcd13aca90e4ec070799c7b94e22cfcf90b0835/rules.en.json) · [中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8dcd13aca90e4ec070799c7b94e22cfcf90b0835/rules.json) · [Attribution](docs/licenses/methodology-attribution.md) · [中文来源说明](docs/licenses/methodology-attribution.zh-CN.md) · [Apache-2.0](docs/licenses/trureturing-Apache-2.0.txt)
+[English rules](https://github.com/chrono-harness/chrono-harness-instructions/blob/10b40e850e5d03cd2de01e202207dc07edcaee6a/rules.en.json) · [中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/10b40e850e5d03cd2de01e202207dc07edcaee6a/rules.json) · [Attribution](docs/licenses/methodology-attribution.md) · [中文来源说明](docs/licenses/methodology-attribution.zh-CN.md) · [Apache-2.0](docs/licenses/trureturing-Apache-2.0.txt)
 
 <!-- chrono-instructions:begin -->
 Generated from registered rules. Edit sources and regenerate, not this file alone. Generation proves neither compliance nor executed checks.
@@ -57,6 +57,8 @@ Separate declaration, observation, verification and adoption. Check the source, 
 ## action.autonomy
 
 Work autonomously. Trust users, collaborators and AI as nonmalicious but fallible. Within authorization, implement, repair, migrate, validate and deliver, including fixes to rules and tools. For downstream tasks, default to minimal fixes for proven upstream bugs. Add an upstream feature only when the user explicitly authorizes that feature and only within that scope. Upstream interfaces, implementations, documentation and tests must rely on the shared contract without identifying a particular consumer or assuming its internal structure. Keep consumer-specific concepts, configuration and adapters downstream. Add no human approval, sign-off or stepwise confirmation gates. Keep independent work moving. Preserve a failed dependency and its resumption conditions; block only its explicit dependency closure and continue unrelated authorized work, without bypassing required acceptance or reporting false success. Use existing permissions only; add or request no extra privileges. Remove special-permission features without a necessary real consumer and introduce no replacement activation layer. Ordinary necessary workflows retain their existing scope.
+
+Assume the host follows its normal process, memory and file semantics. Account for I/O failures, concurrent changes and differences in access. A later tool upgrade leaves recorded output intact but can invalidate a session that requires the same tool. Reuse valid observations and keep mandatory checks. Before adding a defense, identify who can affect which input, the decision at risk and the independent evidence needed. Speculation about a compromised host alone cannot justify repeated checks by that same host.
 
 ## communication.plain-language
 
