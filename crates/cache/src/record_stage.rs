@@ -334,12 +334,12 @@ fn apply_batch<S,X,E,F,R>(state: S, index: usize, pending: Result<Vec<X>, E>, re
 }
 
 fn stage_receipt<T,E,B,K>(total: u64, empty: B, keep: K) -> (out: Result<T,E>)
-    where B: FnOnce() -> T, K: FnOnce() -> Result<T,E>,
+    where B: FnOnce() -> Result<T,E>, K: FnOnce() -> Result<T,E>,
     requires empty.requires(()), keep.requires(()),
-    ensures if total == 0 { out matches Ok(value) && empty.ensures((),value) }
+    ensures if total == 0 { empty.ensures((),out) }
         else { keep.ensures((),out) },
 {
-    if total == 0 { Ok(empty()) } else { keep() }
+    if total == 0 { empty() } else { keep() }
 }
 
 pub(super) fn equal_length<E,F>(actual: u64, expected: u64, compare: F) -> (out: Result<bool,E>)
@@ -534,11 +534,16 @@ mod native {
         Ok(())
     }
 
-    // verus-boundary 6c503338223f22221ff2d654a958bc32f0cd4412f2bda5dbe452f4abb3f1a62e Decode stdin, open the private directory and project snapshot and merge_record results through consume and stage_receipt.
+    // verus-boundary 5bc7eee4bdca7ffa769395dc01def152a39bf20be5077337f141d2f41a5705c1 Decode stdin, open the private directory and project snapshot and merge_record results through consume and stage_receipt.
     pub(super) fn stage(args: &[String]) -> Result<String> {
         let (root, parent) = super::record_args(args, super::Request::Stage)?;
-        let spec: Stage = serde_json::from_reader(io::stdin().lock())?;
-        let empty = || json!({"path":null,"records":0,"bytes":0}).to_string() + "\n";
+        let (spec, channel) = crate::cli::batch_request::<Stage>("stage-records")?;
+        let empty = || {
+            crate::cli::batch_reply(
+                channel.as_ref(),
+                json!({"path":null,"records":0,"bytes":0}).to_string() + "\n",
+            )
+        };
         super::stage_receipt(spec.records.len() as u64, empty, || {
             let root = File::from(open(
                 root,
@@ -577,6 +582,7 @@ mod native {
                 let receipt = json!({"path":dir.path(),"records":kept,"bytes":index.total})
                     .to_string()
                     + "\n";
+                let receipt = crate::cli::batch_reply(channel.as_ref(), receipt)?;
                 let _ = dir.keep();
                 Ok(receipt)
             })
@@ -600,10 +606,10 @@ mod native {
         rejected: Vec<serde_json::Value>,
     }
 
-    // verus-boundary bc36c821dcae2179b5688da021cc50146588c54c3759092ddf2a3e5b86d93383 Project ordered JSON batches and native snapshots into consume and apply_batch. Supply names, sizes and diagnostics for the receipt.
+    // verus-boundary abdcd9f8f75b53a9b388f3e60b7cb55d1ba7582b0fa3579b6d5d44204d15b531 Project ordered JSON batches and native snapshots into consume and apply_batch. Supply names, sizes and diagnostics for the receipt.
     pub(super) fn combine(args: &[String]) -> Result<String> {
         let (root, parent) = super::record_args(args, super::Request::Combine)?;
-        let spec: Batches = serde_json::from_reader(io::stdin().lock())?;
+        let (spec, channel) = crate::cli::batch_request::<Batches>("combine-record-batches")?;
         let root = File::from(open(
             root,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
@@ -692,6 +698,7 @@ mod native {
             })
             .collect::<Vec<_>>();
         let receipt=json!({"path":dir.path(),"records":live,"bytes":index.total,"conflicts":index.names.len()-live,"first_seen":first_seen,"rejected":rejected}).to_string()+"\n";
+        let receipt = crate::cli::batch_reply(channel.as_ref(), receipt)?;
         let _ = dir.keep();
         Ok(receipt)
     }

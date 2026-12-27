@@ -216,10 +216,10 @@ mod native {
         max_records: usize,
     }
 
-    // verus-boundary 817dbff4cc3bac85be70a937366abced4662d0842d56db2437ca2a013b67c3c3 Supply rawzip metadata, native decoding and file writes to walk_zip, entry admission, byte checks and finish_zip.
+    // verus-boundary 966709d7c0b84b0fb2f9269e9e237d3e6f2bbc0b58b32543a7202ebefc0a2443 Supply rawzip metadata, native decoding and file writes to walk_zip, entry admission, byte checks and finish_zip.
     pub(super) fn unpack(args: &[String]) -> Result<String> {
         let (path, parent) = record_args(args, Request::Zip)?;
-        let limits: Limits = serde_json::from_reader(io::stdin().lock())?;
+        let (limits, channel) = crate::cli::batch_request::<Limits>("unpack-zip-records")?;
         use std::os::unix::fs::OpenOptionsExt;
         let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
         let source = OpenOptions::new()
@@ -311,6 +311,7 @@ mod native {
         })?;
         let receipt =
             serde_json::json!({"path":dir.path(),"names":names,"bytes":total}).to_string() + "\n";
+        let receipt = crate::cli::batch_reply(channel.as_ref(), receipt)?;
         let _ = dir.keep();
         Ok(receipt)
     }

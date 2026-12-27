@@ -1191,37 +1191,30 @@ mod native {
         Ok(format!("{result}\n"))
     }
 
-    // verus-boundary 958aa1ed37eddaf98458cb0ba63904b632cb1e914fe0f1ec8d8a8ef449420731 Decode the install request and obtain the requested filesystem lock via select_install_lock.
+    // verus-boundary d847d06eb55c6a3b38df287a0b4081ee7186ad69da1f2cb2162a59c802c45143 Decode the install request and obtain the requested filesystem lock via select_install_lock.
     pub(super) fn install_command(args: &[String]) -> Result<String> {
         let lock = select_install_lock(args).ok_or(
             "expected install-groups --stage DIRECTORY --host-root DIRECTORY [--try-lock]",
         )?;
-        install_groups(
-            Path::new(&args[1]),
-            Path::new(&args[3]),
-            serde_json::from_reader(io::stdin().lock())?,
-            lock,
-        )
+        let (request, channel) = crate::cli::batch_request("install-groups")?;
+        let result = install_groups(Path::new(&args[1]), Path::new(&args[3]), request, lock)?;
+        crate::cli::batch_reply(channel.as_ref(), result)
     }
 
-    // verus-boundary 9e5332543114f0ee05cef848d6548f931439f5ef057cefac6a440d2e1c109819 Decode stdin and convert paths after archive_args admits the unpack command.
+    // verus-boundary 1fb0a22d3305a8aea996bdd6eee539bb6bd7d15e51230ad036d9fc69db993714 Decode stdin and convert paths after archive_args admits the unpack command.
     pub(super) fn unpack_command(args: &[String]) -> Result<String> {
         let (source, output) = super::archive_args(args, true)?;
-        unpack(
-            Path::new(source),
-            Path::new(output),
-            serde_json::from_reader(io::stdin().lock())?,
-        )
+        let (request, channel) = crate::cli::batch_request("unpack-files")?;
+        let result = unpack(Path::new(source), Path::new(output), request)?;
+        crate::cli::batch_reply(channel.as_ref(), result)
     }
 
-    // verus-boundary 6de93f4892954e09fa5b4267aabbf4d71e667b3634bf2e38888d8c68c18a40f7 Decode stdin and convert paths after archive_args admits the pack command.
+    // verus-boundary 3abd4361bac60d7a15ac3f2efe3a63674fda00bacb985c9a546c33c5bac117b8 Decode stdin and convert paths after archive_args admits the pack command.
     pub(super) fn dispatch(args: &[String]) -> Result<String> {
         let (source, output) = super::archive_args(args, false)?;
-        pack(
-            Path::new(source),
-            Path::new(output),
-            serde_json::from_reader(io::stdin().lock())?,
-        )
+        let (request, channel) = crate::cli::batch_request("pack-files")?;
+        let result = pack(Path::new(source), Path::new(output), request)?;
+        crate::cli::batch_reply(channel.as_ref(), result)
     }
 }
 

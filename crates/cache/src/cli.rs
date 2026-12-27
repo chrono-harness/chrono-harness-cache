@@ -214,6 +214,19 @@ fn on_presence<S,T,P,L>(item:Option<S>, absent:P, present:L) -> (out:T)
     match item { None => absent(), Some(s) => present(s) }
 }
 
+/// With no offer preserve the exact JSON string, including the final newline.
+fn encode_reply<C,T,E,F:FnOnce(C,T)->Result<T,E>>(
+    channel:Option<C>, value:T, send:F,
+) -> (out:Result<T,E>)
+    requires forall|c:C| channel == Some(c) ==> send.requires((c,value)),
+    ensures match channel {
+        None => out == Ok::<T,E>(value),
+        Some(c) => send.ensures((c,value),out),
+    },
+{
+    match channel { None => Ok(value), Some(c) => send(c,value) }
+}
+
 fn response<'a,T,H,D>(args:&'a [String], help:H, dispatch:D) -> (out: Result<T,T>)
     where H:FnOnce()->T, D:FnOnce(&'a [String])->Result<T,T>,
     requires help.requires(()), dispatch.requires((args,)),
@@ -301,6 +314,37 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 26589e85c0eb0d37b9f07a643fc888a94902aecb0be9c12258bc3ef04b8afd01 Read one optional bulk offer after argv validation. Supply stdin and authenticated bytes to on_presence before serde decoding.
+pub(crate) fn batch_request<T: serde::de::DeserializeOwned>(
+    operation: &str,
+) -> Result<(T, Option<chrono_bulk::Receiver>), Box<dyn std::error::Error>> {
+    let channel =
+        chrono_bulk::Receiver::from_env(operation, chrono_bulk::MAX_BYTES, chrono_bulk::MAX_BYTES)?;
+    let value = on_presence(
+        channel.as_ref(),
+        || serde_json::from_reader(io::stdin().lock()).map_err(|e| e.to_string()),
+        |link| {
+            let bytes = link.read(io::stdin().lock())?;
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+        },
+    )?;
+    Ok((value, channel))
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 77de97588c998be7956367d9c2f250c95df1b940a2196195e3b7860d8a32a558 Provide the negotiated writer and UTF-8 conversion to encode_reply. The CLI still owns stdout and the exit status.
+pub(crate) fn batch_reply(
+    channel: Option<&chrono_bulk::Receiver>,
+    value: String,
+) -> Result<String, Box<dyn std::error::Error>> {
+    encode_reply(channel, value, |link, value| {
+        let mut wire = Vec::new();
+        link.write(&mut wire, value.as_bytes())?;
+        Ok(String::from_utf8(wire)?)
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
 struct Sink {
     child: Child,
     writer: Option<ChildStdin>,
@@ -315,9 +359,10 @@ impl Drop for Sink {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Sink {
-    // verus-boundary 065650974eb639eeb13e3270383092ec71f96ad84b5c527202e861ed1bed8b6a Spawn the native child, read one line and project exact JSON equality to ready.
+    // verus-boundary 4a51141654749346604cde4d754497424980b31d50e7fb5e4f0264eac20cb9e2 Spawn the native child, read one line and project exact JSON equality to ready.
     fn open(root: &Path, operation: &str) -> io::Result<Self> {
         let mut child = Command::new(installed("chrono-diagnostics"))
+            .env_remove(chrono_bulk::ENV)
             .arg("cli-events-v1")
             .arg(root)
             .arg("chrono-cache")
@@ -381,17 +426,17 @@ fn chinese() -> bool {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary eddeae21746430d8ae20a62f85ec49b56e95b2a6f1f68800b8db927355d8d32d Format the command list with the introduction and recovery pair chosen by localized.
+// verus-boundary ccb8ca72ac8a9f914e84c846d39b30073b95664794cb9716869525865e7c3664 Format the command list with the introduction and recovery pair chosen by localized.
 fn help() -> String {
     let (intro, recovery) = localized(
         chinese(),
         (
             "Plan, restore and seal build caches.",
-            "Archive and record commands read JSON on stdin. On exit 2 check the inputs and original error.",
+            "Archive and record commands use JSON on stdin and stdout or negotiate verified files using CHRONO_BULK_V1. On exit 2 check the original error before retrying.",
         ),
         (
             "规划、恢复和封存构建缓存。",
-            "归档和记录命令从标准输入读取 JSON。失败时退出 2。请核对输入和原始错误。",
+            "归档和记录命令用标准输入输出传递 JSON，也可通过 CHRONO_BULK_V1 协商可核验的文件。退出 2 时先核对原始错误。",
         ),
     );
     format!(

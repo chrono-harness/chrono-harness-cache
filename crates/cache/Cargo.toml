@@ -1,6 +1,6 @@
 [package]
 name = "chrono-cache"
-version = "0.1.14"
+version = "0.1.15"
 edition = "2024"
 publish = false
 description = "Explicit cache input and artifact planning"
@@ -16,6 +16,7 @@ test = false
 bench = false
 
 [dependencies]
+chrono-bulk = { git = "https://github.com/chrono-harness/chrono-harness-runner", rev = "6987f8bd72036b7e46fa0acec9380b03c667067d" }
 flate2 = { version = "1", default-features = false, features = ["zlib"] }
 rustix = { version = "1", features = ["fs"] }
 tar = { version = "0.4", default-features = false }
