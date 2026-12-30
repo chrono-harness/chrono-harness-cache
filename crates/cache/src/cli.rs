@@ -227,14 +227,22 @@ fn encode_reply<C,T,E,F:FnOnce(C,T)->Result<T,E>>(
     match channel { None => Ok(value), Some(c) => send(c,value) }
 }
 
-fn response<'a,T,H,D>(args:&'a [String], help:H, dispatch:D) -> (out: Result<T,T>)
-    where H:FnOnce()->T, D:FnOnce(&'a [String])->Result<T,T>,
-    requires help.requires(()), dispatch.requires((args,)),
-    ensures if args.len() == 1 && (args@[0]@ == "--help"@ || args@[0]@ == "-h"@) {
+fn response<'a,T,H,V,D>(args:&'a [String], help:H, version:V, dispatch:D) -> (out: Result<T,T>)
+    where H:FnOnce()->T, V:FnOnce()->T, D:FnOnce(&'a [String])->Result<T,T>,
+    requires help.requires(()), version.requires(()), dispatch.requires((args,)),
+    ensures if args.len() == 1 && args@[0]@ == "--version"@ {
+        out matches Ok(t) && version.ensures((),t)
+    } else if args.len() == 1 && (args@[0]@ == "--help"@ || args@[0]@ == "-h"@) {
         out matches Ok(t) && help.ensures((),t)
     } else { dispatch.ensures((args,),out) },
 {
-    if decision::help_request(args) { Ok(help()) } else { dispatch(args) }
+    if args.len() == 1 && args[0].as_str() == "--version" {
+        Ok(version())
+    } else if decision::help_request(args) {
+        Ok(help())
+    } else {
+        dispatch(args)
+    }
 }
 
 fn delivered<T>(written: Result<(),T>, business:Result<u8,T>) -> (out:Result<u8,T>)
@@ -426,7 +434,7 @@ fn chinese() -> bool {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ccb8ca72ac8a9f914e84c846d39b30073b95664794cb9716869525865e7c3664 Format the command list with the introduction and recovery pair chosen by localized.
+// verus-boundary 1e0f364d0f98dc750fdf1d04ffd29665dea65a7203d76d3df056733727477446 Format the command list with the introduction and recovery pair chosen by localized.
 fn help() -> String {
     let (intro, recovery) = localized(
         chinese(),
@@ -441,6 +449,7 @@ fn help() -> String {
     );
     format!(
         "{intro}
+chrono-cache --version
 chrono-cache plan --host-root DIR --config FILE --consumer ID [--plan-output FILE] [--github-output FILE]
 chrono-cache recover --host-root DIR --config FILE --plan FILE --steps-env NAME
 chrono-cache seal --host-root DIR --config FILE --plan FILE --steps-env NAME --work ID --github-output FILE
@@ -459,7 +468,7 @@ CHRONO_CLI_LOCALE=en|zh-CN\n"
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d530786767398483de5796b08e04a8b00f17fbaf71b659f41850178119d82ded Connect decode, process_args, response, output, publish and finish_business to OS argv, tracing and stdio.
+// verus-boundary f16daa197bfcf9c53b999ecbc9b22e5bf20804c4491eb476dbc1443ce5398139 Connect decode, process_args, response, output, publish and finish_business to OS argv, tracing and stdio.
 fn drive(args: &[OsString], sink: &mut Option<Sink>) -> io::Result<u8> {
     process_args(
         decode(args, |arg| (arg.to_str(), arg.as_encoded_bytes())),
@@ -484,7 +493,12 @@ fn drive(args: &[OsString], sink: &mut Option<Sink>) -> io::Result<u8> {
             let run = || {
                 let (written, result) = decision::output(
                     Ok(()),
-                    response(&decoded, help, crate::dispatch),
+                    response(
+                        &decoded,
+                        help,
+                        || concat!("chrono-cache ", env!("CARGO_PKG_VERSION"), "\n").to_owned(),
+                        crate::dispatch,
+                    ),
                     |_, output| {
                         let mut stdout = io::stdout().lock();
                         stdout

@@ -4,7 +4,7 @@
 
 Use `chrono-cache` to plan, restore and seal build caches. A hit can save compilation time. The current build and checks still establish whether the candidate works.
 
-Use `chrono-cache --help` for command syntax. Set `CHRONO_CLI_LOCALE=zh-CN` for Chinese help and usage errors. Unset or unrecognized values select English. Keys, JSON diagnostics and underlying errors retain their original format.
+Run `chrono-cache --version` to read `chrono-cache <version>` before planning. The version matches `planner.version` in the plan. Use `chrono-cache --help` for command syntax. Set `CHRONO_CLI_LOCALE=zh-CN` for Chinese help and usage errors. Unset or unrecognized values select English. Keys, JSON diagnostics and underlying errors retain their original format.
 
 ## Make your first key
 

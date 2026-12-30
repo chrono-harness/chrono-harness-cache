@@ -3,6 +3,18 @@
   "repository": "chrono-harness/chrono-harness-cache",
   "requirements": [
     {
+      "id": "cache/planner-version",
+      "title": "生成计划前核对已安装的规划程序版本",
+      "behavior": "宿主无需提供缓存配置即可查询编译时的产品版本。",
+      "acceptance": [
+        "从 0.1.16 起，单独运行 chrono-cache --version 退出 0，所有语言环境下均依次输出 chrono-cache、一个空格、planner.version 和换行符 LF。带额外参数退出 2，标准输出为空。"
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-cache/issues/289"
+      ]
+    },
+    {
       "id": "cache/cache-ownership",
       "title": "登记缓存生产者与观察保存边界",
       "behavior": "v2 缓存订阅引用现役操作。恢复前确认生产操作仍在计划内。仅消费者增减时保留未变产物的兼容身份。实际恢复与保存观察取自原生 action 日志，运行所需原件由其生产者保存。",

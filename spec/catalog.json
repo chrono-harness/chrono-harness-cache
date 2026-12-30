@@ -3,6 +3,18 @@
   "repository": "chrono-harness/chrono-harness-cache",
   "requirements": [
     {
+      "id": "cache/planner-version",
+      "title": "Identify the installed planner before creating a plan",
+      "behavior": "Hosts can query the built product version without providing a cache configuration.",
+      "acceptance": [
+        "From 0.1.16, chrono-cache --version alone exits 0 and prints chrono-cache, a space, planner.version and LF in every locale. Extra arguments exit 2 with empty stdout."
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-cache/issues/289"
+      ]
+    },
+    {
       "id": "cache/cache-ownership",
       "title": "Register cache producers and the limits of save observations",
       "behavior": "A v2 subscription references active operations. Before restoring, verify that the producer is still in the plan. Adding or removing consumers alone preserves compatibility for unchanged outputs. Native action logs record actual restore and save observations. Producers retain the originals the run needs.",
