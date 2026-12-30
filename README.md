@@ -27,7 +27,9 @@ This repository's [macOS job](.github/actions/native-check/action.yml) starts wi
 
 1. Confirm the producer is still in the plan. `planner.version` identifies the product version and `planner.sha256` the executable that produced the plan. Preview suffixes identify a channel. Promotion retains the product version.
 2. Restore before building. Use `recover` with the original step observations. On a miss or corruption, preserve the error, discard only registered failed restores under host policy and rebuild. With compatible build settings, Cargo can restore outputs from earlier sources and rebuild incrementally.
-3. Run the selected checks even on a hit. After producers finish, `seal` verifies the manifest before the designated job saves the archive. Inspect native logs and the GitHub API to confirm backend storage.
+3. Run the selected checks even on a hit. After producers finish, `seal` reads the selected caches' registered compatibility and source inputs again before writing producer manifests or save flags. If a key-bearing observation changed, start with a fresh plan and rebuild. Keep registered inputs stable through the build and seal. Inspect native logs and the GitHub API to confirm backend storage.
+
+At seal time, command probes keep their original stdout and stderr. Seal rechecks the executable, effective declared environment and the physical file named by a `file-path` probe. Register any other mutable inputs that can affect a probe result. A `json-value` input compares the selected value, so formatting or unrelated JSON changes can preserve the key.
 
 ## Pack and install files
 

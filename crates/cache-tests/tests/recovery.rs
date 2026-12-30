@@ -1416,6 +1416,85 @@ fn recovery_preserves_marker_bytes_and_later_matches_cannot_repair_a_bad_row() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn seal_rechecks_selected_source_and_compatibility_inputs_before_any_publication() {
+    use super::cache_host::seal_command;
+    let (host, mut config, _) = verified_host();
+    let root = host.path();
+    config["caches"]["other"]["consumers"] = json!(["check.other", "check.one"]);
+    config["caches"]["other"]["source_inputs"] = json!(["compiler"]);
+    config["caches"]["other"]["compatibility_inputs"] = json!(["profile"]);
+    config["caches"]["other"]["verify_contents"] = json!(true);
+    fs::write(
+        root.join(".chrono-harness/operations.json"),
+        br#"{"build":["build.project","build.other"],"other":"build.other"}"#,
+    )
+    .unwrap();
+    config["inputs"]["build-mode"] = json!({
+        "kind":"json-value","path":"settings.json","pointer":"/mode"
+    });
+    config["caches"]["project"]["compatibility_inputs"] = json!(["compiler", "build-mode"]);
+    let settings = root.join("settings.json");
+    fs::write(&settings, br#"{"mode":"dev","notes":0}"#).unwrap();
+    save_rebuilt_plan(root, &config);
+    fs::write(root.join("out/project/partial"), b"rebuilt output").unwrap();
+    let before = fs::read(root.join("out/project/partial")).unwrap();
+    let first = root.join("out/other/.chrono-cache-content-v1.json");
+    let second = root.join("out/project/.chrono-cache-content-v1.json");
+    let flags = root.join("flags");
+    fs::write(&flags, b"existing=yes\n").unwrap();
+    let plan = ".chrono-harness/state/restore/plan.json";
+    let run = |cache| {
+        seal_command(root, plan, cache)
+            .arg("--github-output")
+            .arg(&flags)
+            .output()
+            .unwrap()
+    };
+    for (path, input, old, new) in [
+        ("source", "source", "source-one", "source-two"),
+        ("compiler", "compiler", "compiler-one", "compiler-two"),
+        (
+            "settings.json",
+            "build-mode",
+            r#"{"mode":"dev","notes":0}"#,
+            r#"{"mode":"release","notes":0}"#,
+        ),
+    ] {
+        fs::write(root.join(path), new).unwrap();
+        let rejected = run(None);
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+        assert!(rejected.stdout.is_empty(), "{rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(&format!("seal input {input}")),
+            "{rejected:?}"
+        );
+        assert!(!first.exists() && !second.exists());
+        assert!(
+            !root
+                .join(".chrono-harness/state/restore/seal.json")
+                .exists()
+        );
+        assert_eq!(fs::read(&flags).unwrap(), b"existing=yes\n");
+        assert_eq!(fs::read(root.join("out/project/partial")).unwrap(), before);
+        fs::write(root.join(path), old).unwrap();
+    }
+    fs::write(&settings, r#"{ "notes": 1, "mode": "dev" }"#).unwrap();
+    fs::write(root.join("source"), b"changed outside selected cache").unwrap();
+    let scoped = run(Some("other"));
+    assert!(scoped.status.success(), "{scoped:?}");
+    assert!(first.is_file() && !second.exists());
+    assert_eq!(
+        fs::read(&flags).unwrap(),
+        b"existing=yes\ncache_0_sealed=true\n"
+    );
+    fs::write(root.join("source"), b"source-one").unwrap();
+    let equivalent = run(Some("project"));
+    assert!(equivalent.status.success(), "{equivalent:?}");
+    assert!(second.is_file());
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn provider_indices_bind_plan_restore_and_scoped_seal_to_the_same_rows() {
     use super::cache_host::{plan_args, seal_command};
     let (host, mut config) = fixture();

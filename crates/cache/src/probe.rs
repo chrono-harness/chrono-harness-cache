@@ -35,32 +35,27 @@ fn environment_value<'a,D,H:FnOnce(&'a [u8])->D>(bytes:&'a [u8], hash:H)
 
 /// Only a file-path probe interprets stdout. Keep the receipt on every
 /// failure and pass the validated byte boundary to the native resolver.
-fn probe_output<'a,S,E,D,B,F>(kind:&ResultKind, observation:S, bytes:&'a [u8],
-    decode:D, bad_path:B, file:F) -> (out:Result<S,E>)
+fn probe_output<'a,S,E,D,B,F>(bytes:&'a [u8], decode:D, bad_path:B, file:F) -> (out:Result<S,E>)
     where D:FnOnce(&'a [u8])->Result<&'a str,E>, B:FnOnce()->E,
-        F:FnOnce(S,&'a str,usize)->Result<S,E>,
+        F:FnOnce(&'a str,usize)->Result<S,E>,
     requires decode.requires((bytes,)), bad_path.requires(()),
-        forall|value:&'a str,end:usize| file.requires((observation,value,end)),
-    ensures match kind {
-        ResultKind::Stdout => out == Ok::<S,E>(observation),
-        ResultKind::FilePath => exists|decoded:Result<&'a str,E>|
+        forall|value:&'a str,end:usize| file.requires((value,end)),
+    ensures exists|decoded:Result<&'a str,E>|
             #[trigger] decode.ensures((bytes,),decoded) && match decoded {
                 Err(e) => out == Err::<S,E>(e),
                 Ok(value) => (exists|end:usize| single_absolute_path(value.spec_bytes(),end as int)
-                    && #[trigger] file.ensures((observation,value,end),out))
+                    && #[trigger] file.ensures((value,end),out))
                     || ((forall|i:int| !single_absolute_path(value.spec_bytes(),i))
                         && (out matches Err(e) && bad_path.ensures((),e))),
             },
-    },
 {
-    if matches!(kind,ResultKind::Stdout) { return Ok(observation); }
     let decoded = decode(bytes);
     assert(decode.ensures((bytes,),decoded));
     let value = decoded?;
     match probe_path_end(value.as_bytes()) {
         Some(end) => {
-            let result = file(observation,value,end);
-            assert(file.ensures((observation,value,end),result));
+            let result = file(value,end);
+            assert(file.ensures((value,end),result));
             result
         },
         None => Err(bad_path()),
@@ -177,12 +172,31 @@ pub fn admit_probe<E, T>(
     };
     (terminal, result)
 }
+
+/// Only file-path probes need the retained stdout to locate a physical input.
+fn retained_probe_file<T, F: FnOnce() -> Result<T, String>>(kind: &ResultKind, read: F)
+    -> (out: Result<Option<T>, String>)
+    requires read.requires(()),
+    ensures match kind {
+        ResultKind::Stdout => out == Ok::<Option<T>, String>(None),
+        ResultKind::FilePath => match out {
+            Ok(Some(value)) => read.ensures((), Ok(value)),
+            Err(error) => read.ensures((), Err(error)),
+            Ok(None) => false,
+        },
+    },
+{
+    match kind {
+        ResultKind::Stdout => Ok(None),
+        ResultKind::FilePath => Ok(Some(read()?)),
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
 use crate::retention::CommandSpec;
 #[cfg(not(verus_keep_ghost))]
-use crate::{collect_inputs, file_identity, inherited_value, sha256};
+use crate::{collect_inputs, decode, file_identity, inherited_value, no_symlink_parents, sha256};
 #[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, Serialize};
 #[cfg(not(verus_keep_ghost))]
@@ -191,7 +205,112 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 53cf50488c10c623cfe150c841ffae2518b6d85bd5b8c8be270a5dbac957298a Supply process and owner IO to dispatch_probe and check_receipt. Encode environment_value, resolve the path selected by probe_output and publish the original digest.
+// verus-boundary be4dfe46af76345a182d7fa2884965bd8f38e2e8bb6a7ccbf42b98f62684ce5c Read the declared inherited variables and executable, and pass them to collect_inputs and program resolution.
+fn prepare_command(
+    root: &Path,
+    command: &CommandSpec,
+    inherit: &[String],
+) -> Result<(CommandSpec, String), String> {
+    let mut command = command.clone();
+    let (env, refreshed) = collect_inputs(
+        command.env,
+        inherit,
+        &|_, _| false,
+        &|name| {
+            inherited_value(
+                std::env::var(name).map_err(|e| (matches!(e, std::env::VarError::NotPresent), e)),
+            )
+            .map_err(|e| format!("environment {name}: {e}"))
+        },
+        &|mut env, name, value| {
+            env.insert(name.clone(), value);
+            env
+        },
+    );
+    refreshed?;
+    command.env = env;
+    let executable = command.program(root)?;
+    let (executable_sha256, _) = file_identity(&executable)?;
+    command.program = executable
+        .to_str()
+        .ok_or("non-UTF8 executable path")?
+        .to_owned();
+    Ok((command, executable_sha256))
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 99c2ffe00eae2d3bd7c240e1c585b3590c1ed097a66d791ee8f2d773654775b0 Encode the ordered environment_value digests without exposing variable values.
+fn observed_environment(environment: &BTreeMap<String, String>) -> Value {
+    let values: BTreeMap<_, _> = environment
+        .iter()
+        .map(|(name, value)| (name, environment_value(value.as_bytes(), sha256)))
+        .collect();
+    json!(values)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 9e928c747ec7a8b066712ebb687fd4b3acb146594e2119fa94dd06f44b68c278 Decode the retained stdout and supply the physical file identity for the byte range selected by probe_output.
+fn observed_output(bytes: &[u8], original: &str) -> Result<Value, String> {
+    probe_output(
+        bytes,
+        |bytes| {
+            std::str::from_utf8(bytes)
+                .map_err(|e| format!("E_CACHE_PROBE: path encoding: {e}; original {original}"))
+        },
+        || format!("E_CACHE_PROBE: expected one absolute file path; original {original}"),
+        |value, end| {
+            let actual = fs::canonicalize(&value[..end])
+                .map_err(|e| format!("E_CACHE_PROBE: {e}; original {original}"))?;
+            let (digest, length) = file_identity(&actual)
+                .map_err(|e| format!("E_CACHE_PROBE: {e}; original {original}"))?;
+            Ok(json!({"path":actual,"sha256":digest,"length":length}))
+        },
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 3bf222efb540a8276ebfb20a0c40da9fd2d18276e4d880917d63ed110ad88173 Read the executable and environment without launching the probe. Hash and decode the retained receipt selected by retained_probe_file and update the observed JSON fields.
+pub(crate) fn reobserve(
+    root: &Path,
+    command: &CommandSpec,
+    inherit: &[String],
+    result: &ResultKind,
+    prior: &Value,
+) -> Result<Value, String> {
+    #[derive(Deserialize)]
+    struct CapturedOutput {
+        stdout_bytes: Vec<u8>,
+    }
+    let (command, executable_sha256) = prepare_command(root, command, inherit)?;
+    let selected = retained_probe_file(result, || {
+        let original = prior["original"]["path"]
+            .as_str()
+            .ok_or("probe original missing")?;
+        let expected = prior["original"]["sha256"]
+            .as_str()
+            .ok_or("probe original digest missing")?;
+        let raw = fs::read(no_symlink_parents(root, original)?).map_err(|e| e.to_string())?;
+        crate::content::check_seal_input(expected, Ok(sha256(&raw)), || {
+            format!("probe original bytes changed: {original}")
+        })?;
+        let captured: CapturedOutput = decode(&raw)?;
+        observed_output(&captured.stdout_bytes, original)
+    })?;
+    let mut observed = prior["observation"]
+        .as_object()
+        .ok_or("probe observation missing")?
+        .clone();
+    observed.insert("executable".into(), json!(command.program));
+    observed.insert("executable_sha256".into(), json!(executable_sha256));
+    observed.insert("environment".into(), observed_environment(&command.env));
+    if let Some(file) = selected {
+        observed.insert("file".into(), file);
+    }
+    Ok(Value::Object(observed))
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary e84adb146b3913704840e446962319cfb035308224cf4d71b2c7983740e65609 Supply process and owner IO to dispatch_probe and check_receipt. Encode the environment and the file observation selected by retained_probe_file.
 pub fn observe(
     root: &Path,
     command: &CommandSpec,
@@ -212,34 +331,7 @@ pub fn observe(
         "launch":"launch.json","stdout":"stdout","stderr":"stderr",
         "wait":"original process engine native join; absent terminal result stays unknown"});
     attempt.record(&directory.join("intent.json"), &intent)?;
-    let prepared = (|| {
-        let mut command = command.clone();
-        let (env, refreshed) = collect_inputs(
-            command.env,
-            inherit,
-            &|_, _| false,
-            &|name| {
-                inherited_value(
-                    std::env::var(name)
-                        .map_err(|e| (matches!(e, std::env::VarError::NotPresent), e)),
-                )
-                .map_err(|e| format!("environment {name}: {e}"))
-            },
-            &|mut env, name, value| {
-                env.insert(name.clone(), value);
-                env
-            },
-        );
-        refreshed?;
-        command.env = env;
-        let executable = command.program(root)?;
-        let (executable_sha256, _) = file_identity(&executable)?;
-        command.program = executable
-            .to_str()
-            .ok_or("non-UTF8 executable path")?
-            .to_owned();
-        Ok((command, executable_sha256))
-    })();
+    let prepared = prepare_command(root, command, inherit);
     let (invoked, evaluated) = dispatch_probe(
         prepared,
         |(command, executable_sha256)| {
@@ -315,33 +407,15 @@ pub fn observe(
             process.exit_code, process.failure
         ),
     })?;
-    let environment: BTreeMap<_, _> = process
-        .environment
-        .iter()
-        .map(|(name, value)| (name, environment_value(value.as_bytes(), sha256)))
-        .collect();
-    let observed = json!({"executable":process.executable,"executable_sha256":process.sha256,
-        "argv":process.argv,"environment":environment,"exit_code":process.exit_code,
+    let mut observed = json!({"executable":process.executable,"executable_sha256":process.sha256,
+        "argv":process.argv,"environment":observed_environment(&process.environment),"exit_code":process.exit_code,
         "stdout_sha256":process.stdout_sha256,"stdout_length":process.stdout_bytes.len(),
         "stderr_sha256":process.stderr_sha256,"stderr_length":process.stderr_bytes.len()});
-    let observed = probe_output(
-        result,
-        observed,
-        &process.stdout_bytes,
-        |bytes| {
-            std::str::from_utf8(bytes)
-                .map_err(|e| format!("E_CACHE_PROBE: path encoding: {e}; original {original}"))
-        },
-        || format!("E_CACHE_PROBE: expected one absolute file path; original {original}"),
-        |mut observed, value, end| {
-            let actual = fs::canonicalize(&value[..end])
-                .map_err(|e| format!("E_CACHE_PROBE: {e}; original {original}"))?;
-            let (digest, length) = file_identity(&actual)
-                .map_err(|e| format!("E_CACHE_PROBE: {e}; original {original}"))?;
-            observed["file"] = json!({"path":actual,"sha256":digest,"length":length});
-            Ok(observed)
-        },
-    )?;
+    if let Some(file) =
+        retained_probe_file(result, || observed_output(&process.stdout_bytes, &original))?
+    {
+        observed["file"] = file;
+    }
     Ok((
         observed,
         json!({"path":original,"sha256":original_digest,"attempt_id":attempt.publication.id()}),

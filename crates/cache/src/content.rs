@@ -7,7 +7,12 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-use super::producer_can_seal;
+use super::{
+    plan_source::{collect_plan_inputs, input_result},
+    producer_can_seal,
+};
+#[cfg(not(verus_keep_ghost))]
+use crate::collect_plan_inputs;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_planner::producer_can_seal;
 use vstd::string::StringExecFns;
@@ -71,6 +76,38 @@ pub fn seal_step(method: bool, requested: Option<&str>, id: &str, saved: Option<
 {
     if !method || matches!(requested, Some(name) if name != id) || saved == Some(false) { None }
     else if bootstrap { Some("--bootstrap") } else { Some("--work") }
+}
+
+/// Check both input groups only for a cache selected for sealing. Earlier
+/// observations are shared with later selected caches in the same invocation.
+fn check_seal_inputs<S, K, R, A>(state: S, step: Option<&str>, compatibility: &[String], source: &[String],
+    known: &K, read: &R, add: &A) -> (out: (S, Result<(), String>))
+    where K: Fn(&S, &String) -> bool, R: Fn(&String) -> Result<Option<()>, String>,
+        A: Fn(S, &String, ()) -> S,
+    requires forall|s: &S, id: &String| known.requires((s, id)),
+        forall|id: &String| read.requires((id,)),
+        forall|s: S, id: &String| add.requires((s, id, ())),
+    ensures if step.is_none() { out == (state, Ok::<(), String>(())) }
+        else { exists|first: (S, Result<(), String>)|
+            #[trigger] input_result(state, compatibility, known, read, add, first)
+            && if first.1.is_err() { out == first }
+               else { input_result(first.0, source, known, read, add, out) }
+        },
+{
+    if step.is_none() { return (state, Ok(())); }
+    collect_plan_inputs(state, compatibility, source, known, read, add)
+}
+
+pub(crate) fn check_seal_input<F: FnOnce() -> String>(expected: &str,
+    actual: Result<String, String>, mismatch: F) -> (out: Result<(), String>)
+    requires mismatch.requires(()),
+    ensures match actual {
+        Err(e) => out == Err::<(), String>(e),
+        Ok(a) => if a@ == expected@ { out == Ok::<(), String>(()) }
+            else { out matches Err(e) && mismatch.ensures((), e) },
+    },
+{
+    if actual?.as_str() == expected { Ok(()) } else { Err(mismatch()) }
 }
 
 #[cfg_attr(not(verus_keep_ghost), derive(serde::Serialize))]
@@ -576,7 +613,7 @@ use crate::{decode, file_identity, no_symlink_parents};
 use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -760,7 +797,7 @@ pub(crate) fn verify(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 31e7dbbeb780115527d39a6c7a50e4cb25a0c0b1b15ff522e31c1dae3d42c272 Supply argv, step JSON, cache membership and marker IO to seal_scope, seal_step, record_seal, seal_receipt and publish_seal_outputs.
+// verus-boundary 2f1af8e04bb77edede7e8aeb3cad1c7106b48822946799014178ac2929609737 Supply argv, step JSON, registered inputs and marker IO to seal_scope, seal_step, check_seal_inputs, record_seal, seal_receipt and publish_seal_outputs.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let options = super::parse_options(args, true)
         .ok_or("E_CACHE_CONTENT: invalid or duplicate seal option")?;
@@ -777,7 +814,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     }
     let plan_raw = fs::read(no_symlink_parents(&root, plan_path)?).map_err(|e| e.to_string())?;
     let plan: Value = decode(&plan_raw)?;
-    revalidate(&root, required("--config")?, &plan)?;
+    let config = revalidate(&root, required("--config")?, &plan)?;
     let current = super::current_executable_identity()?;
     if !super::verified_planner::matches_planner_identity(
         plan["planner"]["sha256"].as_str(),
@@ -814,16 +851,50 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         super::known_selection(&bootstrap_saves, &known),
         requested.map(|id| caches.contains_key(id)),
     )?;
-    let report = json!({"schema":"chrono-cache-seal/v1","plan":{"path":plan_path,"sha256":crate::sha256(&plan_raw)},
-        "native_steps":super::retain_original(&root,&directory,"producer-steps",steps_raw.as_bytes())?,"caches":{}});
-    let seal_cache = |id: &String, cache: &Value| -> Result<Option<(Value, bool)>, String> {
-        let Some(step) = seal_step(
+    let groups = super::ordered_caches(caches);
+    let step_for = |id: &String, cache: &Value| {
+        seal_step(
             cache["content_verification"] == METHOD,
             requested,
             id,
             saves.as_ref().map(|items| super::for_consumer(items, id)),
             super::for_consumer(&bootstrap_saves, id),
-        ) else {
+        )
+    };
+    // Observe inputs independently of artifact bytes and before any cache
+    // marker can be written, including when a later cache has a stale input.
+    super::verified_planner::plan_recovery_caches(
+        BTreeSet::new(),
+        &groups,
+        &|seen, _, &(id, cache)| {
+            let registered = &config.caches[id];
+            check_seal_inputs(
+                seen,
+                step_for(id, cache),
+                &registered.compatibility_inputs,
+                &registered.source_inputs,
+                &|seen: &BTreeSet<String>, input| seen.contains(input),
+                &|input| {
+                    super::recheck_seal_input(
+                        &root,
+                        input,
+                        &config.inputs[input],
+                        &plan["inputs"][input],
+                    )
+                    .map(Some)
+                },
+                &|mut seen: BTreeSet<String>, input, ()| {
+                    seen.insert(input.clone());
+                    seen
+                },
+            )
+        },
+    )
+    .1?;
+    let report = json!({"schema":"chrono-cache-seal/v1","plan":{"path":plan_path,"sha256":crate::sha256(&plan_raw)},
+        "native_steps":super::retain_original(&root,&directory,"producer-steps",steps_raw.as_bytes())?,"caches":{}});
+    let seal_cache = |id: &String, cache: &Value| -> Result<Option<(Value, bool)>, String> {
+        let Some(step) = step_for(id, cache) else {
             return Ok(None);
         };
         let work = required(step)?;
@@ -922,7 +993,6 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         result.map(Some)
     };
     // Use recovery's first-error traversal. Indices stay relative to the full plan.
-    let groups = super::ordered_caches(caches);
     let ((report, outputs), status) = super::verified_planner::plan_recovery_caches(
         (report, String::new()),
         &groups,

@@ -101,14 +101,16 @@
       "title": "Reject reuse across incompatible builds",
       "behavior": "When the toolchain, target, profile, features or other relevant build inputs change, reject mismatched caches and executables. Build cold or rebuild through the registered entry point.",
       "acceptance": [
-        "Change one compatibility input for the same project. The previous hit fails the current binding check and a build can proceed with current inputs."
+        "Change one compatibility input for the same project. The previous hit fails the current binding check and a build can proceed with current inputs.",
+        "Change a selected compatibility or source observation after planning and complete the producer. Seal exits 2 before writing any producer manifest or save flag for the invocation. Unchanged key-bearing observations can seal after a successful producer."
       ],
       "requires": [
         "cache/rust-host-adoption"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-cache/issues/9",
-        "https://github.com/chrono-harness/chrono-harness-cache/issues/9#issuecomment-7163662446"
+        "https://github.com/chrono-harness/chrono-harness-cache/issues/9#issuecomment-7163662446",
+        "https://github.com/chrono-harness/chrono-harness-cache/issues/292"
       ]
     },
     {
