@@ -56,6 +56,100 @@ use std::fs;
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn seal_rechecks_probe_inputs_without_dispatching_another_probe() {
+    use std::os::unix::fs::symlink;
+
+    for change in [
+        "environment",
+        "executable",
+        "selected-file",
+        "selected-link",
+    ] {
+        let (host, mut config) = fixture();
+        let root = host.path();
+        mock_git(root);
+        config["require_primary_checkout"] = json!(true);
+        config["recover_failed_restores"] = json!(true);
+        config["recover_unconfirmed_restores"] = json!(true);
+        config["caches"]["project"]["verify_contents"] = json!(true);
+        let tool = root.join("probe");
+        fs::copy(env!("CARGO_BIN_EXE_chrono-cache-test-probe"), &tool).unwrap();
+        let count = root.join("invocations");
+        let selected = root.join("compiler");
+        let link = root.join("selected");
+        symlink(&selected, &link).unwrap();
+        let file_path = change.starts_with("selected");
+        probe_config(
+            root,
+            &mut config,
+            if file_path {
+                json!(["file", link])
+            } else {
+                json!(["count", count])
+            },
+        );
+        let compiler = &mut config["inputs"]["compiler"];
+        compiler["command"]["program"] = json!(tool);
+        compiler["inherit"] = json!(["TEST_SEAL_SDK"]);
+        if file_path {
+            compiler["result"] = json!("file-path");
+        }
+        fs::write(root.join(".chrono-harness/cache.json"), config.to_string()).unwrap();
+        let plan = ".chrono-harness/state/restore/plan.json";
+        let planned = std::process::Command::new(env!("CARGO_BIN_EXE_chrono-cache-test-cli"))
+            .args(cache_host::plan_args(root, plan))
+            .env("TEST_SEAL_SDK", "original")
+            .output()
+            .unwrap();
+        assert!(planned.status.success(), "{planned:?}");
+        let attempt = attempt_path(root, plan);
+        let commands = || fs::read_dir(&attempt).unwrap().count();
+        let before = commands();
+        let artifact = root.join("out/project");
+        fs::create_dir_all(&artifact).unwrap();
+        fs::write(artifact.join("object"), b"built").unwrap();
+        match change {
+            "executable" => fs::write(&tool, b"replacement tool").unwrap(),
+            "selected-file" => fs::write(&selected, b"changed compiler").unwrap(),
+            "selected-link" => {
+                let replacement = root.join("another-compiler");
+                fs::copy(&selected, &replacement).unwrap();
+                fs::remove_file(&link).unwrap();
+                symlink(replacement, &link).unwrap();
+            }
+            _ => {}
+        }
+        let flags = root.join("flags");
+        let rejected = seal_command(root, plan, Some("project"))
+            .env(
+                "TEST_SEAL_SDK",
+                if change == "environment" {
+                    "changed"
+                } else {
+                    "original"
+                },
+            )
+            .arg("--github-output")
+            .arg(&flags)
+            .output()
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+        assert!(rejected.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("seal input compiler"),
+            "{rejected:?}"
+        );
+        assert_eq!(commands(), before);
+        assert!(!flags.exists());
+        assert!(!artifact.join(".chrono-cache-content-v1.json").exists());
+        if !file_path {
+            assert_eq!(fs::read(&count).unwrap(), b"x");
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn recovery_and_seal_keep_probe_custody_until_final_consumer_releases() {
     let (root, mut config) = fixture();
     mock_git(root.path());

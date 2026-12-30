@@ -786,6 +786,26 @@ fn read_input<V,C,R,F,J,E,L,P,G>(input: &InputDeclaration<V,C,R>,
     }
 }
 
+/// Probe output stays bound to the original invocation. The command reader
+/// rechecks its physical inputs and has no process-dispatch capability.
+fn read_seal_input<V,C,R,T,P,O>(input: &InputDeclaration<V,C,R>, probe: P, ordinary: O)
+    -> (out: Result<T,String>)
+    where P: FnOnce(&C, &Vec<String>, &R) -> Result<T,String>,
+        O: FnOnce() -> Result<T,String>,
+    requires ordinary.requires(()),
+        forall|c:&C, i:&Vec<String>, r:&R| probe.requires((c,i,r)),
+    ensures match input {
+        InputDeclaration::Command { command,inherit,result } =>
+            probe.ensures((command,inherit,result),out),
+        _ => ordinary.ensures((),out),
+    },
+{
+    match input {
+        InputDeclaration::Command { command,inherit,result } => probe(command,inherit,result),
+        _ => ordinary(),
+    }
+}
+
 /// JSON null is a selected value. Only absence of the pointer is an error.
 fn selected_json<T,F: FnOnce(&str) -> Option<T>>(path: &str, pointer: &str, select: F)
     -> (out: Result<T,String>)
@@ -2833,6 +2853,22 @@ fn observe(
         reading,
     })
     .map_err(|e| e.to_string())
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 097ff6daf65d6e75dc6209e61a0195903880efd0a7975797e24779b9ad56f58b Project the key-bearing observation for read_seal_input and check_seal_input. Render the responsible input and original observation error.
+fn recheck_seal_input(root: &Path, id: &str, input: &Input, prior: &Value) -> Result<(), String> {
+    let observed = read_seal_input(
+        input,
+        |command, inherit, result| probe::reobserve(root, command, inherit, result, prior),
+        || observe(root, input, None, id).map(|mut receipt| receipt["observation"].take()),
+    );
+    content::check_seal_input(
+        &digest(&prior["observation"])?,
+        observed.and_then(|value| digest(&value)),
+        || "observation changed since plan".into(),
+    )
+    .map_err(|error| format!("E_CACHE_CONTENT: seal input {id}: {error}"))
 }
 
 #[cfg(not(verus_keep_ghost))]

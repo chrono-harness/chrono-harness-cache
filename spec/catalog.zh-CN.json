@@ -101,14 +101,16 @@
       "title": "拒绝跨编译兼容域复用",
       "behavior": "工具链、target、profile、features 或其他适用构建输入变化时，拒绝使用不匹配的旧缓存和直接执行物，按登记入口冷构建或重建。",
       "acceptance": [
-        "为同一项目切换一项兼容输入后，旧命中无法通过当前绑定，构建可从当前输入恢复。"
+        "为同一项目切换一项兼容输入后，旧命中无法通过当前绑定，构建可从当前输入恢复。",
+        "规划后改变选中缓存的兼容或源输入观察并完成生产。封存在写入本次调用的任何生产清单或保存标志之前退出，退出码为 2。影响键的观察保持一致且生产成功时可封存。"
       ],
       "requires": [
         "cache/rust-host-adoption"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-cache/issues/9",
-        "https://github.com/chrono-harness/chrono-harness-cache/issues/9#issuecomment-7163662446"
+        "https://github.com/chrono-harness/chrono-harness-cache/issues/9#issuecomment-7163662446",
+        "https://github.com/chrono-harness/chrono-harness-cache/issues/292"
       ]
     },
     {
