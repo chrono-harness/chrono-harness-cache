@@ -1,4 +1,9 @@
 [
+  {"requirement":"cache/planner-version","criterion":"edb50cc81e8e22d46fd6e3f3aa0e5e9a17d9055e","kind":"source","path":"crates/cache/src/cli.rs","owner":"cache"},
+  {"requirement":"cache/planner-version","criterion":"edb50cc81e8e22d46fd6e3f3aa0e5e9a17d9055e","kind":"proof","path":"crates/cache/src/cli.rs","owner":"cache"},
+  {"requirement":"cache/planner-version","criterion":"edb50cc81e8e22d46fd6e3f3aa0e5e9a17d9055e","kind":"test","path":"crates/cache-tests/tests/keys.rs","owner":"cache-tests"},
+  {"requirement":"cache/planner-version","criterion":"edb50cc81e8e22d46fd6e3f3aa0e5e9a17d9055e","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"cache/planner-version","criterion":"edb50cc81e8e22d46fd6e3f3aa0e5e9a17d9055e","kind":"rule","rule":"evidence.program-state","repository":"chrono-harness/chrono-harness-instructions","sha256":"eefe38e1d01b1a7d216ca2df509a30c2caff30e4d43369db4e5040812c0600f0"},
   {"requirement":"cache/cache-ownership","criterion":"e597e6259f49a4012eeabe1f54e8194a3939e6cc","kind":"source","path":"crates/cache/src/lib.rs","owner":"cache"},
   {"requirement":"cache/cache-ownership","criterion":"e597e6259f49a4012eeabe1f54e8194a3939e6cc","kind":"proof","path":"crates/cache/src/lib.rs","owner":"cache"},
   {"requirement":"cache/cache-ownership","criterion":"e597e6259f49a4012eeabe1f54e8194a3939e6cc","kind":"test","path":"crates/cache-tests/tests/keys.rs","owner":"cache-tests"},

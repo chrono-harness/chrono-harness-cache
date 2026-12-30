@@ -1270,6 +1270,10 @@ fn cli_localizes_guidance_without_changing_keys_or_failure_status() {
         assert!(help.stderr.is_empty());
         let text = String::from_utf8(help.stdout).unwrap();
         assert!(text.contains(heading) && text.contains("file-key --host-root"));
+        assert!(text.contains("chrono-cache --version"));
+        let extra = invoke(locale, &["--version", "plan"]);
+        assert_eq!(extra.status.code(), Some(2));
+        assert!(extra.stdout.is_empty());
         let bad = invoke(locale, &["unknown"]);
         assert_eq!(bad.status.code(), Some(2));
         assert!(bad.stdout.is_empty());
@@ -4215,6 +4219,19 @@ fn plan_receipts_distinguish_selected_json_bytes_source_files_and_planner() {
     let bytes = fs::read(&planner).unwrap();
     assert_eq!(prepared["planner"]["executable"], json!(planner));
     assert_eq!(prepared["planner"]["bytes"], bytes.len());
+    let version = prepared["planner"]["version"].as_str().unwrap();
+    assert!(!version.is_empty());
+    for locale in ["en", "zh-CN"] {
+        let probe = Command::new(&planner)
+            .env("CHRONO_CLI_LOCALE", locale)
+            .current_dir(root)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert_eq!(probe.status.code(), Some(0), "{probe:?}");
+        assert_eq!(probe.stdout, format!("chrono-cache {version}\n").as_bytes());
+        assert!(probe.stderr.is_empty());
+    }
     assert_eq!(
         prepared["planner"]["sha256"],
         hex::encode(Sha256::digest(&bytes))

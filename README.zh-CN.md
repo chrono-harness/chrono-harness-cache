@@ -4,7 +4,7 @@
 
 计算、恢复和封存构建缓存。
 
-运行 `CHRONO_CLI_LOCALE=zh-CN chrono-cache --help` 查看中文帮助。设置此变量也可读取中文用法错误。未设置或值无法识别时使用英文。缓存键、JSON 诊断和底层错误保持原格式。
+规划前运行 `chrono-cache --version` 可读取 `chrono-cache <版本号>`，版本号与计划的 `planner.version` 一致。运行 `CHRONO_CLI_LOCALE=zh-CN chrono-cache --help` 查看中文帮助。设置此变量也可读取中文用法错误。未设置或值无法识别时使用英文。缓存键、JSON 诊断和底层错误保持原格式。
 
 ## 生成第一个缓存键
 
