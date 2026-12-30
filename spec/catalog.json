@@ -180,6 +180,19 @@
         "https://github.com/chrono-harness/chrono-harness-cache/actions/runs/52097855004",
         "https://github.com/chrono-harness/chrono-harness-cache/issues/284"
       ]
+    },
+    {
+      "requirement": "cache/planner-version",
+      "tag": "v0.1.16",
+      "change": "added",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-cache/pull/290",
+        "https://github.com/chrono-harness/chrono-harness-cache/actions/runs/52831941085",
+        "https://github.com/chrono-harness/chrono-harness-cache/actions/runs/52831941202",
+        "https://github.com/chrono-harness/chrono-harness-cache/actions/runs/52832928126",
+        "https://github.com/chrono-harness/chrono-harness-cache/issues/289"
+      ]
     }
   ]
 }
