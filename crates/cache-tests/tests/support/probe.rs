@@ -153,6 +153,14 @@ fn main() {
         "invalid-encoding" => std::io::stdout().write_all(&[255]).unwrap(),
         "embedded-nul" => std::io::stdout().write_all(b"/one\0two").unwrap(),
         "echo" | "file" => println!("{}", args[1]),
+        "diagnostic-file" => {
+            let diagnostic = std::fs::read_to_string(&args[2]).unwrap();
+            eprint!("{diagnostic}");
+            if diagnostic == "failed\n" {
+                std::process::exit(7);
+            }
+            println!("{}", args[1]);
+        }
         "exit" | "seal-failure" => {
             if let Some(count) = args.get(1) {
                 std::fs::OpenOptions::new()
