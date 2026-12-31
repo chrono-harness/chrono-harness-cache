@@ -853,28 +853,34 @@ fn observed_bytes<T,F: FnOnce(T) -> Result<(String,u64),String>>(
     Ok(ObservedBytes::Present {sha256,length})
 }
 
-/// Provenance stays in the receipt. A successful command's diagnostics
-/// are also retained there, separate from its declared result and key.
-fn key_observation<T,F: Fn(T,&'static str) -> T>(value: T, command: bool, omit: F) -> (out: T)
-    requires forall|v:T,k:&'static str| omit.requires((v,k)),
+/// Project a copy of the receipt using the same declaration that produced it.
+/// Keep command diagnostics with the original evidence.
+pub(crate) fn key_observation<V,C,R,T,O,I>(input: &InputDeclaration<V,C,R>, value: T,
+    omit_outer: &O, omit_observation: &I) -> (out: T)
+    where O: Fn(T,&'static str) -> T, I: Fn(T,&'static str) -> T,
+    requires forall|v:T,k:&'static str| omit_outer.requires((v,k)),
+        forall|v:T,k:&'static str| omit_observation.requires((v,k)),
     ensures exists|original_free:T|
-        #[trigger] omit.ensures((value,"original"),original_free)
-        && exists|projected:T| #[trigger] omit.ensures((original_free,"source_file"),projected)
-            && if command {
-                exists|without_hash:T| #[trigger] omit.ensures((projected,"stderr_sha256"),without_hash)
-                    && omit.ensures((without_hash,"stderr_length"),out)
-            } else { out == projected },
+        #[trigger] omit_outer.ensures((value,"original"),original_free)
+        && exists|projected:T| #[trigger] omit_outer.ensures((original_free,"source_file"),projected)
+            && match input {
+                InputDeclaration::Command { .. } => exists|without_hash:T|
+                    #[trigger] omit_observation.ensures((projected,"stderr_sha256"),without_hash)
+                    && omit_observation.ensures((without_hash,"stderr_length"),out),
+                _ => out == projected,
+            },
 {
-    let original_free = omit(value, "original");
-    assert(omit.ensures((value,"original"),original_free));
-    let projected = omit(original_free, "source_file");
-    assert(omit.ensures((original_free,"source_file"),projected));
-    if command {
-        let without_hash = omit(projected, "stderr_sha256");
-        assert(omit.ensures((projected,"stderr_sha256"),without_hash));
-        omit(without_hash, "stderr_length")
-    } else {
-        projected
+    let original_free = omit_outer(value, "original");
+    assert(omit_outer.ensures((value,"original"),original_free));
+    let projected = omit_outer(original_free, "source_file");
+    assert(omit_outer.ensures((original_free,"source_file"),projected));
+    match input {
+        InputDeclaration::Command { .. } => {
+            let without_hash = omit_observation(projected, "stderr_sha256");
+            assert(omit_observation.ensures((projected,"stderr_sha256"),without_hash));
+            omit_observation(without_hash, "stderr_length")
+        },
+        _ => projected,
     }
 }
 
@@ -2963,7 +2969,7 @@ fn prepare_with_inputs(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d4fb6f3d6d13c544c1a2674c0c1ad5222b5ae845ffef6886df13e5b4b3716a1e Supply Git metadata to checkout, JSON and filesystem observations to selected_caches, binding, destination, input_paths and overlaps. Traverse rows with plan_recovery_caches and encode cache_keys, plan_fields and recovery_fields.
+// verus-boundary cd0fbafc2d9eb5b1263603da525a8b6cc33ab32e08f0085fe6965514178e78f7 Supply Git metadata, filesystem observations and native JSON fields to the planner. Supply key_observation with the registered declaration and two JSON removals at fixed levels. Encode keys, plan and recovery fields.
 fn prepare_inputs(
     root: &Path,
     c: &Config,
@@ -3070,14 +3076,17 @@ fn prepare_inputs(
             ids.iter()
                 .map(|id| {
                     let value = key_observation(
+                        &c.inputs[id],
                         observations[id].clone(),
-                        matches!(c.inputs[id], Input::Command { .. }),
-                        |mut value, field| {
-                            let target = match field {
-                                "stderr_sha256" | "stderr_length" => &mut value["observation"],
-                                _ => &mut value,
-                            };
-                            target
+                        &|mut value, field| {
+                            value
+                                .as_object_mut()
+                                .expect("validated receipt")
+                                .remove(field);
+                            value
+                        },
+                        &|mut value, field| {
+                            value["observation"]
                                 .as_object_mut()
                                 .expect("validated observation")
                                 .remove(field);

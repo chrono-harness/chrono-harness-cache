@@ -128,6 +128,8 @@ pub use crate::{
     unique_known_input, use_primary_checkout, valid_operation_source,
 };
 #[cfg(verus_keep_ghost)]
+pub(crate) use plan_source::{InputDeclaration, key_observation};
+#[cfg(verus_keep_ghost)]
 pub use {
     document::{decode_document, duplicate_diagnostic},
     native_content::{

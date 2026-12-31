@@ -13,6 +13,35 @@ fn expect_cache_true(actual: bool)
     requires actual,
 { if !actual { panic!(); } }
 
+#[cfg(verus_keep_ghost)]
+fn key_projection_uses_the_declared_kind_and_exact_receipt_levels() {
+    use policy::{InputDeclaration, key_observation, text::exec_same_text};
+
+    let outer = |trace: (u8, u8, u8, u8), field: &'static str| -> (out: (u8, u8, u8, u8))
+        ensures out == (trace.1, trace.2, trace.3,
+            if field@ == "original"@ { 1 } else if field@ == "source_file"@ { 2 } else { 9 }),
+    {
+        let step = if exec_same_text(field, "original") { 1 }
+            else if exec_same_text(field, "source_file") { 2 } else { 9 };
+        (trace.1, trace.2, trace.3, step)
+    };
+    let observation = |trace: (u8, u8, u8, u8), field: &'static str| -> (out: (u8, u8, u8, u8))
+        ensures out == (trace.1, trace.2, trace.3,
+            if field@ == "stderr_sha256"@ { 3 } else if field@ == "stderr_length"@ { 4 } else { 8 }),
+    {
+        let step = if exec_same_text(field, "stderr_sha256") { 3 }
+            else if exec_same_text(field, "stderr_length") { 4 } else { 8 };
+        (trace.1, trace.2, trace.3, step)
+    };
+    let ordinary: InputDeclaration<(), (), ()> = InputDeclaration::Literal { value: () };
+    let command = InputDeclaration::<(), (), ()>::Command {
+        command: (), inherit: Vec::new(), result: (),
+    };
+    let initial = (0u8, 0u8, 0u8, 0u8);
+    expect_cache_true(key_observation(&ordinary, initial, &outer, &observation) == (0, 0, 1, 2));
+    expect_cache_true(key_observation(&command, initial, &outer, &observation) == (1, 2, 3, 4));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn seal_only_appends_original_flags_after_successful_handoff() {
     let handoff = |_state: u8| -> (out: (u8, Result<(), u8>))
@@ -57,6 +86,17 @@ use std::fs;
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn successful_probe_diagnostics_do_not_change_compatibility() {
+    assert_probe_diagnostics_stay_out_of_keys(false);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn successful_probe_diagnostics_do_not_change_source() {
+    assert_probe_diagnostics_stay_out_of_keys(true);
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn assert_probe_diagnostics_stay_out_of_keys(probe_in_source: bool) {
     let (host, mut config) = fixture();
     let root = host.path();
     let diagnostic = root.join("diagnostic");
@@ -67,14 +107,16 @@ fn successful_probe_diagnostics_do_not_change_compatibility() {
         json!(["diagnostic-file", compiler, diagnostic]),
     );
     config["inputs"]["compiler"]["result"] = json!("file-path");
+    if probe_in_source {
+        config["caches"]["project"]["compatibility_inputs"] = json!(["profile"]);
+        config["caches"]["project"]["source_inputs"] = json!(["source", "compiler"]);
+    }
     fs::write(root.join(".chrono-harness/cache.json"), config.to_string()).unwrap();
 
+    let plan_path = |case: &str| format!(".chrono-harness/state/cache/{case}/plan.json");
     let plan = |case: &str, warning: &str| {
         fs::write(&diagnostic, warning).unwrap();
-        invoke(
-            root,
-            &format!(".chrono-harness/state/cache/{case}/plan.json"),
-        )
+        invoke(root, &plan_path(case))
     };
     let prepare = |case, warning| {
         let result = plan(case, warning);
@@ -85,37 +127,90 @@ fn successful_probe_diagnostics_do_not_change_compatibility() {
         );
         serde_json::from_slice::<Value>(&result.stdout).unwrap()
     };
-    let a = prepare("a", "first warning\n");
-    let b = prepare("b", "different warning length\n");
-    let observed_a = &a["inputs"]["compiler"]["observation"];
-    let observed_b = &b["inputs"]["compiler"]["observation"];
-    assert_eq!(observed_a["file"], observed_b["file"]);
-    assert_eq!(observed_a["stdout_sha256"], observed_b["stdout_sha256"]);
-    assert_ne!(observed_a["stderr_sha256"], observed_b["stderr_sha256"]);
-    assert_ne!(observed_a["stderr_length"], observed_b["stderr_length"]);
-    for (receipt, expected) in [(&a, "first warning\n"), (&b, "different warning length\n")] {
+    let baseline_warning = "first warning\n";
+    let same_length_warning = "other warning\n";
+    let longer_warning = "different warning length\n";
+    let baseline = prepare("baseline", baseline_warning);
+    let same_length = prepare("same-length", same_length_warning);
+    let longer = prepare("longer", longer_warning);
+    let baseline_observation = &baseline["inputs"]["compiler"]["observation"];
+    assert_eq!(
+        baseline_observation["stderr_length"],
+        same_length["inputs"]["compiler"]["observation"]["stderr_length"]
+    );
+    assert_ne!(
+        baseline_observation["stderr_length"],
+        longer["inputs"]["compiler"]["observation"]["stderr_length"]
+    );
+    for receipt in [&same_length, &longer] {
+        let observed = &receipt["inputs"]["compiler"]["observation"];
+        for field in [
+            "file",
+            "stdout_sha256",
+            "stdout_length",
+            "executable",
+            "executable_sha256",
+            "argv",
+            "environment",
+            "exit_code",
+        ] {
+            assert_eq!(baseline_observation[field], observed[field], "{field}");
+        }
+        assert_ne!(
+            baseline_observation["stderr_sha256"],
+            observed["stderr_sha256"]
+        );
+        assert_eq!(
+            baseline["caches"]["project"]["key"],
+            receipt["caches"]["project"]["key"]
+        );
+        assert_eq!(
+            baseline["caches"]["project"]["restore_keys"],
+            receipt["caches"]["project"]["restore_keys"]
+        );
+    }
+    let expected_stdout = format!("{}\n", compiler.display());
+    for (receipt, expected) in [
+        (&baseline, baseline_warning),
+        (&same_length, same_length_warning),
+        (&longer, longer_warning),
+    ] {
         let path = receipt["inputs"]["compiler"]["original"]["path"]
             .as_str()
             .unwrap();
         let process: Value = serde_json::from_slice(&fs::read(root.join(path)).unwrap()).unwrap();
+        assert_eq!(process["stdout_bytes"], json!(expected_stdout.as_bytes()));
         assert_eq!(process["stderr_bytes"], json!(expected.as_bytes()));
     }
-    assert_eq!(a["caches"]["project"]["key"], b["caches"]["project"]["key"]);
-    assert_eq!(
-        a["caches"]["project"]["restore_keys"],
-        b["caches"]["project"]["restore_keys"]
-    );
 
     fs::write(&compiler, b"changed compiler").unwrap();
-    let changed = prepare("changed", "first warning\n");
+    let changed = prepare("changed", baseline_warning);
     assert_ne!(
-        a["caches"]["project"]["restore_keys"],
-        changed["caches"]["project"]["restore_keys"]
+        baseline["caches"]["project"]["key"],
+        changed["caches"]["project"]["key"]
     );
+    assert_eq!(
+        baseline["caches"]["project"]["restore_keys"]
+            == changed["caches"]["project"]["restore_keys"],
+        probe_in_source
+    );
+
+    fs::write(root.join("source"), b"changed ordinary source").unwrap();
+    let ordinary_changed = prepare("ordinary-changed", baseline_warning);
+    assert_ne!(
+        changed["caches"]["project"]["key"],
+        ordinary_changed["caches"]["project"]["key"]
+    );
+    assert_eq!(
+        changed["caches"]["project"]["restore_keys"],
+        ordinary_changed["caches"]["project"]["restore_keys"]
+    );
+
     let failed = plan("failed", "failed\n");
     assert_eq!(failed.status.code(), Some(2));
     assert!(failed.stdout.is_empty());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("exit 7"));
+    assert!(!root.join(plan_path("failed")).exists());
 }
 
 #[cfg(not(verus_keep_ghost))]
