@@ -3077,7 +3077,10 @@ fn prepare_inputs(
                                 "stderr_sha256" | "stderr_length" => &mut value["observation"],
                                 _ => &mut value,
                             };
-                            target.as_object_mut().expect("validated observation").remove(field);
+                            target
+                                .as_object_mut()
+                                .expect("validated observation")
+                                .remove(field);
                             value
                         },
                     );

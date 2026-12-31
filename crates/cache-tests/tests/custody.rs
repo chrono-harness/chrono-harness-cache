@@ -71,11 +71,18 @@ fn successful_probe_diagnostics_do_not_change_compatibility() {
 
     let plan = |case: &str, warning: &str| {
         fs::write(&diagnostic, warning).unwrap();
-        invoke(root, &format!(".chrono-harness/state/cache/{case}/plan.json"))
+        invoke(
+            root,
+            &format!(".chrono-harness/state/cache/{case}/plan.json"),
+        )
     };
     let prepare = |case, warning| {
         let result = plan(case, warning);
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
         serde_json::from_slice::<Value>(&result.stdout).unwrap()
     };
     let a = prepare("a", "first warning\n");
@@ -87,16 +94,24 @@ fn successful_probe_diagnostics_do_not_change_compatibility() {
     assert_ne!(observed_a["stderr_sha256"], observed_b["stderr_sha256"]);
     assert_ne!(observed_a["stderr_length"], observed_b["stderr_length"]);
     for (receipt, expected) in [(&a, "first warning\n"), (&b, "different warning length\n")] {
-        let path = receipt["inputs"]["compiler"]["original"]["path"].as_str().unwrap();
+        let path = receipt["inputs"]["compiler"]["original"]["path"]
+            .as_str()
+            .unwrap();
         let process: Value = serde_json::from_slice(&fs::read(root.join(path)).unwrap()).unwrap();
         assert_eq!(process["stderr_bytes"], json!(expected.as_bytes()));
     }
     assert_eq!(a["caches"]["project"]["key"], b["caches"]["project"]["key"]);
-    assert_eq!(a["caches"]["project"]["restore_keys"], b["caches"]["project"]["restore_keys"]);
+    assert_eq!(
+        a["caches"]["project"]["restore_keys"],
+        b["caches"]["project"]["restore_keys"]
+    );
 
     fs::write(&compiler, b"changed compiler").unwrap();
     let changed = prepare("changed", "first warning\n");
-    assert_ne!(a["caches"]["project"]["restore_keys"], changed["caches"]["project"]["restore_keys"]);
+    assert_ne!(
+        a["caches"]["project"]["restore_keys"],
+        changed["caches"]["project"]["restore_keys"]
+    );
     let failed = plan("failed", "failed\n");
     assert_eq!(failed.status.code(), Some(2));
     assert!(failed.stdout.is_empty());
