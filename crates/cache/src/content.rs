@@ -106,7 +106,9 @@ pub(crate) fn seal_after_revalidation<S, R, T, C, P>(
     where C: Fn(S, usize, &R) -> (S, Result<(), String>),
         P: FnOnce(&[R]) -> Result<T, String>,
     requires forall|state: S, index: usize, row: &R| check.requires((state, index, row)),
-        publish.requires((rows,)),
+        (exists|states: Seq<S>|
+            #[trigger] recovery_plan_prefix(rows@, states, initial, check)
+            && states.len() == rows@.len() + 1) ==> publish.requires((rows,)),
     ensures exists|states: Seq<S>|
         #[trigger] recovery_plan_prefix(rows@, states, initial, check)
         && if states.len() == rows@.len() + 1 {
@@ -121,6 +123,9 @@ pub(crate) fn seal_after_revalidation<S, R, T, C, P>(
         },
 {
     plan_recovery_caches(initial, rows, check).1?;
+    assert(exists|states: Seq<S>|
+        #[trigger] recovery_plan_prefix(rows@, states, initial, check)
+        && states.len() == rows@.len() + 1);
     publish(rows)
 }
 

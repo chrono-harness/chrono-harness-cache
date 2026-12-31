@@ -67,7 +67,7 @@ fn seal_probe_refresh_uses_current_fields_and_preserves_other_observations() {
 
 #[cfg(verus_keep_ghost)]
 fn seal_revalidates_the_whole_selection_before_publishing_in_plan_order() {
-    use policy::{seal_after_revalidation, text::exec_same_text};
+    use policy::{recovery_plan_prefix, seal_after_revalidation, text::exec_same_text};
     broadcast use vstd::array::group_array_axioms;
 
     let check = |seen: u8, index: usize, row: &u8| -> (out: (u8, Result<(), String>))
@@ -86,10 +86,23 @@ fn seal_revalidates_the_whole_selection_before_publishing_in_plan_order() {
         ensures out == Ok::<bool, String>(
             rows@.len() == 3 && rows@[0] == 1 && rows@[1] == 0 && rows@[2] == 2),
     { Ok(rows.len() == 3 && rows[0] == 1 && rows[1] == 0 && rows[2] == 2) };
+    let no_publish = |_rows: &[u8]| -> Result<bool, String>
+        requires false,
+    { panic!() };
     let ready = [1u8, 0u8, 2u8];
     let stale = [1u8, 0u8, 3u8];
     let ready_result = seal_after_revalidation(0, &ready, &check, publish);
-    let stale_result = seal_after_revalidation(0, &stale, &check, publish);
+    proof {
+        assert forall|states: Seq<u8>|
+            #[trigger] recovery_plan_prefix(stale@, states, 0u8, &check)
+            implies states.len() != stale@.len() + 1 by {
+            if states.len() == stale@.len() + 1 {
+                assert(check.ensures((states[2], 2usize, &stale@[2]),
+                    (states[3], Ok::<(), String>(()))) );
+            }
+        }
+    }
+    let stale_result = seal_after_revalidation(0, &stale, &check, no_publish);
     expect_cache_true(matches!(ready_result, Ok(true)));
     expect_cache_true(match stale_result {
         Err(error) => exec_same_text(error.as_str(), "stale input"),
