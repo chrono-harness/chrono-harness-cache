@@ -65,6 +65,38 @@ fn seal_probe_refresh_uses_current_fields_and_preserves_other_observations() {
     expect_cache_true(reobserve_fields(prior, 6, 7, 8, Some(9), &write) == (6, 7, 8, 9, 5));
 }
 
+#[cfg(verus_keep_ghost)]
+fn seal_revalidates_the_whole_selection_before_publishing_in_plan_order() {
+    use policy::{seal_after_revalidation, text::exec_same_text};
+    broadcast use vstd::array::group_array_axioms;
+
+    let check = |seen: u8, index: usize, row: &u8| -> (out: (u8, Result<(), String>))
+        ensures out.0 == if *row == 0 { seen } else { *row },
+            match out.1 {
+                Ok(()) => *row == 0 || (index == 0 && *row == 1) || (seen == 1 && *row == 2),
+                Err(error) => *row != 0 && !(index == 0 && *row == 1)
+                    && !(seen == 1 && *row == 2) && error@ == "stale input"@,
+            },
+    {
+        if *row == 0 { (seen, Ok(())) }
+        else if (index == 0 && *row == 1) || (seen == 1 && *row == 2) { (*row, Ok(())) }
+        else { (*row, Err("stale input".to_owned())) }
+    };
+    let publish = |rows: &[u8]| -> (out: Result<bool, String>)
+        ensures out == Ok::<bool, String>(
+            rows@.len() == 3 && rows@[0] == 1 && rows@[1] == 0 && rows@[2] == 2),
+    { Ok(rows.len() == 3 && rows[0] == 1 && rows[1] == 0 && rows[2] == 2) };
+    let ready = [1u8, 0u8, 2u8];
+    let stale = [1u8, 0u8, 3u8];
+    let ready_result = seal_after_revalidation(0, &ready, &check, publish);
+    let stale_result = seal_after_revalidation(0, &stale, &check, publish);
+    expect_cache_true(matches!(ready_result, Ok(true)));
+    expect_cache_true(match stale_result {
+        Err(error) => exec_same_text(error.as_str(), "stale input"),
+        Ok(_) => false,
+    });
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn seal_only_appends_original_flags_after_successful_handoff() {
     let handoff = |_state: u8| -> (out: (u8, Result<(), u8>))

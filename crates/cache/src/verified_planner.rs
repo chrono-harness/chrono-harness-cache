@@ -114,6 +114,8 @@ mod document;
 #[path = "content.rs"]
 mod native_content;
 #[cfg(verus_keep_ghost)]
+pub(crate) use native_content::seal_after_revalidation;
+#[cfg(verus_keep_ghost)]
 #[path = "lib.rs"]
 mod plan_source;
 #[cfg(not(verus_keep_ghost))]
