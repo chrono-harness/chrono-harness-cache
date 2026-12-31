@@ -42,6 +42,29 @@ fn key_projection_uses_the_declared_kind_and_exact_receipt_levels() {
     expect_cache_true(key_observation(&command, initial, &outer, &observation) == (1, 2, 3, 4));
 }
 
+#[cfg(verus_keep_ghost)]
+fn seal_probe_refresh_uses_current_fields_and_preserves_other_observations() {
+    use policy::{reobserve_fields, text::exec_same_text};
+
+    let write = |state: (u8, u8, u8, u8, u8), field: &'static str, value: u8|
+        -> (out: (u8, u8, u8, u8, u8))
+        ensures out == if field@ == "executable"@ { (value, state.1, state.2, state.3, state.4) }
+            else if field@ == "executable_sha256"@ { (state.0, value, state.2, state.3, state.4) }
+            else if field@ == "environment"@ { (state.0, state.1, value, state.3, state.4) }
+            else if field@ == "file"@ { (state.0, state.1, state.2, value, state.4) }
+            else { (state.0, state.1, state.2, state.3, 0) },
+    {
+        if exec_same_text(field, "executable") { (value, state.1, state.2, state.3, state.4) }
+        else if exec_same_text(field, "executable_sha256") { (state.0, value, state.2, state.3, state.4) }
+        else if exec_same_text(field, "environment") { (state.0, state.1, value, state.3, state.4) }
+        else if exec_same_text(field, "file") { (state.0, state.1, state.2, value, state.4) }
+        else { (state.0, state.1, state.2, state.3, 0) }
+    };
+    let prior = (1u8, 2u8, 3u8, 4u8, 5u8);
+    expect_cache_true(reobserve_fields(prior, 6, 7, 8, None, &write) == (6, 7, 8, 4, 5));
+    expect_cache_true(reobserve_fields(prior, 6, 7, 8, Some(9), &write) == (6, 7, 8, 9, 5));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn seal_only_appends_original_flags_after_successful_handoff() {
     let handoff = |_state: u8| -> (out: (u8, Result<(), u8>))

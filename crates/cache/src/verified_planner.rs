@@ -99,6 +99,8 @@ mod probe_source;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::probe::{ProbeError, admit_probe, dispatch_probe};
 #[cfg(verus_keep_ghost)]
+pub(crate) use probe_source::reobserve_fields;
+#[cfg(verus_keep_ghost)]
 pub use probe_source::{ProbeError, admit_probe, dispatch_probe};
 
 #[path = "verified_text.rs"]
