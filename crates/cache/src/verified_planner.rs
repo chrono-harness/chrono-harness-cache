@@ -99,6 +99,8 @@ mod probe_source;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::probe::{ProbeError, admit_probe, dispatch_probe};
 #[cfg(verus_keep_ghost)]
+pub(crate) use probe_source::reobserve_fields;
+#[cfg(verus_keep_ghost)]
 pub use probe_source::{ProbeError, admit_probe, dispatch_probe};
 
 #[path = "verified_text.rs"]
@@ -111,6 +113,8 @@ mod document;
 #[cfg(verus_keep_ghost)]
 #[path = "content.rs"]
 mod native_content;
+#[cfg(verus_keep_ghost)]
+pub(crate) use native_content::seal_after_revalidation;
 #[cfg(verus_keep_ghost)]
 #[path = "lib.rs"]
 mod plan_source;

@@ -191,6 +191,35 @@ fn retained_probe_file<T, F: FnOnce() -> Result<T, String>>(kind: &ResultKind, r
         ResultKind::FilePath => Ok(Some(read()?)),
     }
 }
+
+/// Refresh the physical command inputs on a copy of the original observation.
+pub(crate) fn reobserve_fields<S, V, W>(
+    prior: S, executable: V, digest: V, environment: V, file: Option<V>, write: &W,
+) -> (out: S)
+    where W: Fn(S, &'static str, V) -> S,
+    requires forall|state: S, field: &'static str, value: V| write.requires((state, field, value)),
+    ensures exists|with_executable: S|
+        #[trigger] write.ensures((prior, "executable", executable), with_executable)
+        && exists|with_digest: S|
+            #[trigger] write.ensures((with_executable, "executable_sha256", digest), with_digest)
+            && exists|with_environment: S|
+                #[trigger] write.ensures((with_digest, "environment", environment), with_environment)
+                && match file {
+                    Some(identity) => write.ensures((with_environment, "file", identity), out),
+                    None => out == with_environment,
+                },
+{
+    let with_executable = write(prior, "executable", executable);
+    assert(write.ensures((prior, "executable", executable), with_executable));
+    let with_digest = write(with_executable, "executable_sha256", digest);
+    assert(write.ensures((with_executable, "executable_sha256", digest), with_digest));
+    let with_environment = write(with_digest, "environment", environment);
+    assert(write.ensures((with_digest, "environment", environment), with_environment));
+    match file {
+        Some(identity) => write(with_environment, "file", identity),
+        None => with_environment,
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -269,7 +298,7 @@ fn observed_output(bytes: &[u8], original: &str) -> Result<Value, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 3bf222efb540a8276ebfb20a0c40da9fd2d18276e4d880917d63ed110ad88173 Read the executable and environment without launching the probe. Hash and decode the retained receipt selected by retained_probe_file and update the observed JSON fields.
+// verus-boundary 9dc9bd04677ca6954af78e9c4adbd665e27f0d65519225be0a8654dec82d0a31 Read the executable and environment without launching the probe. Verify and decode the retained file-path receipt. Supply current identities and field insertion to reobserve_fields.
 pub(crate) fn reobserve(
     root: &Path,
     command: &CommandSpec,
@@ -296,17 +325,21 @@ pub(crate) fn reobserve(
         let captured: CapturedOutput = decode(&raw)?;
         observed_output(&captured.stdout_bytes, original)
     })?;
-    let mut observed = prior["observation"]
+    let observed = prior["observation"]
         .as_object()
         .ok_or("probe observation missing")?
         .clone();
-    observed.insert("executable".into(), json!(command.program));
-    observed.insert("executable_sha256".into(), json!(executable_sha256));
-    observed.insert("environment".into(), observed_environment(&command.env));
-    if let Some(file) = selected {
-        observed.insert("file".into(), file);
-    }
-    Ok(Value::Object(observed))
+    Ok(Value::Object(reobserve_fields(
+        observed,
+        json!(command.program),
+        json!(executable_sha256),
+        observed_environment(&command.env),
+        selected,
+        &|mut observation, field, value| {
+            observation.insert(field.into(), value);
+            observation
+        },
+    )))
 }
 
 #[cfg(not(verus_keep_ghost))]

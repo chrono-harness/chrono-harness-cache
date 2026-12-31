@@ -8,13 +8,14 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 use super::{
+    plan_recovery_caches,
     plan_source::{collect_plan_inputs, input_result},
-    producer_can_seal,
+    producer_can_seal, recovery_plan_prefix,
 };
 #[cfg(not(verus_keep_ghost))]
 use crate::collect_plan_inputs;
 #[cfg(not(verus_keep_ghost))]
-use crate::verified_planner::producer_can_seal;
+use crate::verified_planner::{plan_recovery_caches, producer_can_seal};
 use vstd::string::StringExecFns;
 
 verus! {
@@ -96,6 +97,36 @@ fn check_seal_inputs<S, K, R, A>(state: S, step: Option<&str>, compatibility: &[
 {
     if step.is_none() { return (state, Ok(())); }
     collect_plan_inputs(state, compatibility, source, known, read, add)
+}
+
+/// A failed revalidation stops the whole invocation before publication starts.
+pub(crate) fn seal_after_revalidation<S, R, T, C, P>(
+    initial: S, rows: &[R], check: &C, publish: P,
+) -> (out: Result<T, String>)
+    where C: Fn(S, usize, &R) -> (S, Result<(), String>),
+        P: FnOnce(&[R]) -> Result<T, String>,
+    requires forall|state: S, index: usize, row: &R| check.requires((state, index, row)),
+        (exists|states: Seq<S>|
+            #[trigger] recovery_plan_prefix(rows@, states, initial, check)
+            && states.len() == rows@.len() + 1) ==> publish.requires((rows,)),
+    ensures exists|states: Seq<S>|
+        #[trigger] recovery_plan_prefix(rows@, states, initial, check)
+        && if states.len() == rows@.len() + 1 {
+            publish.ensures((rows,), out)
+        } else {
+            exists|state: S, error: String|
+                #[trigger] check.ensures(
+                    (states.last(), (states.len() - 1) as usize, &rows@[states.len() - 1]),
+                    (state, Err::<(), String>(error)),
+                )
+                && out == Err::<T, String>(error)
+        },
+{
+    plan_recovery_caches(initial, rows, check).1?;
+    assert(exists|states: Seq<S>|
+        #[trigger] recovery_plan_prefix(rows@, states, initial, check)
+        && states.len() == rows@.len() + 1);
+    publish(rows)
 }
 
 pub(crate) fn check_seal_input<F: FnOnce() -> String>(expected: &str,
@@ -797,7 +828,7 @@ pub(crate) fn verify(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2f1af8e04bb77edede7e8aeb3cad1c7106b48822946799014178ac2929609737 Supply argv, step JSON, registered inputs and marker IO to seal_scope, seal_step, check_seal_inputs, record_seal, seal_receipt and publish_seal_outputs.
+// verus-boundary 6208eb7393866c41f943f22404c7a3c39ce2e357ee7dcbe68c8aeb1a3d814fb8 Supply argv and step JSON to seal_scope and seal_step. Pass the ordered rows, native observations and publication IO to seal_after_revalidation, check_seal_inputs, record_seal, seal_receipt and publish_seal_outputs.
 pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
     let options = super::parse_options(args, true)
         .ok_or("E_CACHE_CONTENT: invalid or duplicate seal option")?;
@@ -851,50 +882,24 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         super::known_selection(&bootstrap_saves, &known),
         requested.map(|id| caches.contains_key(id)),
     )?;
-    let groups = super::ordered_caches(caches);
-    let step_for = |id: &String, cache: &Value| {
-        seal_step(
-            cache["content_verification"] == METHOD,
-            requested,
-            id,
-            saves.as_ref().map(|items| super::for_consumer(items, id)),
-            super::for_consumer(&bootstrap_saves, id),
-        )
-    };
-    // Observe inputs independently of artifact bytes and before any cache
-    // marker can be written, including when a later cache has a stale input.
-    super::verified_planner::plan_recovery_caches(
-        BTreeSet::new(),
-        &groups,
-        &|seen, _, &(id, cache)| {
-            let registered = &config.caches[id];
-            check_seal_inputs(
-                seen,
-                step_for(id, cache),
-                &registered.compatibility_inputs,
-                &registered.source_inputs,
-                &|seen: &BTreeSet<String>, input| seen.contains(input),
-                &|input| {
-                    super::recheck_seal_input(
-                        &root,
-                        input,
-                        &config.inputs[input],
-                        &plan["inputs"][input],
-                    )
-                    .map(Some)
-                },
-                &|mut seen: BTreeSet<String>, input, ()| {
-                    seen.insert(input.clone());
-                    seen
-                },
-            )
-        },
-    )
-    .1?;
-    let report = json!({"schema":"chrono-cache-seal/v1","plan":{"path":plan_path,"sha256":crate::sha256(&plan_raw)},
-        "native_steps":super::retain_original(&root,&directory,"producer-steps",steps_raw.as_bytes())?,"caches":{}});
-    let seal_cache = |id: &String, cache: &Value| -> Result<Option<(Value, bool)>, String> {
-        let Some(step) = step_for(id, cache) else {
+    let groups: Vec<_> = super::ordered_caches(caches)
+        .into_iter()
+        .map(|(id, cache)| {
+            let step = seal_step(
+                cache["content_verification"] == METHOD,
+                requested,
+                id,
+                saves.as_ref().map(|items| super::for_consumer(items, id)),
+                super::for_consumer(&bootstrap_saves, id),
+            );
+            (id, cache, step)
+        })
+        .collect();
+    let seal_cache = |id: &String,
+                      cache: &Value,
+                      step: Option<&str>|
+     -> Result<Option<(Value, bool)>, String> {
+        let Some(step) = step else {
             return Ok(None);
         };
         let work = required(step)?;
@@ -992,24 +997,55 @@ pub(crate) fn dispatch(args: &[String]) -> Result<String, String> {
         );
         result.map(Some)
     };
-    // Use recovery's first-error traversal. Indices stay relative to the full plan.
-    let ((report, outputs), status) = super::verified_planner::plan_recovery_caches(
-        (report, String::new()),
+    let ((report, outputs), status) = seal_after_revalidation(
+        BTreeSet::new(),
         &groups,
-        &|(report, outputs), index, &(id, cache)| {
-            record_seal(
-                report,
-                outputs,
-                index,
-                seal_cache(id, cache),
-                |mut report, row| {
-                    report["caches"][id] = row;
-                    report
+        &|seen, _, &(id, _, step)| {
+            let registered = &config.caches[id];
+            check_seal_inputs(
+                seen,
+                step,
+                &registered.compatibility_inputs,
+                &registered.source_inputs,
+                &|seen: &BTreeSet<String>, input| seen.contains(input),
+                &|input| {
+                    super::recheck_seal_input(
+                        &root,
+                        input,
+                        &config.inputs[input],
+                        &plan["inputs"][input],
+                    )
+                    .map(Some)
                 },
-                |index| format!("cache_{index}"),
+                &|mut seen: BTreeSet<String>, input, ()| {
+                    seen.insert(input.clone());
+                    seen
+                },
             )
         },
-    );
+        |groups| {
+            let report = json!({"schema":"chrono-cache-seal/v1","plan":{"path":plan_path,"sha256":crate::sha256(&plan_raw)},
+                "native_steps":super::retain_original(&root,&directory,"producer-steps",steps_raw.as_bytes())?,"caches":{}});
+            // Indices stay relative to the full plan, including skipped caches.
+            Ok(plan_recovery_caches(
+                (report, String::new()),
+                groups,
+                &|(report, outputs), index, &(id, cache, step)| {
+                    record_seal(
+                        report,
+                        outputs,
+                        index,
+                        seal_cache(id, cache, step),
+                        |mut report, row| {
+                            report["caches"][id] = row;
+                            report
+                        },
+                        |index| format!("cache_{index}"),
+                    )
+                },
+            ))
+        },
+    )?;
     let original = seal_receipt(
         status,
         || serde_json::to_vec(&report).map_err(|e| e.to_string()),

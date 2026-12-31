@@ -42,6 +42,119 @@ fn key_projection_uses_the_declared_kind_and_exact_receipt_levels() {
     expect_cache_true(key_observation(&command, initial, &outer, &observation) == (1, 2, 3, 4));
 }
 
+#[cfg(verus_keep_ghost)]
+fn seal_probe_refresh_uses_current_fields_and_preserves_other_observations() {
+    use policy::{reobserve_fields, text::exec_same_text};
+
+    let write = |state: (u8, u8, u8, u8, u8), field: &'static str, value: u8|
+        -> (out: (u8, u8, u8, u8, u8))
+        ensures out == if field@ == "executable"@ { (value, state.1, state.2, state.3, state.4) }
+            else if field@ == "executable_sha256"@ { (state.0, value, state.2, state.3, state.4) }
+            else if field@ == "environment"@ { (state.0, state.1, value, state.3, state.4) }
+            else if field@ == "file"@ { (state.0, state.1, state.2, value, state.4) }
+            else { (state.0, state.1, state.2, state.3, 0) },
+    {
+        if exec_same_text(field, "executable") { (value, state.1, state.2, state.3, state.4) }
+        else if exec_same_text(field, "executable_sha256") { (state.0, value, state.2, state.3, state.4) }
+        else if exec_same_text(field, "environment") { (state.0, state.1, value, state.3, state.4) }
+        else if exec_same_text(field, "file") { (state.0, state.1, state.2, value, state.4) }
+        else { (state.0, state.1, state.2, state.3, 0) }
+    };
+    let prior = (1u8, 2u8, 3u8, 4u8, 5u8);
+    expect_cache_true(reobserve_fields(prior, 6, 7, 8, None, &write) == (6, 7, 8, 4, 5));
+    expect_cache_true(reobserve_fields(prior, 6, 7, 8, Some(9), &write) == (6, 7, 8, 9, 5));
+}
+
+#[cfg(verus_keep_ghost)]
+proof fn seal_prefix_step<C>(rows: &[u8], states: Seq<u8>, check: &C, index: int)
+    where C: Fn(u8, usize, &u8) -> (u8, Result<(), String>),
+    requires policy::recovery_plan_prefix(rows@, states, 0u8, check),
+        0 <= index < states.len() - 1,
+    ensures check.ensures((states[index], index as usize, &rows@[index]),
+        (states[index + 1], Ok::<(), String>(()))) ,
+{}
+
+#[cfg(verus_keep_ghost)]
+fn seal_revalidates_the_whole_selection_before_publishing_in_plan_order() {
+    use policy::{recovery_plan_prefix, seal_after_revalidation, text::exec_same_text};
+    broadcast use vstd::array::group_array_axioms;
+
+    let check = |seen: u8, index: usize, row: &u8| -> (out: (u8, Result<(), String>))
+        ensures out.0 == if *row == 0 { seen } else { *row },
+            match out.1 {
+                Ok(()) => *row == 0 || (index == 0 && *row == 1) || (seen == 1 && *row == 2),
+                Err(error) => *row != 0 && !(index == 0 && *row == 1)
+                    && !(seen == 1 && *row == 2) && error@ == "stale input"@,
+            },
+    {
+        if *row == 0 { (seen, Ok(())) }
+        else if (index == 0 && *row == 1) || (seen == 1 && *row == 2) { (*row, Ok(())) }
+        else { (*row, Err("stale input".to_owned())) }
+    };
+    let publish = |rows: &[u8]| -> (out: Result<bool, String>)
+        ensures out == Ok::<bool, String>(
+            rows@.len() == 3 && rows@[0] == 1 && rows@[1] == 0 && rows@[2] == 2),
+    { Ok(rows.len() == 3 && rows[0] == 1 && rows[1] == 0 && rows[2] == 2) };
+    let no_publish = |_rows: &[u8]| -> Result<bool, String>
+        requires false,
+    { Err("publication must not run".to_owned()) };
+    let ready: &[u8] = &[1, 0, 2];
+    let stale: &[u8] = &[1, 0, 3];
+    let ready_result = seal_after_revalidation(0, ready, &check, publish);
+    proof {
+        assert(ready@ == seq![1u8, 0u8, 2u8]);
+        let states = choose|states: Seq<u8>|
+            #[trigger] recovery_plan_prefix(ready@, states, 0u8, &check)
+            && if states.len() == ready@.len() + 1 {
+                publish.ensures((ready,), ready_result)
+            } else {
+                exists|state: u8, error: String|
+                    #[trigger] check.ensures(
+                        (states.last(), (states.len() - 1) as usize, &ready@[states.len() - 1]),
+                        (state, Err::<(), String>(error)),
+                    )
+                    && ready_result == Err::<bool, String>(error)
+            };
+        assert(recovery_plan_prefix(ready@, states, 0u8, &check));
+        assert(states[0] == 0);
+        if states.len() > 1 {
+            seal_prefix_step(ready, states, &check, 0);
+            assert(states[1] == 1);
+        }
+        if states.len() > 2 {
+            seal_prefix_step(ready, states, &check, 1);
+            assert(states[2] == 1);
+        }
+        assert(states.len() == ready@.len() + 1) by {
+            if states.len() <= ready@.len() {
+                let (state, error) = choose|state: u8, error: String|
+                    #[trigger] check.ensures(
+                        (states.last(), (states.len() - 1) as usize, &ready@[states.len() - 1]),
+                        (state, Err::<(), String>(error)),
+                    )
+                    && ready_result == Err::<bool, String>(error);
+                assert(states.last() == states[states.len() - 1]);
+                assert(false);
+            }
+        }
+        assert(ready_result == Ok::<bool, String>(true));
+        assert(stale@ == seq![1u8, 0u8, 3u8]);
+        assert forall|states: Seq<u8>|
+            #[trigger] recovery_plan_prefix(stale@, states, 0u8, &check)
+            implies states.len() != stale@.len() + 1 by {
+            if states.len() == stale@.len() + 1 {
+                seal_prefix_step(stale, states, &check, 2);
+            }
+        }
+    }
+    let stale_result = seal_after_revalidation(0, stale, &check, no_publish);
+    expect_cache_true(matches!(ready_result, Ok(true)));
+    expect_cache_true(match stale_result {
+        Err(error) => exec_same_text(error.as_str(), "stale input"),
+        Ok(_) => false,
+    });
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn seal_only_appends_original_flags_after_successful_handoff() {
     let handoff = |_state: u8| -> (out: (u8, Result<(), u8>))
