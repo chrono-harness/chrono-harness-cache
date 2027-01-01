@@ -30,5 +30,10 @@
     },
     "inputs_program": "chrono-inputs"
   },
-  "automatic_cleanup": ".chrono-harness/cleanup.json"
+  "automatic_cleanup": ".chrono-harness/cleanup.json",
+  "linked_scratch_maintenance": {
+    "directory": "target/native-checks",
+    "program": ".chrono-harness/maintain-linked.sh",
+    "args": []
+  }
 }

@@ -35,7 +35,8 @@
     "units": {
       "cache": {
         "tests": [
-          "test:cache-tests"
+          "test:cache-tests",
+          "test:linked-scratch-tests"
         ],
         "report_path": ".chrono-harness/state/cache-check/check.json"
       }

@@ -23,6 +23,27 @@ pub fn deployed_maintenance() -> (source: &'static str) {
     include_str!("../setup-maintenance.sh")
 }
 
+/// The native test decodes the worker and mise registrations and hashes the
+/// same script exercised with command doubles by the linked scratch test.
+pub fn linked_scratch_binding(directory: &String, program: &String, no_args: bool,
+    bind: &String, digest: &String) -> (accepted: bool)
+    ensures accepted == (directory@ == "target/native-checks"@
+        && program@ == ".chrono-harness/maintain-linked.sh"@
+        && no_args
+        && bind@ == "sh .chrono-harness/maintain-linked.sh --bind"@
+        && digest@ == "a3d6dbf340f7bb1504d211e3f3fc17a429e4bcf643192a8f811ee9167faeb2ec"@),
+{
+    *directory == "target/native-checks".to_string()
+        && *program == ".chrono-harness/maintain-linked.sh".to_string()
+        && no_args
+        && *bind == "sh .chrono-harness/maintain-linked.sh --bind".to_string()
+        && *digest == "a3d6dbf340f7bb1504d211e3f3fc17a429e4bcf643192a8f811ee9167faeb2ec".to_string()
+}
+
+pub fn linked_scratch_adapter() -> &'static str {
+    include_str!("../maintain-linked.sh")
+}
+
 pub fn maintenance_digest_matches(digest: &String) -> (accepted: bool)
     ensures accepted == (digest@ == "9f9266980667e120b253d2a2c1328ea5d6344d5c654d3d071902adb49255141d"@),
 {
@@ -141,6 +162,37 @@ mod native {
             ),
         ] {
             assert_eq!(hex::encode(Sha256::digest(bytes)), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn worker_selects_the_exercised_linked_scratch_adapter() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../worktree.json")).unwrap();
+        let op = &config["linked_scratch_maintenance"];
+        let directory = op["directory"].as_str().unwrap().to_owned();
+        let program = op["program"].as_str().unwrap().to_owned();
+        let no_args = op["args"].as_array().unwrap().is_empty();
+        let manifest = mise_manifest().parse::<toml::Table>().unwrap();
+        let bind = manifest["tasks"]["harness-bind-scratch"]["run"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        use sha2::{Digest, Sha256};
+        let digest = hex::encode(Sha256::digest(linked_scratch_adapter().as_bytes()));
+        let empty = String::new();
+        for (root, target, args_empty, command, hash, expected) in [
+            (&directory, &program, no_args, &bind, &digest, true),
+            (&program, &program, no_args, &bind, &digest, false),
+            (&directory, &directory, no_args, &bind, &digest, false),
+            (&directory, &program, false, &bind, &digest, false),
+            (&directory, &program, no_args, &program, &digest, false),
+            (&directory, &program, no_args, &bind, &empty, false),
+        ] {
+            assert_eq!(
+                linked_scratch_binding(root, target, args_empty, command, hash),
+                expected
+            );
         }
     }
 

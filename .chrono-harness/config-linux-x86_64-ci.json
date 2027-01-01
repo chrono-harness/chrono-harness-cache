@@ -310,6 +310,12 @@
         ]
       },
       {
+        "id": "check-linked-scratch",
+        "consumer": "test:linked-scratch-tests",
+        "kind": "shell-test",
+        "inputs": ["tool:sh"]
+      },
+      {
         "id": "build-and-test-cache",
         "consumer": "project:cache-tests",
         "kind": "native-build-and-test",
@@ -463,6 +469,12 @@
       ]
     },
     {
+      "id": "sh",
+      "program": "/bin/sh",
+      "resolution": "PATH-once",
+      "version_argv": []
+    },
+    {
       "id": "bash",
       "program": "/bin/bash",
       "resolution": "PATH-once",
@@ -568,7 +580,8 @@
     "units": {
       "cache": {
         "tests": [
-          "test:cache-tests"
+          "test:cache-tests",
+          "test:linked-scratch-tests"
         ],
         "report_path": ".chrono-harness/state/cache-check/check.json"
       }
