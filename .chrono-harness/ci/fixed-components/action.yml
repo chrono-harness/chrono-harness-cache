@@ -24,11 +24,11 @@ runs:
     - id: judge-filemap
       uses: chrono-harness/chrono-harness-judge-filemap@7a0a1785e0d02a1113c569aa995fa3c1f1ee9f20
     - id: judge-cost
-      uses: chrono-harness/chrono-harness-judge-cost@f54a2a046e87f718f3a3f6ee46c9e41b082c99cb
+      uses: chrono-harness/chrono-harness-judge-cost@57af703faa3fde43dfbda3b94f6d9c5e896afd2b
     - id: judge-mixed
-      uses: chrono-harness/chrono-harness-judge-mixed@fa10994a5a2597eb4e0a2958561b54515c28f845
+      uses: chrono-harness/chrono-harness-judge-mixed@e2767cc69fa01dbee4c6240fddabf4f859fe56cc
     - id: judge-workflow
-      uses: chrono-harness/chrono-harness-judge-workflow@747d8c1cb9d323466dc2ac54d6007d2e84290c5e
+      uses: chrono-harness/chrono-harness-judge-workflow@941acba20fbab09e5c3dd7098ba140a03dc471eb
     - shell: bash
       env:
         CI_EXECUTABLE: ${{ steps.ci.outputs.executable }}
