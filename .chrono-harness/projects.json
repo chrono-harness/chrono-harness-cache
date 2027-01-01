@@ -4,7 +4,9 @@
   "owners": [
     "host",
     "cache",
-    "cache-tests"
+    "cache-tests",
+    "linked-scratch",
+    "linked-scratch-tests"
   ],
   "projects": [
     {
@@ -156,5 +158,32 @@
       "language": "rust"
     }
   ],
-  "scripts": []
+  "scripts": [
+    {
+      "id": "linked-scratch",
+      "language": "sh",
+      "path": ".chrono-harness/maintain-linked.sh",
+      "test_script": "linked-scratch-tests",
+      "actions": {
+        "syntax": {
+          "operation": "validate.linked-scratch",
+          "tool": "sh",
+          "argv": ["-n", ".chrono-harness/maintain-linked.sh"]
+        }
+      }
+    },
+    {
+      "id": "linked-scratch-tests",
+      "language": "sh",
+      "path": ".chrono-harness/ci/tests/maintain-linked.sh",
+      "tests_for": "linked-scratch",
+      "actions": {
+        "execute": {
+          "operation": "test.linked-scratch",
+          "tool": "sh",
+          "argv": [".chrono-harness/ci/tests/maintain-linked.sh"]
+        }
+      }
+    }
+  ]
 }

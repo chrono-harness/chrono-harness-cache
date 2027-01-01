@@ -3,6 +3,16 @@
   "repository": "chrono-harness/chrono-harness-cache",
   "requirements": [
     {
+      "id": "cache/linked-native-scratch",
+      "title": "回收已交接工作树的原生检查暂存",
+      "behavior": "工作树服务通过主检出调度关联工作树的暂存维护。工作树服务核对交接和租约，原生生产者核对归属和到期条件。",
+      "acceptance": [
+        "只绑定主检出为 macOS arm64 或 Linux x86_64 选定的 Host Bootstrap。绑定和每次派发时核对平台摘要。选版或目标异常时拒绝执行。给原生暂存维护传递已取得租约的物理检出、继承的描述符及 86400 秒诊断期，保留输出和退出状态。"
+      ],
+      "requires": ["worktree/maintenance-round", "host-bootstrap/native-scratch"],
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-cache/issues/309"]
+    },
+    {
       "id": "cache/planner-version",
       "title": "生成计划前核对已安装的规划程序版本",
       "behavior": "宿主无需提供缓存配置即可查询编译时的产品版本。",

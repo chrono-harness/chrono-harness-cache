@@ -1,4 +1,12 @@
 [
+  {"requirement":"cache/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"source","path":".chrono-harness/maintain-linked.sh","owner":"linked-scratch"},
+  {"requirement":"cache/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"source","path":".chrono-harness/worktree.json","owner":"host"},
+  {"requirement":"cache/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"source","path":".config/mise/conf.d/chrono-harness.toml","owner":"host"},
+  {"requirement":"cache/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"proof","path":".chrono-harness/ci/host_adapters.rs","owner":"host"},
+  {"requirement":"cache/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"test","path":".chrono-harness/ci/host_adapters.rs","owner":"host"},
+  {"requirement":"cache/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"test","path":".chrono-harness/ci/tests/maintain-linked.sh","owner":"linked-scratch-tests"},
+  {"requirement":"cache/linked-native-scratch","criterion":"3eba2b00e42d9f38ef4cdb427ec61f1d1bd1b038","kind":"document","path":".chrono-harness/USAGE.md","owner":"host"},
+
   {"requirement":"cache/planner-version","criterion":"edb50cc81e8e22d46fd6e3f3aa0e5e9a17d9055e","kind":"source","path":"crates/cache/src/cli.rs","owner":"cache"},
   {"requirement":"cache/planner-version","criterion":"edb50cc81e8e22d46fd6e3f3aa0e5e9a17d9055e","kind":"proof","path":"crates/cache/src/cli.rs","owner":"cache"},
   {"requirement":"cache/planner-version","criterion":"edb50cc81e8e22d46fd6e3f3aa0e5e9a17d9055e","kind":"test","path":"crates/cache-tests/tests/keys.rs","owner":"cache-tests"},

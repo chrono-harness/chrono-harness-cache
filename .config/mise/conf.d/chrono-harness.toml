@@ -180,6 +180,10 @@ exit "$native_status"
 
 
 
+[tasks.harness-bind-scratch]
+description = "Bind the installed scratch producer for the maintenance service"
+run = "sh .chrono-harness/maintain-linked.sh --bind"
+
 [tasks.harness-setup]
 description = "Install this repository's selected tools"
 

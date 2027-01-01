@@ -36,6 +36,10 @@ uvx --from copier==9.19.1 copier update --vcs-ref :current: --answers-file .chro
 
 ## 工作树自动维护
 
+安装或升级工具后，在主检出运行 `mise run harness-bind-scratch`。它核对所选 Host Bootstrap 的平台摘要，记录绝对路径。已有服务集中管理多个仓库时，绑定前用 `CHRONO_WORKTREE_TIMER=off mise run harness-setup` 安装工具。[worktree.json](worktree.json) 变更后，刷新集中服务的登记范围。
+
+对已交接且持有租约的工作树，[维护脚本](maintain-linked.sh) 依据主检出选版再次核对程序，在目标内运行 `native-scratch maintain 86400`。查看工作器回执的 `linked_scratch_maintenance` 字段了解结果。缺失或失效的绑定会保留暂存，此时可在主检出重新安装并绑定。失败检查在最后一次写入后至少保留 24 小时。此操作不处理报告和源码。
+
 在主检出运行 `mise run harness-setup` 会安装[固定版本](maintenance-worker.toml)的维护程序，每两小时检查一次[本仓登记](cleanup.json)。关联工作树连续闲置六小时后，维护程序核对使用者并先保全源码。原分支保持不变。未解除保护的目录继续保留。需要恢复时按[工作树恢复说明](https://github.com/chrono-harness/chrono-harness-worktree/blob/v0.1.36/README.md#到期工作树在哪一轮进入清理)读取回执中的原提交、暂存和工作区引用。
 
 CI 和关联检出跳过安装。`CHRONO_WORKTREE_TIMER=off mise run harness-setup` 只跳过本次安装。停用已有服务请从主检出执行 `mise exec -- chrono-worktree host-maintenance-uninstall --host-root . --label-prefix chrono.worktree`。

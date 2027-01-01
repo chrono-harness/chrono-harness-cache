@@ -45,6 +45,10 @@ uvx --from copier==9.19.1 copier update --vcs-ref :current: --answers-file .chro
 
 ## Automatic worktree maintenance
 
+After setup or a tool upgrade, run `mise run harness-bind-scratch` in the primary checkout. It records the absolute path of the selected Host Bootstrap after checking its platform digest. If one service already manages several repositories, use `CHRONO_WORKTREE_TIMER=off mise run harness-setup` before binding. Refresh that service's registered scope when [worktree.json](worktree.json) changes.
+
+For a handed-off and leased worktree, the [adapter](maintain-linked.sh) checks the executable against the primary checkout's selection again and runs `native-scratch maintain 86400` in the target. Check `linked_scratch_maintenance` in the worker report for the result. A missing or stale binding leaves the scratch in place. Repeat setup and binding in the primary checkout. Preserve failed checks for at least 24 hours after the last write. This operation leaves reports and source alone.
+
 In the primary checkout, `mise run harness-setup` installs the [pinned worker](maintenance-worker.toml). Every two hours it reads [this host's cleanup policy](cleanup.json). After six hours of inactivity in a linked worktree, the worker checks for users and preserves source changes before cleanup. The original branch stays unchanged. Protected directories remain in place.
 
 For recovery, read the original commit, index and working tree references in the receipt. See the [worktree recovery guide](https://github.com/chrono-harness/chrono-harness-worktree/blob/v0.1.36/README.md#到期工作树在哪一轮进入清理).

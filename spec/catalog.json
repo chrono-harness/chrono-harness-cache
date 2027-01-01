@@ -3,6 +3,16 @@
   "repository": "chrono-harness/chrono-harness-cache",
   "requirements": [
     {
+      "id": "cache/linked-native-scratch",
+      "title": "Reclaim native scratch in handed-off worktrees",
+      "behavior": "The Worktree service dispatches linked scratch maintenance from the primary checkout. Worktree controls handoff and leasing. The native producer checks ownership and expiry.",
+      "acceptance": [
+        "Bind only the primary checkout's selected Host Bootstrap on macOS arm64 or Linux x86_64. Check its platform digest at binding and at each dispatch. Reject an invalid selection or target. Forward the leased physical checkout, inherited descriptors and 86400-second diagnostic window to native scratch maintenance and preserve the output and exit status."
+      ],
+      "requires": ["worktree/maintenance-round", "host-bootstrap/native-scratch"],
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-cache/issues/309"]
+    },
+    {
       "id": "cache/planner-version",
       "title": "Identify the installed planner before creating a plan",
       "behavior": "Hosts can query the built product version without providing a cache configuration.",
